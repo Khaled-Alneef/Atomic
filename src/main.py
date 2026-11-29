@@ -103,6 +103,7 @@ from helpers.nav_config import (nav_position, route_page,
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
+    QEventLoop,
     QObject,
     QParallelAnimationGroup,
     QPoint,
@@ -362,6 +363,11 @@ DOWNLOAD_IDLE_POLL_MS = 2500
 # same place on every page, so this is a constant and not read off
 # whatever header the current page happens to have.
 FULLSCREEN_BAR_TOP = 29
+# How long window_chrome.ScreenCurtain stays up after an F11 has finished
+# rearranging the window underneath it - for Edge's pages to draw at
+# their new size. 40 was the first guess; 16 (one frame at 60Hz) filmed
+# as clean, 5 presses each way, and landed 15-30ms sooner.
+F11_CURTAIN_HOLD_MS = 16
 
 SIDEBAR_WIDTH = 220
 # The page menu in the window's bar instead of the sidebar (helpers/
@@ -5920,11 +5926,60 @@ class MainWindow(QMainWindow):
         # to a real window has to be copied out first - see
         # window_chrome.normal_rect for the measurement.
         self._fs_normal_rect = window_chrome.normal_rect(self)
-        theme.without_window_animation(self, self.showFullScreen)
+        # Under a still of the window (window_chrome.ScreenCurtain): the
+        # way in drew a frame of the maximised picture shifted 9px and
+        # frames with the bar half re-parented, filmed 29 November 2026.
+        curtain = window_chrome.ScreenCurtain.cover(self)
+        self._paint_once_under(curtain)
+        try:
+            theme.without_window_animation(self, self.showFullScreen)
+            QApplication.processEvents(
+                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        finally:
+            self._painted_once(curtain)
+            if curtain is not None:
+                curtain.lift(F11_CURTAIN_HOLD_MS, "into full screen")
 
     def exit_fullscreen(self):
         if not self.isFullScreen():
             return
+        curtain = window_chrome.ScreenCurtain.cover(self)
+        self._paint_once_under(curtain)
+        try:
+            self._leave_fullscreen()
+        finally:
+            self._painted_once(curtain)
+            if curtain is not None:
+                curtain.lift(F11_CURTAIN_HOLD_MS, "out of full screen")
+
+    def _paint_once_under(self, curtain):
+        """While the still is up, Qt paints nothing.
+
+        The owner's "make F11 faster", 29 November 2026. With the still
+        over the window every intermediate paint of the switch is thrown
+        away unseen, and there were many: the window passes through
+        several geometries and the sidebar's 39 rows, the rail and the
+        bar were painted for each (profiled). Logged over four presses
+        each way, Qt's share went from 110-130ms to 50-65ms with painting
+        off, and the films stayed one clean step. Only under a still: a
+        switch that could not be covered keeps painting as it goes."""
+        if curtain is not None:
+            self.setUpdatesEnabled(False)
+
+    def _painted_once(self, curtain):
+        """Painting back on, and the one paint done before the still
+        lifts - inside a pass over what is still queued, not a bare
+        repaint(): painted straight away, one exit in five drew the
+        windowed bar's centre group 150px left of where the deferred
+        layout put it 20ms later (filmed); after the pass, 0 in 5."""
+        if curtain is None:
+            return
+        self.setUpdatesEnabled(True)
+        self.update()
+        QApplication.processEvents(
+            QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+    def _leave_fullscreen(self):
         # The two ways out are not symmetrical. Going back to a
         # maximized window is the one that showed the restored size for
         # a frame, and it is handled below without asking Qt to change
@@ -5939,18 +5994,55 @@ class MainWindow(QMainWindow):
             # which is the owner's report of 26 August 2026. The whole
             # measurement, and the two routes that were tried and were
             # worse, are in window_chrome.maximise_from_fullscreen.
-            if not window_chrome.maximise_from_fullscreen(
-                    self, getattr(self, "_fs_normal_rect", None)):
-                # Not Windows, or the Win32 route refused - the old path
-                # still leaves full screen, it just shows the frame.
-                theme.without_window_animation(self, self.showMaximized)
-            self._apply_fullscreen_chrome()
+            # **The page waits for the bar.** The owner, 29 November 2026:
+            # after the caption fix, "fix the last frame" - 4 to 7 exits in
+            # 5 still showed one frame with no bar, the page over the spot
+            # it should be. A web page is Edge's own window, which moves
+            # the instant _fit tells it to; the bar is Qt's paint, which
+            # waits for the event loop. Traced from F11 (source tree, his
+            # data): the page moved to y=0 at +23ms and to y=60 at +54ms,
+            # Qt learned the new window state at +108ms and painted the
+            # bar after it - and the frames at +19..+47ms were the page
+            # where the bar goes. So every page's fit is held for the
+            # length of this call (webview2_host.hold_fits), Qt is given
+            # the window's real geometry and paints the windowed bar, and
+            # only then are the pages let go, in the same breath.
+            from helpers import webview2_host
+            webview2_host.hold_fits()
+            try:
+                if not window_chrome.maximise_from_fullscreen(
+                        self, getattr(self, "_fs_normal_rect", None)):
+                    # Not Windows, or the Win32 route refused - the old path
+                    # still leaves full screen, it just shows the frame.
+                    theme.without_window_animation(self, self.showMaximized)
+                # **The snap bits now, not from the state change.** Without
+                # WS_THICKFRAME the maximise above lands on the bare work
+                # area, and the bits arriving a beat later grow it to the
+                # real maximised rect (9 device px over every edge here) -
+                # two geometries, and the pages were let go between them:
+                # traced at y=60 where the bar ends at 69. Here, before Qt
+                # reads anything, Windows reports the final rect at once.
+                # Not before the maximise: on the full-screen window the
+                # same bits drew a real classic caption for two frames
+                # (measured, 5 exits of 5).
+                window_chrome.ensure_snap_styles(self, leaving_full_screen=True)
+                self._apply_fullscreen_chrome()
+                # In this call, before the event loop paints: the window is
+                # at its maximised rect already and Qt does not know it yet
+                # (window_chrome.zoomed_overhang has the frame this saves).
+                self._apply_maximised_inset()
+                QApplication.processEvents(
+                    QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            finally:
+                webview2_host.release_fits()
         else:
             # Same Win32 rescue as _toggle_maximised: leaving full
             # screen into a window Windows had snapped hits exactly the
             # showNormal() no-op measured in window_chrome.
             theme.without_window_animation(
                 self, lambda: window_chrome.restore_from_maximised(self))
+            QApplication.processEvents(
+                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
     # ---- The window's own frame ---------------------------------------
     def _looks_maximised(self) -> bool:
@@ -6065,11 +6157,22 @@ class MainWindow(QMainWindow):
         if timer is not None:
             timer.stop()
         margins = (0, 0, 0, 0)
+        # **Windows' own rect first** - see window_chrome.zoomed_overhang
+        # for the frame it saves on the way out of full screen. Qt's
+        # geometry below is the fallback, and still the only route off
+        # Windows. Not gated on isFullScreen(): in the exit call that is
+        # the stale answer this exists to avoid, and Windows already
+        # answers None for full screen (not zoomed - showCmd 1, measured
+        # in window_chrome.normal_rect - and a rect that does not start
+        # above the work area).
+        overhang = window_chrome.zoomed_overhang(self)
         try:
+            if overhang is not None:
+                margins = overhang
             # Never in full screen: there the window covers the taskbar
             # too, so measuring against the *available* geometry would
             # inset the picture by the taskbar's height.
-            if self._looks_maximised() and not self.isFullScreen():
+            elif self._looks_maximised() and not self.isFullScreen():
                 screen = self.screen()
                 avail = screen.availableGeometry() if screen else None
                 frame = self.geometry()

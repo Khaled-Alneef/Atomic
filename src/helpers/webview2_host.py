@@ -225,6 +225,37 @@ _burst_timer = None
 # this table rather than through a wrapper Qt has already torn down).
 _open = {}
 
+# Pages whose fit is being held, or None while nothing is - see hold_fits.
+_HELD = None
+
+
+def hold_fits():
+    """Keep every page's Edge window where it is until release_fits.
+
+    For a rearrangement of the whole window done in one call - leaving
+    full screen (main.exit_fullscreen). Edge's window moves the moment
+    `_fit` sets it, and Qt's own widgets move only when the event loop
+    paints, so a fit inside such a call put the page where Qt had not yet
+    drawn what goes around it: filmed 29 November 2026, the page over the
+    title bar's place for a frame on 4 to 7 exits in 5. A held fit is only
+    remembered, and runs once at the release with the layout final.
+    A forced fit (a reveal, set_child_visible) is never held.
+    """
+    global _HELD
+    if _HELD is None:
+        _HELD = set()
+
+
+def release_fits():
+    """Run every fit hold_fits kept back, against the layout as it is now."""
+    global _HELD
+    pending, _HELD = (_HELD or set()), None
+    for page in list(pending):
+        try:
+            page._fit()
+        except Exception:
+            pass
+
 
 def _dispose_handles(key):
     """Close and release one view's .NET objects. Idempotent: whichever
@@ -1091,6 +1122,9 @@ class WebView2Page(QWidget):
 
     def _fit(self, force=False):
         if not self._alive():
+            return
+        if _HELD is not None and not force:
+            _HELD.add(self)
             return
         """Size the native child to this widget, in device pixels.
 
