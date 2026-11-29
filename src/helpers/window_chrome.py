@@ -112,54 +112,53 @@ WINDOW_MARK_RADIUS = 1.6
 WINDOW_MARK_OFFSET = 3.0
 
 
-def _window_mark_pixmap(kind: str, colour: str, size: int) -> QPixmap:
-    """One drawn mark at one colour."""
-    screen = QApplication.primaryScreen()
-    dpr = screen.devicePixelRatio() if screen is not None else 1.0
-    pixmap = QPixmap(int(size * dpr), int(size * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    pen = QPen(QColor(colour))
-    pen.setWidthF(WINDOW_MARK_STROKE)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    painter.setPen(pen)
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    side = WINDOW_MARK_PX
-    # Half a stroke in from the centre, so every edge - the top one
-    # included - sits on the same sub-pixel offset and comes out the
-    # same weight. Centring the *box* and letting the stroke straddle it
-    # is what put one edge on a pixel boundary and the opposite edge
-    # between two.
-    half = WINDOW_MARK_STROKE / 2.0
-    if kind == "restore":
-        # Front square low-left, back square up-right, and the back one
-        # is drawn first so the front sits over it.
-        offset = WINDOW_MARK_OFFSET
-        left = (size - side - offset) / 2.0
-        top = (size - side - offset) / 2.0
-        back = QRectF(left + offset + half, top + half, side, side)
-        front = QRectF(left + half, top + offset + half, side, side)
-        painter.drawRoundedRect(back, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
-        # The front square is filled with the button's own ground before
-        # it is stroked, so the back one does not show through it - two
-        # transparent outlines overlapping read as a grid, not as two
-        # windows.
-        painter.setBrush(QColor(WINDOW_BUTTON_FILL))
-        painter.drawRoundedRect(front, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
-    else:
-        left = (size - side) / 2.0
-        painter.drawRoundedRect(QRectF(left + half, left + half, side, side),
-                                WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
-    painter.end()
-    return pixmap
+def _window_mark_paint(kind: str, colour: str, size: int):
+    """One drawn mark at one colour, as a painter function for
+    widgets.drawn_icon - drawn at every device ratio, not the primary
+    screen's alone (the maximise square was as soft as the search glass
+    on the owner's 125% laptop panel, photographed 29 November 2026,
+    beside the crisp minimise and close glyphs)."""
+    def paint(painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(colour))
+        pen.setWidthF(WINDOW_MARK_STROKE)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        side = WINDOW_MARK_PX
+        # Half a stroke in from the centre, so every edge - the top one
+        # included - sits on the same sub-pixel offset and comes out the
+        # same weight. Centring the *box* and letting the stroke straddle
+        # it is what put one edge on a pixel boundary and the opposite
+        # edge between two.
+        half = WINDOW_MARK_STROKE / 2.0
+        if kind == "restore":
+            # Front square low-left, back square up-right, and the back
+            # one is drawn first so the front sits over it.
+            offset = WINDOW_MARK_OFFSET
+            left = (size - side - offset) / 2.0
+            top = (size - side - offset) / 2.0
+            back = QRectF(left + offset + half, top + half, side, side)
+            front = QRectF(left + half, top + offset + half, side, side)
+            painter.drawRoundedRect(back, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
+            # The front square is filled with the button's own ground
+            # before it is stroked, so the back one does not show through
+            # it - two transparent outlines overlapping read as a grid,
+            # not as two windows.
+            painter.setBrush(QColor(WINDOW_BUTTON_FILL))
+            painter.drawRoundedRect(front, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
+        else:
+            left = (size - side) / 2.0
+            painter.drawRoundedRect(QRectF(left + half, left + half, side, side),
+                                    WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
+    return paint
 
 
 def _window_mark_icon(kind: str, colour: str,
                       size: int = WINDOW_BUTTON_SIZE) -> QIcon:
     """One drawn mark, one colour, as an icon."""
-    return QIcon(_window_mark_pixmap(kind, colour, size))
+    from .widgets import drawn_icon
+    return drawn_icon(size, _window_mark_paint(kind, colour, size))
 
 
 # The field is centred *in the window*, not in the space left over
