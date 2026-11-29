@@ -30,6 +30,18 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.29": [
+        "F11 switches in and out of full screen in one clean step - no more "
+        "flash of the old Windows title bar or a jumping top bar - and "
+        "faster than before.",
+        "The search icon and the window buttons in the top bar are sharp on "
+        "screens with a different scale from your main one, like a laptop "
+        "at 125%.",
+        "Reading covers on the Home and Discover banners are sharp - 3asq's "
+        "were shrunk so far by the page that they looked grainy.",
+        "Streams start faster and hold their peers, and the loaded part of "
+        "the seek bar shows what is really there.",
+    ],
     "3.28": [
         "Fixed a crash that could close the app while it was drawing - most "
         "often right after folding or unfolding the sidebar.",
