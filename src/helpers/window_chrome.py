@@ -62,6 +62,7 @@ asks more than that (13,172 calls across six sidebar folds).
 import ctypes
 import math
 import sys
+import time
 
 from PyQt6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF,
                           QSize, Qt, QTimer)
@@ -71,7 +72,7 @@ from PyQt6.QtGui import (QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap,
 from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton,
                              QSizePolicy, QVBoxLayout, QWidget)
 
-from . import images, rail_anim, theme
+from . import images, logs, rail_anim, theme
 from .widgets import SmoothTween, search_field, use_hover_cursor
 
 WINDOWS = sys.platform == "win32"
@@ -111,54 +112,53 @@ WINDOW_MARK_RADIUS = 1.6
 WINDOW_MARK_OFFSET = 3.0
 
 
-def _window_mark_pixmap(kind: str, colour: str, size: int) -> QPixmap:
-    """One drawn mark at one colour."""
-    screen = QApplication.primaryScreen()
-    dpr = screen.devicePixelRatio() if screen is not None else 1.0
-    pixmap = QPixmap(int(size * dpr), int(size * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    pen = QPen(QColor(colour))
-    pen.setWidthF(WINDOW_MARK_STROKE)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    painter.setPen(pen)
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    side = WINDOW_MARK_PX
-    # Half a stroke in from the centre, so every edge - the top one
-    # included - sits on the same sub-pixel offset and comes out the
-    # same weight. Centring the *box* and letting the stroke straddle it
-    # is what put one edge on a pixel boundary and the opposite edge
-    # between two.
-    half = WINDOW_MARK_STROKE / 2.0
-    if kind == "restore":
-        # Front square low-left, back square up-right, and the back one
-        # is drawn first so the front sits over it.
-        offset = WINDOW_MARK_OFFSET
-        left = (size - side - offset) / 2.0
-        top = (size - side - offset) / 2.0
-        back = QRectF(left + offset + half, top + half, side, side)
-        front = QRectF(left + half, top + offset + half, side, side)
-        painter.drawRoundedRect(back, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
-        # The front square is filled with the button's own ground before
-        # it is stroked, so the back one does not show through it - two
-        # transparent outlines overlapping read as a grid, not as two
-        # windows.
-        painter.setBrush(QColor(WINDOW_BUTTON_FILL))
-        painter.drawRoundedRect(front, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
-    else:
-        left = (size - side) / 2.0
-        painter.drawRoundedRect(QRectF(left + half, left + half, side, side),
-                                WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
-    painter.end()
-    return pixmap
+def _window_mark_paint(kind: str, colour: str, size: int):
+    """One drawn mark at one colour, as a painter function for
+    widgets.drawn_icon - drawn at every device ratio, not the primary
+    screen's alone (the maximise square was as soft as the search glass
+    on the owner's 125% laptop panel, photographed 29 November 2026,
+    beside the crisp minimise and close glyphs)."""
+    def paint(painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(colour))
+        pen.setWidthF(WINDOW_MARK_STROKE)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        side = WINDOW_MARK_PX
+        # Half a stroke in from the centre, so every edge - the top one
+        # included - sits on the same sub-pixel offset and comes out the
+        # same weight. Centring the *box* and letting the stroke straddle
+        # it is what put one edge on a pixel boundary and the opposite
+        # edge between two.
+        half = WINDOW_MARK_STROKE / 2.0
+        if kind == "restore":
+            # Front square low-left, back square up-right, and the back
+            # one is drawn first so the front sits over it.
+            offset = WINDOW_MARK_OFFSET
+            left = (size - side - offset) / 2.0
+            top = (size - side - offset) / 2.0
+            back = QRectF(left + offset + half, top + half, side, side)
+            front = QRectF(left + half, top + offset + half, side, side)
+            painter.drawRoundedRect(back, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
+            # The front square is filled with the button's own ground
+            # before it is stroked, so the back one does not show through
+            # it - two transparent outlines overlapping read as a grid,
+            # not as two windows.
+            painter.setBrush(QColor(WINDOW_BUTTON_FILL))
+            painter.drawRoundedRect(front, WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
+        else:
+            left = (size - side) / 2.0
+            painter.drawRoundedRect(QRectF(left + half, left + half, side, side),
+                                    WINDOW_MARK_RADIUS, WINDOW_MARK_RADIUS)
+    return paint
 
 
 def _window_mark_icon(kind: str, colour: str,
                       size: int = WINDOW_BUTTON_SIZE) -> QIcon:
     """One drawn mark, one colour, as an icon."""
-    return QIcon(_window_mark_pixmap(kind, colour, size))
+    from .widgets import drawn_icon
+    return drawn_icon(size, _window_mark_paint(kind, colour, size))
 
 
 # The field is centred *in the window*, not in the space left over
@@ -256,6 +256,9 @@ WS_MINIMIZEBOX = 0x00020000
 # Adding bits could never have fixed this, which is why two passes of
 # adding them did not.
 WS_POPUP = 0x80000000
+# See ensure_snap_styles: cleared for the length of a style change so
+# user32 paints no classic caption, then put straight back.
+WS_VISIBLE = 0x10000000
 
 
 def make_frameless(window):
@@ -301,7 +304,7 @@ def make_frameless(window):
     return True
 
 
-def ensure_snap_styles(window) -> bool:
+def ensure_snap_styles(window, leaving_full_screen=False) -> bool:
     """Put back the style bits Windows checks before it will snap a
     window. Returns whether any were missing.
 
@@ -326,9 +329,34 @@ def ensure_snap_styles(window) -> bool:
     player, dragging to the top no longer fills the screen.
 
     Idempotent, so it is safe on every transition rather than only the
-    ones known to need it."""
+    ones known to need it.
+
+    **Never on a full-screen window.** The owner, 29 November 2026, on
+    his laptop: *"when I press F11 the top upper bar that contain the X
+    min and max changes to something really bad for a moment"*. Filmed
+    on the frozen build at the panel's rate: one frame 56ms after F11
+    carrying Windows' *classic* caption - the blue-grey strip, the app
+    icon, the old minimise/maximise/close - over the app's own bar.
+    keep_snap_styles calls this on every windowStateChanged, and the
+    change *into* full screen is one: Qt had just set the full-screen
+    style (0x96080000, WS_POPUP, no frame) and this put WS_CAPTION and
+    WS_THICKFRAME straight back (0x16CF0000), so Windows drew a caption
+    on the full-screen window until the next frame covered it.
+    Isolated in a bare window built like the main one, four F11s each:
+    without keep_snap_styles 0 caption frames, with it the style above
+    every time and the caption caught twice, with this guard 0 and the
+    full-screen style intact. Full screen has no edges to snap to, so
+    there is nothing these bits would buy there; the way out (main.
+    _apply_fullscreen_chrome and the state change it causes) still
+    puts them back."""
     if not WINDOWS:
         return False
+    try:
+        if (window.windowState() & Qt.WindowState.WindowFullScreen
+                and not leaving_full_screen):
+            return False
+    except (AttributeError, RuntimeError):
+        pass
     # WS_CAPTION with them: the other two buy edge snapping, and
     # the drag-to-top maximise and the Snap Layouts overlay are
     # gated on the caption bit - measured 31 August 2026 with
@@ -347,7 +375,24 @@ def ensure_snap_styles(window) -> bool:
         # A popup window is not an overlapped one and Windows snaps
         # neither it nor anything else about it.
         fixed = (style | wanted) & ~WS_POPUP
-        user.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long(fixed))
+        # **Set while the window is marked not visible, or Windows paints
+        # its classic caption for a frame.** Adding WS_CAPTION to a shown
+        # window has user32 draw the caption it now owns - the old
+        # blue-grey strip with the app icon and min/max/close - before
+        # the next paint covers it. Filmed on the frozen build, 29
+        # November 2026, leaving full screen from maximised: 2 of 3
+        # exits carried that frame at +15ms and +27ms, once the guard
+        # above had moved this call from the way in to the way out.
+        # Clearing WS_VISIBLE through SetWindowLong (never ShowWindow)
+        # hides nothing on screen - DWM keeps the window's last frame -
+        # but user32 does not paint an invisible window; Chromium's
+        # ScopedRedrawLock does the same for the same caption. The bit
+        # goes back on with the style already in place.
+        visible = style & WS_VISIBLE
+        if visible:
+            user.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long(fixed & ~WS_VISIBLE))
+        else:
+            user.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long(fixed))
         # SWP_FRAMECHANGED, or the new style is not read until something
         # else forces a frame recalculation - which on this window may be
         # never, since it draws no frame.
@@ -363,8 +408,12 @@ def ensure_snap_styles(window) -> bool:
         #
         #   SWP_NOSIZE 0x0001  NOMOVE 0x0002  NOZORDER 0x0004
         #   NOREDRAW   0x0008  NOACTIVATE 0x0010  FRAMECHANGED 0x0020
-        user.SetWindowPos(hwnd, None, 0, 0, 0, 0,
-                          0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020)
+        try:
+            user.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                              0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020)
+        finally:
+            if visible:
+                user.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long(fixed))
     except Exception:
         return False
     return True
@@ -457,6 +506,55 @@ def is_zoomed(window) -> bool:
         return bool(window.isMaximized())
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", ctypes.c_long * 4),
+                ("rcWork", ctypes.c_long * 4), ("dwFlags", ctypes.c_ulong)]
+
+
+def zoomed_overhang(window):
+    """How far a maximised window runs past its monitor's work area, in
+    logical pixels (left, top, right, bottom), read from Windows itself -
+    or None when the window is not zoomed or the answer is not settled.
+
+    **Windows' rect, not Qt's, because Qt's lags a frame.** Leaving full
+    screen (maximise_from_fullscreen) moves the window to its maximised
+    rect inside one SetWindowPlacement, and Qt learns the new geometry
+    from a queued event - so main._apply_maximised_inset, reading
+    `self.geometry()` in the same call, still saw the full-screen rect,
+    answered no inset, and the first frame back was drawn 9 device px up
+    and left with the bar running off the edges. Filmed 29 November 2026
+    on his laptop's 125% panel: the frame 38ms after F11, then the right
+    one at 72ms. GetWindowRect is current the moment the call returns.
+
+    Only a rect that starts above and left of the work area counts, the
+    same rule `_apply_maximised_inset` keeps for Qt's transient sizes."""
+    if not WINDOWS:
+        return None
+    try:
+        hwnd = ctypes.c_void_p(int(window.winId()))
+        user = ctypes.windll.user32
+        if not user.IsZoomed(hwnd):
+            return None
+        rect = _RECT()
+        if not user.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        user.MonitorFromWindow.restype = ctypes.c_void_p
+        monitor = user.MonitorFromWindow(hwnd, 2)       # NEAREST
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
+            return None
+        left, top, right, bottom = info.rcWork
+        if not (rect.left < left and rect.top < top):
+            return None
+        ratio = float(window.devicePixelRatioF() or 1.0)
+        return tuple(max(0, round(v / ratio)) for v in (
+            left - rect.left, top - rect.top,
+            rect.right - right, rect.bottom - bottom))
+    except Exception:
+        return None
+
+
 def maximise_window(window) -> bool:
     """Fill the screen, including when Qt's own call will not.
 
@@ -536,6 +634,185 @@ def normal_rect(window):
         return None
     n = wp.rcNormalPosition
     return (n.left, n.top, n.right - n.left, n.bottom - n.top)
+
+
+def _win32_api():
+    """Private user32/gdi32 handles with pointer-sized signatures, made
+    once. Private because ctypes signatures on the shared
+    ctypes.windll objects are process-wide (rules/testing.md, "ctypes
+    signatures are process-global") and other modules declare these
+    functions their own way."""
+    api = getattr(_win32_api, "cached", None)
+    if api is not None:
+        return api
+    user = ctypes.WinDLL("user32")
+    gdi = ctypes.WinDLL("gdi32")
+    vp, i, u32 = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32
+    for fn, res, args in (
+            (user.GetDC, vp, [vp]),
+            (user.ReleaseDC, i, [vp, vp]),
+            (user.MonitorFromWindow, vp, [vp, u32]),
+            (user.GetMonitorInfoW, i, [vp, vp]),
+            (user.CreateWindowExW, vp, [u32, ctypes.c_wchar_p, ctypes.c_wchar_p, u32,
+                                        i, i, i, i, vp, vp, vp, vp]),
+            (user.SendMessageW, vp, [vp, u32, vp, vp]),
+            (user.ShowWindow, i, [vp, i]),
+            (user.UpdateWindow, i, [vp]),
+            (user.DestroyWindow, i, [vp]),
+            (gdi.CreateCompatibleDC, vp, [vp]),
+            (gdi.CreateCompatibleBitmap, vp, [vp, i, i]),
+            (gdi.SelectObject, vp, [vp, vp]),
+            (gdi.BitBlt, i, [vp, i, i, i, i, vp, i, i, u32]),
+            (gdi.DeleteObject, i, [vp]),
+            (gdi.DeleteDC, i, [vp])):
+        fn.restype, fn.argtypes = res, args
+    _win32_api.cached = (user, gdi)
+    return user, gdi
+
+
+class ScreenCurtain:
+    """A still of the window's monitor, held over it while the window
+    rearranges itself underneath - F11 in and out.
+
+    **Why a still, and why its own window.** Every in-window ordering
+    tried for F11 left a frame where one part had moved and another had
+    not (29 November 2026, filmed at the panel's rate): Edge's page
+    windows move the moment they are told and Qt paints a beat later,
+    and Windows moves the maximised window 9 device px past every edge
+    before Qt has a picture for that rect, which showed as the old
+    full-screen picture nudged up and left for a frame on 3 of 5 exits.
+    Nothing inside the window can hide that - a native web view paints
+    over any Qt child, which is why PageFade cannot do it. A separate
+    top-level window can, showing exactly the pixels already on the
+    monitor, so putting it up changes nothing and taking it down reveals
+    the finished state in one step. Measured with it: 0 frames that were
+    neither the old picture nor the new one, in 5 presses each way.
+
+    **A plain Windows window, not a Qt one** - the owner's "make F11
+    faster", the same day. The Qt version cost 67-77ms before anything
+    moved: QScreen.grabWindow 30-44ms (the screen read plus two
+    conversions) and 21-39ms to show a new Qt window and wait an event
+    loop round for its expose and first paint - a repaint() before the
+    expose drew nothing, and the films showed straight through it. Here
+    the monitor is BitBlt'd into a bitmap and handed to a system
+    "Static" window (SS_BITMAP), which paints it itself, synchronously,
+    on UpdateWindow: no Python callback, no conversion, no wait.
+
+    What the Qt version measured and this keeps:
+      * **Owned by the main window** (its hwnd as the owner at creation)
+        and **topmost** - owned alone sat under the test rig's topmost
+        window (a magenta still covered 0.0% of the monitor), topmost
+        alone went under the window the full-screen switch had just
+        raised. Never a Qt child: web_pages._covered reads every visible
+        Qt child as an overlay and put the pages down (a blank page for
+        a frame at +27-41ms, 2 runs of 5).
+      * **The whole monitor**, taskbar included: the window covers it
+        in full screen, and a still of only the window's rect left that
+        strip showing the change early (95.3% covered).
+      * No DWM fade in or out, and never activated.
+    """
+
+    def __init__(self, hwnd, bitmap, started):
+        self._hwnd = hwnd
+        self._bitmap = bitmap
+        self.started = started
+        self.timing = ""
+
+    @classmethod
+    def cover(cls, window):
+        """Put the still up and wait until Windows has composed it.
+        Returns it, or None - every caller then proceeds uncovered, as
+        before this existed."""
+        if not WINDOWS:
+            return None
+        user, gdi = _win32_api()
+        started = time.perf_counter()
+        screen_dc = memory_dc = bitmap = hwnd = None
+        try:
+            owner = ctypes.c_void_p(int(window.winId()))
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            if not user.GetMonitorInfoW(user.MonitorFromWindow(owner, 2),
+                                        ctypes.byref(info)):
+                return None
+            left, top, right, bottom = info.rcMonitor
+            width, height = right - left, bottom - top
+            if width <= 0 or height <= 0:
+                return None
+            screen_dc = user.GetDC(None)
+            memory_dc = gdi.CreateCompatibleDC(screen_dc)
+            bitmap = gdi.CreateCompatibleBitmap(screen_dc, width, height)
+            if not bitmap:
+                return None
+            old = gdi.SelectObject(memory_dc, bitmap)
+            if not gdi.BitBlt(memory_dc, 0, 0, width, height,
+                              screen_dc, left, top, 0x00CC0020):     # SRCCOPY
+                return None
+            # Out of the DC before a window takes it: a bitmap selected
+            # into a DC cannot be selected into another.
+            gdi.SelectObject(memory_dc, old)
+            gdi.DeleteDC(memory_dc)
+            memory_dc = None
+            grabbed = time.perf_counter()
+            #   WS_EX_TOOLWINDOW 0x80 | WS_EX_TOPMOST 0x8 | WS_EX_NOACTIVATE
+            #   0x08000000;  WS_POPUP 0x80000000 | SS_BITMAP 0xE
+            hwnd = user.CreateWindowExW(0x80 | 0x8 | 0x08000000, "Static", None,
+                                        0x80000000 | 0x0E, left, top, width, height,
+                                        owner, None, None, None)
+            if not hwnd:
+                return None
+            try:
+                value = ctypes.c_int(1)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    ctypes.c_void_p(hwnd), 3,              # TRANSITIONS_FORCEDISABLED
+                    ctypes.byref(value), ctypes.sizeof(value))
+            except Exception:
+                pass
+            #   STM_SETIMAGE 0x172, IMAGE_BITMAP 0 - the control draws it
+            user.SendMessageW(hwnd, 0x0172, None, bitmap)
+            user.ShowWindow(hwnd, 4)                       # SW_SHOWNOACTIVATE
+            user.UpdateWindow(hwnd)                        # painted, now
+            # **No wait for DWM's next composition.** The still's pixels
+            # are in its surface the moment UpdateWindow returns and it is
+            # topmost, so whatever composition shows the window moving
+            # shows the still over it. DwmFlush here measured 6-34ms of
+            # every F11 for nothing the films could see.
+            curtain = cls(hwnd, bitmap, started)
+            curtain.timing = (f"grab {1000 * (grabbed - started):.0f}ms, "
+                              f"show {1000 * (time.perf_counter() - grabbed):.0f}ms")
+            hwnd = bitmap = None                            # the curtain owns them
+            return curtain
+        except Exception:
+            logs.exception("screen curtain: could not cover; F11 goes ahead uncovered")
+            return None
+        finally:
+            if hwnd:
+                user.DestroyWindow(hwnd)
+            if bitmap:
+                gdi.DeleteObject(bitmap)
+            if memory_dc:
+                gdi.DeleteDC(memory_dc)
+            if screen_dc:
+                user.ReleaseDC(None, screen_dc)
+
+    def lift(self, after_ms, what="F11"):
+        """Take it down once the window underneath has had `after_ms` to
+        land its new picture."""
+        try:
+            logs.info(f"screen curtain: {what}, {self.timing}, "
+                      f"rearranged at {1000 * (time.perf_counter() - self.started):.0f}ms, "
+                      f"lifted {int(after_ms)}ms after")
+        except Exception:
+            pass
+
+        def gone():
+            user, gdi = _win32_api()
+            try:
+                user.DestroyWindow(self._hwnd)
+            finally:
+                # A static control does not delete a bitmap it was handed.
+                gdi.DeleteObject(self._bitmap)
+        QTimer.singleShot(int(after_ms), gone)
 
 
 def maximise_from_fullscreen(window, saved=None) -> bool:

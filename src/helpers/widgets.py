@@ -2029,6 +2029,53 @@ CHECK_GLYPH = ""
 PLUS_GLYPH = ""
 
 
+# The device ratios a drawn icon is painted at. Windows' own steps up to
+# 300%, plus every screen connected when the icon is made.
+ICON_RATIOS = (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0)
+
+
+def drawn_icon(size, paint, icon=None, mode=None):
+    """A QIcon painted by `paint(painter)` in `size` logical px, once at
+    every device ratio it could be shown at, so Qt picks the one for the
+    screen the widget is on - and picks again when the window moves.
+
+    **Not once, at the primary screen's ratio.** The owner, 29 November
+    2026, on his laptop: "the search logo on the top seems blurred". His
+    primary is a 100% monitor and the laptop panel is 125%, so the glass
+    was a 14px drawing stretched 1.25x by the display - photographed at
+    device pixels, strokes smeared over 2-3 grey pixels beside the crisp
+    font glyphs of the bell and the bookmark. The icons built this way
+    all took `QApplication.primaryScreen()`'s ratio; the note they
+    carried ("from the screen, not the widget") fixed an unshown widget
+    reading 1.0 and missed a second screen entirely.
+
+    **Sized with ceil.** Qt asks a QIcon for size x ratio rounded *up*
+    (14px at 1.25 -> 18, at 1.75 -> 25), measured: a 17px pixmap (int,
+    what the old code made) came back re-tagged 1.18 and stretched, an
+    18px one at exactly 1.25. With ceil every ratio returns the pixmap
+    drawn for it, untouched.
+    """
+    icon = icon if icon is not None else QIcon()
+    ratios = set(ICON_RATIOS)
+    app = QApplication.instance()
+    if app is not None:
+        for screen in app.screens():
+            ratios.add(round(float(screen.devicePixelRatio()), 3))
+    for ratio in sorted(ratios):
+        side = math.ceil(size * ratio)
+        pixmap = QPixmap(side, side)
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        paint(painter)
+        painter.end()
+        if mode is None:
+            icon.addPixmap(pixmap)
+        else:
+            icon.addPixmap(pixmap, mode)
+    return icon
+
+
 def glyph_icon(glyph: str, color: str = None, size: int = TRASH_ICON_SIZE,
                disabled_color: str = None) -> QIcon:
     """One icon-font codepoint as a QIcon.
@@ -2038,36 +2085,33 @@ def glyph_icon(glyph: str, color: str = None, size: int = TRASH_ICON_SIZE,
     with text - the app font has no U+E74D and would draw a hollow box.
     An icon can sit beside the label in whatever font it likes.
 
-    The device pixel ratio is taken from the **screen**, not the widget:
-    a widget's own devicePixelRatioF is 1.0 until it has been shown, and
-    an icon built at 1.0 is upscaled by a 125% display and looks soft.
-    Same trap magnifier_icon above records, same fix."""
-    screen = QApplication.primaryScreen()
-    dpr = screen.devicePixelRatio() if screen is not None else 1.0
-    pixmap = QPixmap(int(size * dpr), int(size * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    # In points, and the glyph is drawn to fill the box: Segoe's icons
-    # sit inside their em, so a pt size equal to the pixel size renders
-    # noticeably smaller than the box asked for.
-    # **Sized in pixels, not points** - the owner, 30 August 2026: "make
-    # sure that the bin icon fit in the button". A point size is
-    # converted through the screen's DPI, so the same 12pt glyph drew
-    # 16px on the 1080p panel and 20px on the 2K one, into a box that is
-    # `size` pixels either way; the overflow is what clipped it. The box
-    # is in pixels, so the glyph is too, and the 0.75 keeps the em
-    # inside it.
-    glyph_font = theme.icon_font(int(size * 0.75))
-    glyph_font.setPixelSize(max(1, int(size * 0.75)))
-    painter.setFont(glyph_font)
-    painter.setPen(QColor(color or theme.TEXT))
-    painter.drawText(QRect(0, 0, size, size),
-                     Qt.AlignmentFlag.AlignCenter, glyph)
-    painter.end()
-    icon = QIcon(pixmap)
+    Drawn at every device ratio (drawn_icon): built at the primary
+    screen's alone, it was upscaled and soft on any other.
+    """
+    def paint_in(colour, pixel_sized):
+        def paint(painter):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            # In points, and the glyph is drawn to fill the box: Segoe's
+            # icons sit inside their em, so a pt size equal to the pixel
+            # size renders noticeably smaller than the box asked for.
+            # **Sized in pixels, not points** - the owner, 30 August
+            # 2026: "make sure that the bin icon fit in the button". A
+            # point size is converted through the screen's DPI, so the
+            # same 12pt glyph drew 16px on the 1080p panel and 20px on
+            # the 2K one, into a box that is `size` pixels either way;
+            # the overflow is what clipped it. The box is in pixels, so
+            # the glyph is too, and the 0.75 keeps the em inside it.
+            glyph_font = theme.icon_font(int(size * 0.75))
+            if pixel_sized:
+                glyph_font.setPixelSize(max(1, int(size * 0.75)))
+            painter.setFont(glyph_font)
+            painter.setPen(QColor(colour))
+            painter.drawText(QRect(0, 0, size, size),
+                             Qt.AlignmentFlag.AlignCenter, glyph)
+        return paint
+
+    icon = drawn_icon(size, paint_in(color or theme.TEXT, True))
     if disabled_color:
         # **Drawn again in the dim colour, not left to Qt.** A stylesheet
         # cannot reach inside an icon, so a disabled button's QSS fade
@@ -2076,18 +2120,9 @@ def glyph_icon(glyph: str, color: str = None, size: int = TRASH_ICON_SIZE,
         # does synthesise a disabled pixmap, but it is a generic fade of
         # whatever it was given and lands nowhere near TEXT_DIM against
         # this ground; painting it is one more drawText and is exact.
-        dim = QPixmap(pixmap.size())
-        dim.setDevicePixelRatio(dpr)
-        dim.fill(Qt.GlobalColor.transparent)
-        p2 = QPainter(dim)
-        p2.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p2.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        p2.setFont(theme.icon_font(int(size * 0.75)))
-        p2.setPen(QColor(disabled_color))
-        p2.drawText(QRect(0, 0, size, size),
-                    Qt.AlignmentFlag.AlignCenter, glyph)
-        p2.end()
-        icon.addPixmap(dim, QIcon.Mode.Disabled)
+        # (Point-sized, as this pixmap always was.)
+        drawn_icon(size, paint_in(disabled_color, False), icon=icon,
+                   mode=QIcon.Mode.Disabled)
     return icon
 
 
@@ -2127,35 +2162,29 @@ def magnifier_icon(color: str = None, size: int = SEARCH_ICON_SIZE) -> QIcon:
     exists precisely because a fixed-colour PNG sat wrong beside text
     drawn from theme.
 
-    Two things it has to get right, both of which it got wrong first:
-    the ratio comes from the *screen*, since a widget's own
-    devicePixelRatioF is 1.0 until it has been shown and an icon built
-    then is upscaled by the display and looks soft; and the strokes are
+    Two things it has to get right: it is drawn at every device ratio
+    (drawn_icon - drawn at the primary screen's alone it was the owner's
+    "blurred" search logo on his 125% laptop panel); and the strokes are
     laid on half-pixel centres with a round cap, or a 1.4px line drawn on
     the pixel grid renders as a broken, scratchy edge."""
-    screen = QApplication.primaryScreen()
-    dpr = screen.devicePixelRatio() if screen is not None else 1.0
-    pixmap = QPixmap(int(size * dpr), int(size * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor(color or theme.TEXT_MUTED))
-    pen.setWidthF(1.5)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(pen)
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    # Lens in the top-left, handle from its lower-right diagonal out to
-    # the corner. Inset by the pen's half-width so neither stroke is
-    # clipped by the edge of the pixmap.
-    inset = 1.25
-    lens = size * 0.55
-    painter.drawEllipse(QRectF(inset, inset, lens, lens))
     from math import sqrt
-    edge = inset + lens * (0.5 + 0.5 / sqrt(2))
-    painter.drawLine(QPointF(edge, edge), QPointF(size - inset, size - inset))
-    painter.end()
-    return QIcon(pixmap)
+
+    def paint(painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(color or theme.TEXT_MUTED))
+        pen.setWidthF(1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # Lens in the top-left, handle from its lower-right diagonal out
+        # to the corner. Inset by the pen's half-width so neither stroke
+        # is clipped by the edge of the pixmap.
+        inset = 1.25
+        lens = size * 0.55
+        painter.drawEllipse(QRectF(inset, inset, lens, lens))
+        edge = inset + lens * (0.5 + 0.5 / sqrt(2))
+        painter.drawLine(QPointF(edge, edge), QPointF(size - inset, size - inset))
+    return drawn_icon(size, paint)
 
 
 # How far a hovered button's face rises, and how far a press puts it
@@ -2319,7 +2348,7 @@ class DriftButton(QPushButton):
 
 def clear_icon(hover: bool = False, size: int = SEARCH_ICON_SIZE) -> QIcon:
     """The x that empties a search field, drawn the same way as the glass
-    at the other end of it.
+    at the other end of it - at every device ratio (drawn_icon).
 
     Two states, because the field's own clear button has none: at rest
     the two strokes in TEXT_MUTED, matching the magnifier; under the
@@ -2327,31 +2356,25 @@ def clear_icon(hover: bool = False, size: int = SEARCH_ICON_SIZE) -> QIcon:
     which is the "hover highlight" the owner asked for on 2 September
     2026. Drawn rather than styled - see _ClearButtonHighlight for why a
     stylesheet cannot do this."""
-    screen = QApplication.primaryScreen()
-    dpr = screen.devicePixelRatio() if screen is not None else 1.0
-    pixmap = QPixmap(int(size * dpr), int(size * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    if hover:
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(theme.mix(theme.SURFACE_HOVER, theme.ACCENT, 0.35)))
-        # A rounded square, not a disc - the owner, 29 October 2026: "change any circle button in the app ... into square rounded edges".
-        corner = min(theme.RADIUS_SM, size / 4)
-        painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0),
-                                corner, corner)
-    pen = QPen(QColor(theme.ACCENT if hover else theme.TEXT_MUTED))
-    pen.setWidthF(1.5)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(pen)
-    # The strokes stop well inside the disc so the x reads as a glyph on
-    # a button rather than a disc split in quarters.
-    inset = size * 0.3
-    painter.drawLine(QPointF(inset, inset), QPointF(size - inset, size - inset))
-    painter.drawLine(QPointF(size - inset, inset), QPointF(inset, size - inset))
-    painter.end()
-    return QIcon(pixmap)
+    def paint(painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if hover:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.mix(theme.SURFACE_HOVER, theme.ACCENT, 0.35)))
+            # A rounded square, not a disc - the owner, 29 October 2026: "change any circle button in the app ... into square rounded edges".
+            corner = min(theme.RADIUS_SM, size / 4)
+            painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0),
+                                    corner, corner)
+        pen = QPen(QColor(theme.ACCENT if hover else theme.TEXT_MUTED))
+        pen.setWidthF(1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        # The strokes stop well inside the disc so the x reads as a glyph
+        # on a button rather than a disc split in quarters.
+        inset = size * 0.3
+        painter.drawLine(QPointF(inset, inset), QPointF(size - inset, size - inset))
+        painter.drawLine(QPointF(size - inset, inset), QPointF(inset, size - inset))
+    return drawn_icon(size, paint)
 
 
 class _ClearButtonHighlight(QObject):

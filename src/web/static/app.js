@@ -1055,6 +1055,13 @@ function tickCountdowns() {
 }
 setInterval(tickCountdowns, COUNTDOWN_TICK_MS);
 
+/* The banner cover's ask, in CSS px: the box is 168x226 (app.css,
+   `.hero .herocover`) and object-fit: cover fills it by width for any
+   cover narrower than 168:226. 196 leaves room for one up to 196:226
+   before the browser would have to enlarge it, and the browser's own
+   share of the shrink stays under 1.2x. */
+const HERO_COVER_ASK = 196;
+
 function heroFor(hero) {
   const box = el('div', 'hero' + (hero.poster ? ' poster' : ''));
   // A real <img>, not a CSS background. The banner is an element on the
@@ -1068,7 +1075,18 @@ function heroFor(hero) {
   const inner = el('div', 'inner');
   if (hero.cover || (hero.poster && hero.title)) {
     const art = el('img', 'herocover');
-    if (hero.cover) art.src = hero.cover;
+    /* **Asked at the size it is drawn, never as the file.** The owner,
+       29 November 2026, on his laptop: the 3asq covers on the banners
+       are low resolution. Kingdom (WAN)'s is a 1440x2048 upload drawn
+       in a 168x226 box - 210 device pixels at his 1.25 - and handed
+       over whole, the browser shrank it 6.9x in one step: photographed
+       on the frozen build, the cover was a field of sparkling single
+       pixels, the line art broken up. Every grid card has asked the
+       server for its own size since 2 September (artURL); the banner
+       never did. The server's resample of the same file (Qt, smooth,
+       once, cached) is clean. HERO_COVER_ASK is wider than the box so
+       a cover a little squarer than it is still never enlarged. */
+    if (hero.cover) art.src = artURL(hero.cover, HERO_COVER_ASK);
     art.alt = ''; art.decoding = 'async';
     /* **A banner with no cover at all asks for one, as a card does.**
        The owner, 6 September 2026, from the other device: no banner,
@@ -1094,7 +1112,7 @@ function heroFor(hero) {
        `cover_250x350.jpg`. `askForCover` is that ask; it replaces the
        picture only when it has fetched something better (see the probe
        inside it), so a banner never blinks to a broken image. */
-    askForCover(art, hero, 196);
+    askForCover(art, hero, HERO_COVER_ASK);
     inner.appendChild(art);
   }
   const text = el('div', 'col');
