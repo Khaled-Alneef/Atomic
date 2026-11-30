@@ -115,6 +115,19 @@ release in every other way.
 The release is not published until the asset is attached: the tag alone
 offers 1.10 installs a bridge with nothing to fetch.
 
+**The other way round too: `read-tree` deletes what only `main` has.**
+A VDD written on `main` at release time is not on `development`, so the
+next snapshot drops it - at 2.9, `docs/VDD-2.8.md` showed as `D` in
+`git status` and was restored with `git checkout HEAD -- docs/VDD-2.8.md`
+before committing. Read the `D` lines, not just the `A` ones.
+
+**Commit the bridge that is inside the asset, not `packaging/bridge/
+dist`.** `build.py --zip` builds the bridge itself and packs it; the
+separate `build_bridge.py` step then builds a second, byte-different one
+(PyInstaller is never byte-identical), and at 2.9 the tag and the asset
+would have carried different bridges. Extract `Atomic.exe` from the
+asset, scan that, and commit it.
+
 `main` and `development` share no ancestry (`main` was restarted at 1.0
 as a single squashed commit) - never merge, always snapshot.
 

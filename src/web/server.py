@@ -1777,6 +1777,7 @@ def _home():
     _refresh_stale_schedules(reading, "tracker.json")
     _refresh_chapter_lists(reading)
     _refresh_reading_genres(reading)
+    _heal_placeholder_covers(reading)
     # And every episode list a card reads, from the APIs, behind it too -
     # see _refresh_episode_lists.
     _refresh_episode_lists(watching + _history(("Anime", "Series"))[:EPISODE_LISTS_PER_DRAW])
@@ -2045,6 +2046,61 @@ def _refresh_reading_genres(entries):
             lookup_pool.submit(_refresh_genres_worker, title)
         except Exception:
             logs.exception("Could not queue a reading-genres lookup")
+
+
+# **A saved title whose cover is a site's stand-in is looked up again.**
+# The owner, 30 November 2026: "there is no cover in the main page for the
+# saved from Azora". Three titles saved from Azora that evening carried
+# `cover_url` .../theme/defaults/nocover.jpg and a `cover_path` holding that
+# picture - the card parser had read the placeholder (manga_sites.
+# _IMG_SRC_RE) - and a card with a file on disk never asks /api/cover, so
+# nothing would ever replace it. Behind the Home draw, once per entry per
+# session, an entry whose cover_url is named like a stand-in
+# (_PLACEHOLDER_NAME_RE) asks the site for its cover again; a real answer
+# replaces the record and drops the stand-in file, and the page redraws.
+_COVERS_HEALED = set()
+
+
+def _heal_placeholder_covers(entries):
+    try:
+        from helpers import lookup_pool
+    except Exception:
+        return
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        cover = str(entry.get("cover_url") or "")
+        url = str(entry.get("url") or "")
+        if (entry["id"] in _COVERS_HEALED or not url.startswith("http")
+                or not cover
+                or not _PLACEHOLDER_NAME_RE.search(urllib.parse.urlsplit(cover).path)):
+            continue
+        _COVERS_HEALED.add(entry["id"])
+        try:
+            lookup_pool.submit(_heal_cover_worker, dict(entry))
+        except Exception:
+            logs.exception("Could not queue a cover heal")
+
+
+def _heal_cover_worker(entry):
+    """Never raises - a lookup_pool worker dies silently."""
+    try:
+        from helpers import changes, manga_sites, storage
+        found = manga_sites.fetch_manga_details(
+            entry["url"], title=entry.get("title")) or {}
+        new = str(found.get("cover_url") or "")
+        title = str(entry.get("title") or "")[:40]
+        if (not new.startswith("http")
+                or _PLACEHOLDER_NAME_RE.search(urllib.parse.urlsplit(new).path)):
+            logs.info(f"cover heal: {title} - no real cover found")
+            return
+        storage.update_entry("tracker.json", entry["id"],
+                             {"cover_url": new, "cover_path": ""})
+        changes.bump()
+        logs.info(f"cover heal: {title} - stand-in replaced "
+                  f"({urllib.parse.urlsplit(new).netloc})")
+    except Exception:
+        logs.exception("A cover heal from Home failed")
 
 
 def _refresh_genres_worker(title):

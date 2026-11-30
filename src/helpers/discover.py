@@ -956,10 +956,12 @@ def _serving_sites_only(rows, deadline=None):
     right from then on.
 
     Never raises; a probe that blows up leaves the site included."""
-    from . import chapter_source
+    from . import chapter_source, manga_sites
     _load_reading_meta()
     by_site, order = {}, []
     for row in rows or []:
+        if manga_sites.is_retired(row.get("url")):
+            continue        # a site removed from the app (RETIRED_HOSTS)
         site = row.get("site_id") or row.get("site_name") or ""
         if site not in by_site:
             by_site[site] = []

@@ -940,8 +940,11 @@ def _badge(text, kind) -> QLabel:
     # white slabs down a long chapter list. It is an outline, the way
     # the redesign's other states are; UPCOMING keeps its green, which
     # means something.
+    # LOCKED is an outline in DANGER: a chapter the site sells, which the
+    # app cannot open (chapter_source._mark_locked).
     colours = {"watched": (theme.TEXT_MUTED, "transparent", CHIP_EDGE),
-               "upcoming": (theme.ON_ACCENT, theme.SUCCESS, theme.SUCCESS)}
+               "upcoming": (theme.ON_ACCENT, theme.SUCCESS, theme.SUCCESS),
+               "locked": (theme.DANGER, "transparent", theme.DANGER)}
     fg, bg, border = colours[kind]
     label = QLabel(text)
     label.setStyleSheet(
@@ -3373,9 +3376,14 @@ class DetailsPage(GlassPage):
             # No per-chapter score and no per-chapter control - see the
             # episode rows for the ask that moved both to the title.
             meta = chapter_published(chapter)
+            # A chapter the site sells says so (chapter_source._mark_locked);
+            # DONE wins on one already read.
+            badge = (("watched", "DONE") if read
+                     else ("locked", "LOCKED") if chapter.get("locked")
+                     else None)
             builders.append(
                 lambda t=title, d=meta,
-                b=(("watched", "DONE") if read else None),
+                b=badge,
                 n=number: self._row_card(
                     t, d, b,
                     lambda n=n: self._read(n),

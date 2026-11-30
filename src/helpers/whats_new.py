@@ -30,6 +30,20 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.30": [
+        "The reading music closes when you leave a chapter with the back "
+        "button or the mouse's back button - it used to keep playing.",
+        "Azora search works, and Azora covers show their real art "
+        "everywhere, including titles you already saved.",
+        "Azora titles list every chapter, and chapters the site sells are "
+        "marked LOCKED - opening one says so instead of showing the cover "
+        "as a page.",
+        "TeamX is removed: the site now blocks the app. Titles you saved "
+        "from it read their chapters from your other sites.",
+        "When a title's own site doesn't answer, its chapters are borrowed "
+        "from another site only briefly, and its own site is asked again "
+        "soon after.",
+    ],
     "3.29": [
         "F11 switches in and out of full screen in one clean step - no more "
         "flash of the old Windows title bar or a jumping top bar - and "

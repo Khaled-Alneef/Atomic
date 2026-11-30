@@ -43,8 +43,12 @@ def _slim(row):
 
 
 def _usable(row) -> bool:
+    # A retired site's rows (manga_sites.RETIRED_HOSTS) are not kept: they
+    # would open a title on a site the app no longer asks.
+    from . import manga_sites
     return (isinstance(row, dict) and str(row.get("title") or "").strip()
-            and str(row.get("url") or "").startswith("http"))
+            and str(row.get("url") or "").startswith("http")
+            and not manga_sites.is_retired(row.get("url")))
 
 
 def _load():

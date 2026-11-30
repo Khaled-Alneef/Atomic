@@ -4550,6 +4550,10 @@ _NEW_WINDOW_SWITCH = {
     "vivaldi.exe": "--new-window", "chromium.exe": "--new-window",
     "firefox.exe": "-new-window", "librewolf.exe": "-new-window",
     "waterfox.exe": "-new-window", "zen.exe": "-new-window",
+    # Yandex Browser (Chromium) - the owner's default, 30 November 2026.
+    # Only ever matched against the default http handler's own file
+    # name, so the generic name cannot catch another program.
+    "browser.exe": "--new-window",
 }
 
 
@@ -4589,11 +4593,27 @@ def _default_browser_path() -> str:
         return path
     try:
         import winreg
-        with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\Shell\Associations"
-                r"\UrlAssociations\http\UserChoice") as key:
-            prog_id = winreg.QueryValueEx(key, "ProgId")[0]
+        # **Newer Windows keeps the choice in UserChoiceLatest\ProgId.**
+        # The owner, 30 November 2026: "the music does not close when I
+        # go back". On his build (10.0.26300) `UserChoice` exists and is
+        # empty while `UserChoiceLatest\ProgId` reads "YandexHTML", so
+        # this answered "" - and with no browser, _hush_browser_window
+        # returned before installing its sweep, no handle was ever
+        # recorded, and every leave logged "closed now (window not seen
+        # yet)" with the music playing on. The new key is read first.
+        base = (r"Software\Microsoft\Windows\Shell\Associations"
+                r"\UrlAssociations\http")
+        prog_id = ""
+        for sub, value in ((r"\UserChoiceLatest\ProgId", "ProgId"),
+                           (r"\UserChoice", "ProgId")):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                    base + sub) as key:
+                    prog_id = winreg.QueryValueEx(key, value)[0] or ""
+            except OSError:
+                prog_id = ""
+            if prog_id:
+                break
         with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT,
                             rf"{prog_id}\shell\open\command") as key:
             command = (winreg.QueryValueEx(key, "")[0] or "").strip()
@@ -5234,6 +5254,10 @@ def _hush_browser_window(window, was_foreground, launch_id=None,
     taken the music since (`_music["key"]` still empty)."""
     exe = _default_browser_exe()
     if not exe or os.name != "nt":
+        # Said out loud: this return is what left the music unclosable on
+        # the owner's machine for weeks without one line in the log.
+        logs.info("music: no default browser could be read; its window "
+                  "will not be tracked or closed")
         return
     import ctypes
     user32 = ctypes.windll.user32
@@ -5267,6 +5291,7 @@ def _hush_browser_window(window, was_foreground, launch_id=None,
         # _start_music_minimized. Remembered so stop_music can still
         # close exactly this handle.
         _music["hwnd"] = int(hwnd)
+        logs.info(f"music: window recorded ({exe})")
         _tuck_music_window(int(hwnd), window)
         QTimer.singleShot(
             _MUSIC_GESTURE_DELAY_MS,
