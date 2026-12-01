@@ -3102,6 +3102,27 @@ TILE_REST_NAME = "#cfcfcf"
 TILE_HOVER_GROUND = round(255 * 0.04)
 TILE_SHIFT_PX = 6
 TILE_MOTION_MS = 350
+# The hovered icon's growth, each side, as a share of its width: 110% in
+# all, as app.css .tile has it.
+TILE_GROW_SIDE = 0.05
+
+
+def _tile_icon_px(ratio):
+    """(rest, hovered) icon sides in **device** pixels at `ratio`.
+
+    The owner, 1 December 2026: "why does the apps and sites images blur
+    while hovering??". The hover drew the 28px tile at 110% - 35 device
+    pixels stretched to 38.5 on his 125% panel - and a stretched picture
+    is a soft one: measured offscreen (scratch h_tileblur.py, gradient
+    energy against a single LANCZOS resample to the drawn size), 1.00 at
+    rest and **0.61 hovered** at 1.25, 0.74 at 1.0, 0.56 at 1.5. Turning
+    the 6px slide off left it at 0.614, so the growth was the whole of it
+    here (QPainter already lands the slide on whole pixels). So the hover
+    has a picture of its own, cut at a whole number of device pixels and
+    grown by the same number on each side so its corner lands on the grid
+    too, and drawn 1:1 once the motion settles."""
+    rest = max(1, round(LAUNCH_ICON_PX * ratio))
+    return rest, rest + 2 * round(rest * TILE_GROW_SIDE)
 
 
 def _tile_motion(owner, on_step):
@@ -3265,10 +3286,13 @@ class _LaunchTile(QWidget):
     PAD_X = 8
     GAP = 10
 
-    def __init__(self, name, icon, note="", parent=None):
+    def __init__(self, name, icon, note="", parent=None, hover_icon=None):
         super().__init__(parent)
         self._name = name
         self._icon = icon
+        # Cut at the hovered size (_tile_icon_px), so the grown icon is
+        # drawn from its own pixels instead of the rest one stretched.
+        self._hover_icon = hover_icon
         self._note = note
         self._t = 0.0
         self.setFixedHeight(self.HEIGHT)
@@ -3309,14 +3333,35 @@ class _LaunchTile(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         height = self.height()
-        painter.translate(TILE_SHIFT_PX * t, 0)
-        # The icon, grown about its own centre.
-        side = self.ICON * (1 + 0.1 * t)
-        centre = QPointF(1 + self.PAD_X + self.ICON / 2, height / 2)
-        if self._icon is not None and not self._icon.isNull():
+        ratio = self.devicePixelRatioF() or 1.0
+        painter.translate(round(TILE_SHIFT_PX * t * ratio) / ratio, 0)
+        # The icon, grown about its own centre - on the device grid. Its
+        # box is worked out in device pixels and rounded, so at rest and
+        # once hovered the pixmap is a 1:1 blit; only the frames of the
+        # motion between are resampled (_tile_icon_px).
+        rest, grown = _tile_icon_px(ratio)
+        # **Either picture 1:1, never one scaled into the other** - "there is
+        # still blur when the hover finishes!", then "the blur is still
+        # there when removing the cursor from it!!!" (the owner, the same
+        # day). A side of rest + (grown - rest) * t resampled every frame of
+        # the curve's long tail; stepped a device pixel a side, the step
+        # between (37 of 35 -> 39 at 125%) was still neither picture, 0.64
+        # sharp for four frames each way (scratch h_qtframes.py). Two
+        # device pixels a side need no frames between, so the swap is at
+        # the curve's middle, as app.css swaps the web tile's.
+        hovered = (t >= 0.5 and self._hover_icon is not None
+                   and not self._hover_icon.isNull())
+        side = grown if hovered else rest
+        if not hovered and t > 0 and (self._hover_icon is None
+                                       or self._hover_icon.isNull()):
+            side = rest + 2 * round((grown - rest) // 2 * t)
+        left = round((1 + self.PAD_X) * ratio + (rest - side) / 2)
+        top = round((height * ratio - side) / 2)
+        icon = self._hover_icon if hovered else self._icon
+        if icon is not None and not icon.isNull():
             painter.drawPixmap(
-                QRectF(centre.x() - side / 2, centre.y() - side / 2, side, side),
-                self._icon, QRectF(self._icon.rect()))
+                QRectF(left / ratio, top / ratio, side / ratio, side / ratio),
+                icon, QRectF(icon.rect()))
         left = 1 + self.PAD_X + self.ICON + self.GAP
         right = self.width() - 1 - self.PAD_X
         if self._note:
@@ -11899,7 +11944,13 @@ class PlayerPage(GlassPage):
                         if found), None)
             icon = images.thumbnail_or_avatar(
                 art, label, (LAUNCH_ICON_PX, LAUNCH_ICON_PX))
-            tile = _LaunchTile(label, icon, note)
+            # The hovered picture, cut at its own size (_tile_icon_px):
+            # its device side over the ratio is the logical size that
+            # images.tile_size rounds back to exactly that many pixels.
+            hover_side = _tile_icon_px(images.device_ratio())[1] / images.device_ratio()
+            hover_icon = images.thumbnail_or_avatar(
+                art, label, (hover_side, hover_side))
+            tile = _LaunchTile(label, icon, note, hover_icon=hover_icon)
             if missing:
                 tile.setToolTip("No longer on disk:\n" + "\n".join(missing))
             if tab == "games":

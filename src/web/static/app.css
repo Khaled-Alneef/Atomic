@@ -1008,6 +1008,22 @@ header p.ptitle { margin: 0 0 22px; }
    corners, and a logo that is already a circle is unaffected. */
 .tart img { width: 28px; height: 28px; object-fit: contain; display: block;
             background: transparent; border-radius: 6px; }
+/* The hovered picture (app.js tileFor/tileGrid): its own pixels at
+   --tile-k of the rest size, centred over the rest one, always 1:1, and
+   shown only while hovered. */
+.tart { position: relative; }
+.tart img.big {
+  position: absolute;
+  left: calc((28px - 28px * var(--tile-k, 1.1)) / 2);
+  top: calc((28px - 28px * var(--tile-k, 1.1)) / 2);
+  width: calc(28px * var(--tile-k, 1.1));
+  height: calc(28px * var(--tile-k, 1.1));
+  border-radius: calc(6px * var(--tile-k, 1.1));
+  /* Not 0: Blink skips painting a layer at exactly 0, so the picture
+     would be rastered for the first time in the frame that shows it.
+     0.001 is under half a level of 255 - nothing on screen. */
+  opacity: 0.001; pointer-events: none;
+}
 .tbody { min-width: 0; flex: 1; }
 .tname { font-size: 13px; overflow: hidden; white-space: nowrap;
          text-overflow: ellipsis; }
@@ -1555,10 +1571,35 @@ header h1, .paneltitle {
    list hover: the row draws a little to the right, a thin white rule
    rises at its left, the icon grows a touch and the name goes white -
    no slab of fill. All transform and opacity, so it costs the scroll
-   nothing. */
+   nothing.
+
+   **The slide is `translate`, not `transform`** - the owner, 1 December
+   2026, "fix the slide". On Home it had never run: the rows' entrance
+   (.rvrow.in .tile, below) sets `transform: none` at three classes,
+   which beats `.tile:hover`'s two, so Home's rows lit up and never moved
+   while the reader's and the player's slid. Out-ranking it would not do
+   either - that rule's transition is the entrance's .9s with a per-row
+   delay, so the slide would have crept in late. `translate` is its own
+   property: the entrance keeps `transform`, the hover owns `translate`,
+   and neither can undo the other. */
 .tile {
   position: relative; border-color: transparent;
-  transition: transform .35s var(--ease-out), background-color .25s ease;
+  transition: translate .35s var(--tile-slide-ease, var(--ease-out)),
+              background-color .25s ease;
+}
+/* **The slide must not move the hover out from under the pointer** - the
+   owner, the same day: "the image goes back to its original size for a
+   moment!". A translated box is hit-tested where it is drawn, so a pointer
+   within 6px of a tile's left edge - which is where it enters a tile on
+   Home's row, moving right - was outside it once it slid: the hover
+   dropped, the tile slid back under the pointer, and round again.
+   Measured with real mouse events in headless Edge (scratch h_hit.py), a
+   pointer resting 2px and 5px in: hover on, off, on, off every 30ms;
+   before the slide ran, steady. This strip covers the ground the tile
+   vacates, while hovered only, so where the hover is does not move. */
+.tile:hover::after {
+  content: ""; position: absolute; top: 0; bottom: 0;
+  left: calc(-1px - var(--tile-shift, 6px)); width: var(--tile-shift, 6px);
 }
 .tile::before {
   content: ""; position: absolute; left: 0; top: 22%; bottom: 22%;
@@ -1566,14 +1607,35 @@ header h1, .paneltitle {
   transform: scaleY(0); opacity: 0;
   transition: transform .35s var(--ease-out), opacity .25s ease;
 }
-.tile .tart img { transition: transform .35s var(--ease-out); }
+/* **Sharp when hovered, at any display scale, and on the way back** (the
+   owner, 1 December 2026 - the measurement is beside app.js tileGrid).
+   The slide is --tile-shift, 6px on whole device pixels. The icon is two
+   pictures, each cut for its own size and **never scaled**: hovered, the
+   bigger one (.big, once decoded - .grown) is shown and the rest one
+   hidden, in the same frame; leaving, the other way round.
+
+   They were scaled into each other, and the owner saw the cost: "the blur
+   is still there when removing the cursor from it!!!". Recorded frame by
+   frame (scratch h_frames.py, headless Edge at 125%, on the GPU and off):
+   leaving went 39 -> 37 -> 35 device px, and the 37 in the middle is
+   neither picture - both were resampled to it, sharpness 0.58-0.60 for
+   the first 80ms, the same on the way in. A step of two device pixels a
+   side is too small to need frames between; every frame now is one of
+   the two pictures 1:1. Without a hover picture (.grown never set - a
+   cover with its own query, or a failed fetch) the rest one grows as
+   before, on the same steps. */
+.tile .tart img {
+  transition: transform .35s var(--tile-grow-ease, var(--ease-out));
+}
 .tile .tname { color: #cfcfcf; transition: color .2s ease; }
 .tile:hover {
   background: rgba(255, 255, 255, .04); border-color: transparent;
-  transform: translateX(6px);
+  translate: var(--tile-shift, 6px) 0;
 }
 .tile:hover::before { transform: scaleY(1); opacity: 1; }
-.tile:hover .tart img { transform: scale(1.1); }
+.tile:hover .tart:not(.grown) img { transform: scale(var(--tile-k, 1.1)); }
+.tile:hover .tart.grown img.big { opacity: 1; }
+.tile:hover .tart.grown img:not(.big) { opacity: 0; }
 .tile:hover .tname { color: #ffffff; }
 .ring { border-color: #ffffff; }
 .ring::before { border-left-color: #ffffff; }
@@ -1737,6 +1799,15 @@ header h1, .paneltitle {
   opacity: 1; transform: none;
   transition: opacity .45s var(--ease-out), transform .9s var(--ease-out);
   transition-delay: calc(var(--i, 0) * 30ms);
+}
+/* A tile's own hover transitions ride beside the entrance's - the
+   shorthand above replaces .tile's list outright, so without them Home's
+   slide and ground would jump. Only the entrance waits for its row. */
+.rvrow.in .tile {
+  transition: opacity .45s var(--ease-out), transform .9s var(--ease-out),
+              translate .35s var(--tile-slide-ease, var(--ease-out)),
+              background-color .25s ease;
+  transition-delay: calc(var(--i, 0) * 30ms), calc(var(--i, 0) * 30ms), 0s, 0s;
 }
 /* A page drawn inside the same document (a tab, a search) cross-fades in
    rather than swapping in one frame - the in-page half of the page

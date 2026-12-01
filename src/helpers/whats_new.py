@@ -30,6 +30,16 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.31": [
+        "App, game and website icons stay sharp when you hover them and "
+        "when the pointer leaves - on Home, in the reader and in the "
+        "video player, at any display scale.",
+        "Home's apps and websites slide a little to the right on hover, "
+        "as they do in the reader, and no longer flicker back when the "
+        "pointer rests near a tile's edge.",
+        "In the reader, the Apps, Websites and Games tabs show their "
+        "icons at once instead of loading them again every time.",
+    ],
     "3.30": [
         "The reading music closes when you leave a chapter with the back "
         "button or the mouse's back button - it used to keep playing.",
