@@ -247,6 +247,36 @@ _SIDE_CONTENT_RE = re.compile(
     r"recap|nc(?:op|ed))(?:s)?(?=[\s\-_\])]|$)", re.I)
 
 
+# **A fan re-cut is not an episode, whichever of its files an addon
+# names.** The owner, 4 December 2026: *"the Lost quality issue is still
+# there, in Stremio the source was crystal clear"*. His log that morning:
+# of the 157s he watched Lost S02E02, all but the first 12s were on
+# 764537f0, "Chronologically Lost (2004) [1080p H265]" - the whole show
+# re-cut into story order, 101 files named "NNN - <date> (Day X to Y)".
+# Torrentio files five of those files under S2E2 (fileIdx 56 is "057 -
+# Nov 25-27 2004"), so it is in Stremio's list too, rows 4-8 of 112; he
+# picked it by hand at 05:46:22, and at 05:47:46 a walk past a dead pick
+# raced it against six real releases and it **won on rate**. What it
+# played was "005 - 1977 (Day 1 to Day 2)" - season 5's flashbacks -
+# under the player's "S02E02 - Adrift" label. No file of a re-cut is
+# the episode asked for, so the row goes, rather than being demoted the
+# way extras are: a demoted re-cut still wins a race, which is how it
+# got on screen. Words, not a measurement of the file tree, because the
+# name is all a row carries before its metadata is fetched; deliberately
+# only words that name the act of re-cutting, never "Complete" or
+# "Collection", which are the right answer for an episode request.
+_RECUT_RE = re.compile(
+    r"\b(chronological(?:ly)?|fan[\s._-]?edit|super[\s._-]?cut|re[\s._-]?cut)\b",
+    re.I)
+
+
+def is_recut(release_title: str) -> bool:
+    """Whether this release names itself a re-cut of the show - see
+    _RECUT_RE. Asked of an addon row's name (streams._drop_wrong_season)
+    and of a torrent's own name (torrent_engine._pick_file_chosen)."""
+    return bool(_RECUT_RE.search(release_title or ""))
+
+
 def is_side_content(release_title: str) -> bool:
     """Whether this release is a franchise's extras rather than one of
     its seasons.
@@ -462,7 +492,8 @@ def _hash_from(magnet: str) -> str:
     return ""
 
 
-_QUALITY_RE = re.compile(r"\b(2160p|1440p|1080p|720p|480p|360p|4k)\b", re.I)
+# 1080i named for the same reason as streams._QUALITY_RE (4 December 2026).
+_QUALITY_RE = re.compile(r"\b(2160p|1440p|1080p|1080i|720p|480p|360p|4k)\b", re.I)
 
 
 def _quality_of(text: str) -> str:

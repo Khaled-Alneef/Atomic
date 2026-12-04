@@ -2994,10 +2994,17 @@ def _names_episode(stem: str, season, episode) -> bool:
     helpers/indexers.py already parses release names for exactly this and
     is the stricter reader of the two (it knows that a season stated in
     words outranks a loose number), so it is asked first and _EPISODE_RE
-    is the fallback for a build where that import failed."""
+    is the fallback for a build where that import failed.
+
+    It is asked about the name with the Part/Cour/Day numbers masked
+    (_blind_parts), as the loose read is: measured 4 December 2026,
+    episode_match answers "exact" for S02E02 on "Chronologically LOST HD -
+    005 - 1977 (Day 1 to Day 2)" and None once "Day 2" is masked - the
+    file Lost S02E02 played that morning."""
     if indexers is not None:
         try:
-            return indexers.episode_match(stem, season, episode) == "exact"
+            return indexers.episode_match(_blind_parts(stem), season,
+                                          episode) == "exact"
         except Exception:
             pass
     match = _EPISODE_RE.search(stem)
@@ -3015,7 +3022,16 @@ _LOOSE_NUM_RE = re.compile(r"(?:^|[\s\-_\[(])(\d{1,3})(?:v\d)?(?=[\s\-_\])]|$)")
 # rule the season side has always had: anilist._SEASON_NUMBER_RE
 # deliberately does not match "Part". Masked before any loose-number
 # read; SxxExx statements are unaffected.
-_PART_NUM_RE = re.compile(r"\b(?:part|cour)[\s._-]*\d{1,3}\b", re.I)
+#
+# "Day 2" is not episode 2 either (4 December 2026). For Lost S02E02
+# Torrentio pointed at file 56 of a re-cut, "057 - Nov 25-27 2004 (Day 65
+# to 67)", and the loose override below took file 4 instead, "005 - 1977
+# (Day 1 to Day 2)", on the strength of that "Day 2" - the file the owner
+# then watched. A re-cut is now refused outright (indexers.is_recut, in
+# the row filter and in _pick_file_chosen), so this is not what stops it;
+# it is the right reading on its own: a day is how a story or a season of
+# "24" counts itself, never an episode index.
+_PART_NUM_RE = re.compile(r"\b(?:part|cour|day)[\s._-]*\d{1,3}\b", re.I)
 # A file that names itself a film, concert or compilation is not an
 # episode, whoever's fileIdx points at it - the trust the addon pointer
 # keeps for unnamed files does not extend to a file that positively
@@ -3284,6 +3300,21 @@ def _pick_file_chosen(info, season=None, episode=None, file_index=None, title=No
     be shown to hold the right episode is dropped and the race takes the
     next one, which is the standing trade in this codebase - a shorter
     list beats a wrong episode that plays."""
+    # **A torrent that names itself a re-cut holds no episode** (4
+    # December 2026, Lost S02E02 - see indexers._RECUT_RE). The row
+    # filter drops it by the addon's name for it; this reads the
+    # torrent's own, for a row that reached the engine another way. Once
+    # "Day 2" stopped reading as episode 2, the same pack's next answer
+    # was "098 - Epilogue (2)" - a 101-file re-cut has no right file, so
+    # no reading of its numbers can be the fix.
+    if season and episode and indexers is not None:
+        try:
+            if indexers.is_recut(str(info.name() or "")):
+                logs.info(f"pick_file {title or '?'} S{season}E{episode}: "
+                          f"refused {str(info.name())[:70]!r} - a re-cut")
+                return None
+        except Exception:
+            pass
     named, strength = _identify_episode_file(info, season, episode, title)
     if file_index is not None:
         try:

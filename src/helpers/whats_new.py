@@ -30,6 +30,20 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.32": [
+        "Fan re-edits of a show (\"Chronologically Lost\", recuts, "
+        "supercuts) are no longer offered as an episode's source - Lost "
+        "season 2 was playing a story-order re-edit instead of the "
+        "episode.",
+        "Sources broadcast as 1080i TV recordings get their own group "
+        "below 720p, so they are no longer picked as if they were "
+        "1080p.",
+        "A source that failed during a connection drop is tried normally "
+        "again once it has played, instead of staying at the back of "
+        "the list for a day.",
+        "The player's statistics show what size the picture is drawn at "
+        "when that differs from the video's own size.",
+    ],
     "3.31": [
         "App, game and website icons stay sharp when you hover them and "
         "when the pointer leaves - on Home, in the reader and in the "

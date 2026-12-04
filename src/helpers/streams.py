@@ -994,6 +994,19 @@ def _prepare_with_own_engine(stream, info_hash, season, episode,
         stream["url"] = None
         stream["reason"] = "no-peers"
         return stream
+    # **Data arrived, so a "dead" record on this release is wrong - drop
+    # it** (4 December 2026). Only a race's *winner* used to clear one
+    # (_remember_dead's second argument), so a release he picked by hand
+    # and watched kept its record for DEAD_TTL_S. His log: six Lost S2
+    # releases written "no-peers" at 05:11:07 - all six at 2.0s with 0
+    # peers, at a moment the pack already playing was also at 0.00MB/s -
+    # and one of them, the Silence REPACK (ed8c3304), played by hand at
+    # 6.76MB/s three minutes later and stayed on the list. Every later
+    # Lost S2 episode then sorted those six behind everything untried,
+    # which is how the walk kept reaching the 1080i TV capture. A race
+    # lane that delivered but lost the race is alive too, so this is here
+    # in prepare() and not only beside the winner.
+    _remember_dead((), winner_hash=info_hash)
     # Only now does the resume offset become worth wanting: it is a
     # guess (position/duration), and until the url exists the only
     # things that matter are the first piece and the index. See
@@ -1493,7 +1506,20 @@ def _release_quietly(info_hash):
 
 # ------------------------------------------------------------- streams
 
-_QUALITY_RE = re.compile(r"\b(2160p|1440p|1080p|720p|480p|360p|4k)\b", re.I)
+# **1080i is its own resolution, below 720p** (4 December 2026). His
+# report: "Lost has really bad quality on the 1st ep season 2". His log:
+# the Silence pack he picked for S02E02 had no peers, and the source walk
+# landed on "Lost.S02E02.HDTV.1080i.x264.BGAUDiO-4PLAY.mkv" - which
+# Torrentio's own row *name* calls "1080p", so it sat in the 1080p group
+# among the BluRays. Measured on the file itself: 1920x1080 at 2.33 Mbps
+# (the BluRay encodes beside it are 4-24 Mbps), a TV channel's logo and
+# age rating burned into the picture, and mpv's `deinterlace=auto`
+# changing no pixel of it - it is a broadcast capture, not a source a
+# deinterlacer rescues. The title is read before the name (see
+# _stream_from_addon), so naming 1080i here is what files it apart; its
+# rank puts it after every 720p release and ahead of 480p, in the
+# groups, the automatic pick and the walk alike.
+_QUALITY_RE = re.compile(r"\b(2160p|1440p|1080p|1080i|720p|480p|360p|4k)\b", re.I)
 
 
 def _quality_of(text: str) -> str:
@@ -1501,9 +1527,9 @@ def _quality_of(text: str) -> str:
     return match.group(1).lower() if match else ""
 
 
-def _quality_rank(quality: str) -> int:
+def _quality_rank(quality: str) -> float:
     order = {"2160p": 5, "4k": 5, "1440p": 4, "1080p": 3, "720p": 2,
-             "480p": 1, "360p": 0}
+             "1080i": 1.5, "480p": 1, "360p": 0}
     return order.get((quality or "").lower(), -1)
 
 
@@ -2185,6 +2211,9 @@ def _drop_wrong_season(rows, season, episode, entry=None, arc_map=None) -> list:
                     season)
         kept = []
         for name, seasons, arc_seasons, row in zip(names, stated, arced, rows):
+            # A re-cut of the show is no episode of it - indexers.is_recut.
+            if indexers.is_recut(name):
+                continue
             # Only seasons inside this entry's own range are evidence
             # about *which* season; the rest are another numbering. Arc
             # seasons are TMDB's, i.e. this entry's own, so they are

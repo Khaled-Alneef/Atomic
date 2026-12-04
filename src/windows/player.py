@@ -10279,6 +10279,20 @@ class PlayerPage(GlassPage):
                     corners.release()
                 except RuntimeError:
                     pass
+            # The statistics panel's poll is a QTimer wired to a nested
+            # `refresh` closure - the shape rules/ui.md, "A self-running
+            # Qt object never calls a lambda", traced to python313
+            # +0x6955b: between this deleteLater and the delete, a
+            # collection can free the closure and the timer's next tick
+            # calls it. Stopped here, while it is alive (4 December 2026,
+            # found reading the panel; the fault was not reproduced on
+            # this panel itself).
+            stats_timer = getattr(panel, "stats_timer", None)
+            if stats_timer is not None:
+                try:
+                    stats_timer.stop()
+                except RuntimeError:
+                    pass
             panel.deleteLater()
         self.setFocus()
 
@@ -11527,6 +11541,17 @@ class PlayerPage(GlassPage):
             return f"even ({round(ratio)}/frame)"
         return f"UNEVEN ({ratio:.2f}/frame)"
 
+    def _mpv_surface(self):
+        """(width, height) of the surface mpv draws into, in device
+        pixels, or None. `osd-dimensions` is a node map - read by
+        subscript, which the out-of-process proxy answers whole."""
+        try:
+            dims = self.handle["osd-dimensions"]
+            surface = (int(dims["w"]), int(dims["h"]))
+        except Exception:
+            return None
+        return surface if surface[0] > 0 and surface[1] > 0 else None
+
     def _mpv_choice(self, name, default="N/A"):
         """A property this binding hands back as an option *description*
         rather than a value.
@@ -11590,9 +11615,24 @@ class PlayerPage(GlassPage):
         # the label was wrong.
         display = self._mpv_number("estimated-display-fps")
         vsync = self._mpv_number("vsync-ratio")
+        resolution = (f"{int(width)}x{int(height)}"
+                      if width and height else "-")
+        # **The file's size, and what it is drawn on when that differs**
+        # - 4 December 2026, his friend's "showing the video on 1916 x
+        # 1080 not 1920" on a 24-inch 1920x1080 panel. This row is mpv's
+        # `width`/`height`: the decoded size of the release itself, which
+        # no window or display scale can move (measured the same night on
+        # a 1920x1080 panel at 125%: mpv's own window 1920x1080 in full
+        # screen, the same as the client area windowed). Some web
+        # releases are cut to 1916 wide, and the row read as if the app
+        # were drawing short. `osd-dimensions` is mpv's surface in device
+        # pixels, so naming it beside the file says which number is
+        # which.
+        surface = self._mpv_surface()
+        if resolution != "-" and surface and surface != (int(width), int(height)):
+            resolution += f" · shown on {surface[0]}x{surface[1]}"
         return {
-            "resolution": (f"{int(width)}x{int(height)}"
-                           if width and height else "-"),
+            "resolution": resolution,
             "fps": f"{fps:.2f}" if fps else "-",
             "display": f"{display:.0f} Hz" if display else "-",
             # Rounded, because mpv hands this over as a raw double and
