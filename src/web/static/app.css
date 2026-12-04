@@ -327,7 +327,7 @@ header p { margin: 6px 0 0; color: var(--dim); font-size: 12px; }
 /* rows of tiles */
 .row { padding: 4px 28px 18px; }
 .row h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-.strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px;
+.strip { display: flex; gap: calc(10px * var(--card-k, 1)); overflow-x: auto; padding-bottom: 10px;
          scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 /* **A row has to be scrollable by hand.** It was hidden entirely
    (height: 0), so a row wider than the window could only be reached with
@@ -724,8 +724,8 @@ body.fs .rbar { app-region: no-drag; -webkit-app-region: no-drag; }
      rest - the grid started 58 device pixels left of where the Qt one
      does and fitted a ninth column. Measured off both screenshots by
      the card borders: Qt's first edge at x=188, this one's at 159. */
-  display: grid; gap: 14px; padding: 16px 42px 60px;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  display: grid; gap: calc(14px * var(--card-k, 1)); padding: 16px 42px 60px;
+  grid-template-columns: repeat(auto-fill, minmax(calc(180px * var(--card-k, 1)), 1fr));
 }
 .gc {
   /* Frameless, like every other card here - see .card. */
@@ -752,6 +752,24 @@ body.fs .rbar { app-region: no-drag; -webkit-app-region: no-drag; }
 .gc .m { color: var(--dim); font-size: 11px; margin-top: 2px;
          min-height: 14px; }
 .gc .m.s { color: var(--accent); }
+
+/* **A card is the same share of the screen on every monitor.** The owner,
+   5 December 2026: "the cards seem in a perfect size in the 27 inch, but
+   the laptop monitor (smaller) does not show the cards same scale, the
+   cards seems bigger!". Every size above is a CSS pixel, and Windows'
+   display scale makes a CSS pixel bigger: his 27" is 1920 wide at 100%,
+   where a poster is 160 of 1920 device px (8.3%) and Movies fits 9
+   columns; on a 1080p panel at 125% the same rules drew it 200 of 1920
+   (10.4%) and 6 columns - measured on the test monitor, which is exactly
+   that, against 3.10 and 3.32 alike (the card rules have not changed).
+
+   So each card is zoomed by --card-k, the screen's width in CSS px over
+   his 27"'s 1920 (app.js cardScale), and the gaps between cards with it.
+   Zoom, not transform: a zoomed card takes its zoomed size in layout, so
+   columns, rows and the stand-in sizes all follow. Never above 1 - the
+   cards are the size he called perfect, and 2K at 125% (2048 CSS px, the
+   panel 3.10 was used on) keeps them as they were. */
+.card, .gc, .sc { zoom: var(--card-k, 1); }
 
 /* The medium name over the note. Both dim and the same size, which is
    the point: a large name here stacked two copies of the same word.
@@ -865,7 +883,8 @@ header p.ptitle { margin: 0 0 22px; }
   min-height: calc(100vh - 172px);
 }
 .shelfgrid {
-  display: flex; flex-wrap: wrap; gap: 14px;           /* setSpacing(14) */
+  display: flex; flex-wrap: wrap;
+  gap: calc(14px * var(--card-k, 1));                  /* setSpacing(14) */
   justify-content: center;                             /* centred, per games.py */
   align-content: flex-start;
 }
@@ -1664,7 +1683,7 @@ header h1, .paneltitle {
    behind the poster's left edge. The card is wider by the numeral, and
    its stand-in size says so, for the reason the row card's note gives
    (a stand-in that is wrong moves the row's scrollbar). */
-.strip.top10 { gap: 4px; }
+.strip.top10 { gap: calc(4px * var(--card-k, 1)); }
 .strip.top10 .card {
   width: 268px; position: relative; padding-left: 100px;
   contain-intrinsic-size: auto 268px auto 269px;

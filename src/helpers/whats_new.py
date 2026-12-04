@@ -30,6 +30,12 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.33": [
+        "Cards keep the same size on every screen: on a smaller or "
+        "scaled display, such as a laptop at 125% or 150%, posters "
+        "and their titles take the same share of the screen as on a "
+        "1080p monitor at 100%, so more fit on each row.",
+    ],
     "3.32": [
         "Fan re-edits of a show (\"Chronologically Lost\", recuts, "
         "supercuts) are no longer offered as an episode's source - Lost "

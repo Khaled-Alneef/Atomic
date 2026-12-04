@@ -624,6 +624,27 @@ tileGrid();
 // viewport's CSS size changes with it, so a resize is where it is seen.
 addEventListener('resize', tileGrid);
 
+/* The cards' zoom (app.css `--card-k`): the screen's width in CSS px over
+   CARD_SCREEN_REF_PX, his 27" at 100% where the cards are the size he
+   called perfect. A 1080p laptop at 125% is 1536 wide (0.8), at 150% 1280
+   (0.667); 2K at 125% and 4K at 200% are 2048 and 1920 and stay at 1. The
+   screen, not the window: an unmaximised window keeps its cards' size and
+   fits fewer of them, as on the 27". */
+const CARD_SCREEN_REF_PX = 1920;
+const CARD_K_MIN = 0.5;
+let cardK = 0;
+function cardScale() {
+  const w = (window.screen && screen.width) || CARD_SCREEN_REF_PX;
+  const k = Math.max(CARD_K_MIN, Math.min(1, w / CARD_SCREEN_REF_PX));
+  if (Math.abs(k - cardK) < 0.001) return;
+  cardK = k;
+  document.documentElement.style.setProperty('--card-k', k.toFixed(4));
+  tellHost({ action: 'diag', what: 'card scale', k: +k.toFixed(3),
+             screen: w, dpr: window.devicePixelRatio || 1 });
+}
+cardScale();
+addEventListener('resize', cardScale);
+
 /* **`loading="lazy"` does not work on this page, and it fails silently
    into blank cards.** The owner: "fix the games and apps images."
 
