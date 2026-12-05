@@ -5511,14 +5511,18 @@ class PlayerPage(GlassPage):
         imdb = self._entry_imdb_id()
         if not imdb:
             return {}, {}
-        if not getattr(self, "_imdb_index_asked", False):
-            # Once per page, not per refill - see details.
-            self._imdb_index_asked = True
+        # Every refill, with one callable per page - see details: a page
+        # open past the daily refresh is redrawn with the new numbers.
+        redraw = getattr(self, "_imdb_redraw", None)
+        if redraw is None:
             work = self._work
             from windows.details import _emit_quietly
-            imdb_ratings.ensure(lambda: _emit_quietly(work.imdb_index_ready))
+            redraw = self._imdb_redraw = (
+                lambda: _emit_quietly(work.imdb_index_ready))
+        imdb_ratings.ensure(redraw)
         imdb_map = imdb_ratings.season_ratings(imdb, season,
-                                               self._meta_videos or [])
+                                               self._meta_videos or [],
+                                               on_ready=redraw)
         return imdb_map, self._tmdb_season_ratings(imdb, season)
 
     def _on_imdb_index_ready(self):

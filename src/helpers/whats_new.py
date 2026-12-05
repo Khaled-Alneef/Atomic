@@ -30,6 +30,15 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.35": [
+        "IMDb ratings now show on every season, including shows IMDb "
+        "files differently - My Hero Academia, Naruto, Naruto "
+        "Shippuden, One Piece and Demon Slayer had them on their first "
+        "season or two only.",
+        "IMDb ratings now refresh daily, like the TMDB ones: a new "
+        "episode gets its rating the day IMDb has one, and an open "
+        "episode list updates itself when fresh ratings arrive.",
+    ],
     "3.34": [
         "Every episode in the episode list and in the player's episode "
         "panel now shows its IMDb rating beside the TMDB one, IMDb on "

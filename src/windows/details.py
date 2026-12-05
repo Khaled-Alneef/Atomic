@@ -3229,16 +3229,22 @@ class DetailsPage(GlassPage):
             return {}, {}
 
         # No socket here: a file stat and, per series, one indexed read.
-        # With no index yet the first build is started and the list is
-        # redrawn when it lands (_on_imdb_index_ready).
-        # Asked once per page: this runs on every keystroke in the
-        # search box, and each ask with no index would queue a redraw.
-        if not getattr(self, "_imdb_index_asked", False):
-            self._imdb_index_asked = True
+        # With no index, or a day-old one, a build is started and the
+        # list is redrawn when it lands (_on_imdb_index_ready) - asked on
+        # every draw, so a page left open past the daily refresh gets
+        # the new numbers too. One callable per page: `ensure` keeps a
+        # callable once, so the keystrokes that redraw this list queue
+        # one redraw, not one each.
+        redraw = getattr(self, "_imdb_redraw", None)
+        if redraw is None:
             signals = self._signals
-            imdb_ratings.ensure(
+            redraw = self._imdb_redraw = (
                 lambda: _emit_quietly(signals.imdb_index_ready))
-        imdb_map = imdb_ratings.season_ratings(imdb, season, self._videos)
+        imdb_ratings.ensure(redraw)
+        # `redraw` again: a season IMDb files as one long one (One Piece)
+        # is placed by TVmaze's order, built on a worker the first time.
+        imdb_map = imdb_ratings.season_ratings(imdb, season, self._videos,
+                                               on_ready=redraw)
         return imdb_map, self._tmdb_season_ratings(imdb, season)
 
     def _on_imdb_index_ready(self):

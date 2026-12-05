@@ -37,7 +37,8 @@ Twelve seconds of a thread holding the GIL in the window's process would
 stall every frame behind it (CLAUDE.md rule 7), so it runs in a second
 copy of the app (`--imdb-index`, main.py, the mpv host's pattern) at
 below-normal priority, which ends itself if the app goes first. Once a
-week; a stale index keeps answering while its replacement builds.
+day (TTL_SECONDS); a stale index keeps answering while its replacement
+builds, and every page that asked is redrawn when it lands.
 
 ## Numbering: one season layout must match before anything is printed
 
@@ -65,6 +66,45 @@ starts at 33, inside IMDb's season 2, and answers nothing, as does every
 One Piece season after the first (episode 8 is no season start of
 IMDb's one). Anything refused prints TMDB's number alone.
 
+## Two more shapes, and the rule that replaced "starts only" (5 December 2026)
+
+His report the same day: *"the IMDB does not show in all seasons in some
+watchable like BNHA anime or Naruto"*. Measured against a fresh index:
+
+    My Hero Academia  IMDb 13/26/25/25/25/25/21/12   Cinemeta 13/25/25/.../21/11
+                      S1-S2 rated, S3-S8 0 of 167
+    Naruto            IMDb one season of 220       Cinemeta 35/48/48/48/41
+    Shippuden         IMDb one season of 500       Cinemeta 22 seasons
+                      S1 rated, every other season 0
+
+- **IMDb's season 2 of My Hero Academia holds an episode 0** (a recap,
+  rated), so the season counted 26 and every later start was one ahead of
+  Cinemeta's. A season's length is now its episodes numbered 1 and up
+  (`_SCHEMA` 2; an index of schema 1 is rebuilt behind the old one).
+- **Naruto, Shippuden and One Piece are one IMDb season** of 220, 500
+  and 1,180, and Cinemeta cuts them into seasons. A Cinemeta season that
+  does not start where an IMDb season does is placed by
+  `episode_order`'s map - TVmaze's broadcast order matched by air date -
+  built off the UI thread the first time a season needs it (`on_ready`
+  redraws) and rebuilt when an aired episode is missing from it. Matching
+  by position agreed with that map on every episode of Naruto (220),
+  Shippuden (500), Demon Slayer (63), My Hero Academia and Black Clover,
+  and disagreed on **590 of One Piece's 1,179**: its Cinemeta list has
+  holes and doubles. An "equal totals means position holds" rule ran for
+  a few hours and was dropped for that reason - One Piece's 1,179 meets
+  IMDb's 1,180 the day one more episode is listed, and a total says
+  nothing about where the holes are. Demon Slayer gets its season 3 back
+  the same way: its episode 1 is broadcast 33, IMDb's S02E08, and IMDb's
+  season 2 is the Mugen Train arc's 7 plus Entertainment District's 11.
+
+## Refreshing (5 December 2026)
+
+His follow-up: *"like the TMDB make the ratings refresh, not take only
+one rating and stick with it forever"*. The index is rebuilt daily, as
+IMDb publishes (TTL_SECONDS); a page drawn from a stale index is redrawn
+when its replacement lands (`ensure`); and the broadcast-order map is
+rebuilt when an aired episode is not in it (`_broadcast_numbers`).
+
 Fails soft to {} everywhere: no index yet, a failed download, a title
 IMDb does not carry. A missing rating is a row without one.
 """
@@ -86,10 +126,21 @@ RATINGS_FILE = "title.ratings.tsv.gz"
 EPISODES_FILE = "title.episode.tsv.gz"
 
 INDEX_NAME = "imdb_index.db"
-_SCHEMA = 1
+# 2: a season's length counts episodes numbered 1 and up (episode 0 and
+# unnumbered rows are left out - My Hero Academia's S02E00).
+_SCHEMA = 2
 
-# IMDb refreshes the files daily; a rating moves by a tenth over months.
-TTL_SECONDS = 7 * 24 * 3600
+# IMDb publishes the files daily, and so the index is rebuilt daily. It
+# was a week, and that was his complaint the same day (*"make the ratings
+# refresh, not take only one rating and stick with it forever"*): an
+# episode that aired after a build had no rating for up to seven days -
+# My Hero Academia's season 8 had 11 of IMDb's 12 rated in that build,
+# and a new episode is exactly the one a viewer opens. TMDB's side asks a
+# missing season again after 12h (ratings.MISS_TTL_SECONDS); a day is the
+# most often IMDb has anything new to give. The cost, measured: 64.6MB
+# downloaded in 2.0s and a 12s build in a below-normal child, at most
+# once a day and only on a day a title page or the player is opened.
+TTL_SECONDS = 24 * 3600
 # A failed build (no network, a refused host) is tried again this soon,
 # not on every list that draws.
 RETRY_AFTER_S = 3600
@@ -109,6 +160,8 @@ _building = False
 _failed_at = 0.0
 _waiters = []
 _cache = {}             # imdb id -> (index mtime, {season: {...}}, counts)
+_schema_seen = (None, None)     # (index mtime, its schema)
+_order_asked = {}               # imdb id -> when its broadcast order was last built
 
 
 def index_path() -> Path:
@@ -122,6 +175,26 @@ def _index_mtime():
         return None
 
 
+def _index_schema(stamp):
+    """The schema the index on disk was built with, read once per file."""
+    global _schema_seen
+    if _schema_seen[0] == stamp:
+        return _schema_seen[1]
+    schema = None
+    try:
+        db = sqlite3.connect(index_path().as_uri() + "?mode=ro", uri=True,
+                             timeout=2)
+        try:
+            row = db.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
+            schema = int(row[0]) if row else None
+        finally:
+            db.close()
+    except Exception:
+        schema = None
+    _schema_seen = (stamp, schema)
+    return schema
+
+
 def available() -> bool:
     """Whether an index is on disk to answer from (fresh or not)."""
     return _index_mtime() is not None
@@ -130,19 +203,29 @@ def available() -> bool:
 def ensure(on_ready=None) -> bool:
     """Make sure an index exists and is fresh; True if one answers now.
 
-    With none on disk, `on_ready` is called (from the build's thread,
-    with no arguments) once one has been built - the caller's way to
-    redraw. A stale one answers at once and is replaced behind it, so no
-    callback is kept. Never blocks and never opens a socket here."""
+    `on_ready` is called (from the build's thread, with no arguments)
+    when a build this call started or found running lands - the caller's
+    way to redraw. A stale index answers at once and is replaced behind
+    it, and the page is redrawn with the new numbers then: the first
+    version kept the callback only when there was no index at all, so a
+    page drawn from a stale one kept the stale numbers until it was
+    opened again. Cheap enough to call on every draw (a stat; the schema
+    is read once per file); the same callable is kept once. Never blocks
+    and never opens a socket here."""
     global _building
     stamp = _index_mtime()
-    fresh = stamp is not None and (time.time() - stamp) < TTL_SECONDS
+    # An index of an older schema answers until its replacement lands.
+    fresh = (stamp is not None and (time.time() - stamp) < TTL_SECONDS
+             and _index_schema(stamp) == _SCHEMA)
     with _lock:
-        if stamp is None and on_ready is not None:
+        if fresh:
+            return True
+        starting = (not _building
+                    and time.time() - _failed_at >= RETRY_AFTER_S)
+        if (on_ready is not None and on_ready not in _waiters
+                and (stamp is None or _building or starting)):
             _waiters.append(on_ready)
-        if fresh or _building:
-            return stamp is not None
-        if time.time() - _failed_at < RETRY_AFTER_S:
+        if not starting:
             return stamp is not None
         _building = True
     threading.Thread(target=_build_in_child, daemon=True,
@@ -191,6 +274,11 @@ def _build_in_child():
         if ok:
             _waiters.clear()
             _cache.clear()
+        elif available():
+            # A failed refresh: the pages keep the numbers they drew, and
+            # ask again on their next draw after RETRY_AFTER_S. Kept only
+            # while there is no index at all, as before.
+            _waiters.clear()
     for callback in waiters:
         try:
             callback()
@@ -241,11 +329,79 @@ def _series(imdb_id):
     return rated, counts
 
 
-def season_ratings(imdb_id, season, videos) -> dict:
+def _aired(videos, season):
+    """This season's Cinemeta episode numbers that have aired by now."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    out = set()
+    for video in videos or []:
+        try:
+            if int(video.get("season") or 0) != season:
+                continue
+            number = int(video.get("number") or video.get("episode") or 0)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        released = str(video.get("released") or video.get("firstAired") or "")
+        if number > 0 and released and released[:10] <= today:
+            out.add(number)
+    return out
+
+
+def _broadcast_numbers(imdb_id, season, videos, on_ready):
+    """episode_order's {(season, episode): broadcast number} if it is
+    already built in memory, else None - never built on the caller's
+    thread. A build runs on a worker, with `on_ready` called when it
+    changed something:
+
+    - the first time a season needs it (TVmaze's list from disk or two
+      requests, then a title-and-date match over the whole series);
+    - again when an episode of this season that has aired is not in the
+      map, at most once per episode_order.REFETCH_S (10 min) per title,
+      with TVmaze's list asked afresh. The first version built the map
+      once a session, so a One Piece episode that aired after it had no
+      IMDb rating until the app was restarted - his "stick with it
+      forever". The same rule overall_number has always used for the
+      subtitles, and only aired episodes count, so a listed future one
+      does not ask TVmaze every ten minutes."""
+    try:
+        from . import episode_order
+    except Exception:                                   # pragma: no cover
+        return None
+    held = episode_order.cached_map(imdb_id)
+    if on_ready is None:
+        return held
+    if held is not None and all((season, number) in held
+                                for number in _aired(videos, season)):
+        return held
+    now = time.time()
+    with _lock:
+        asked = _order_asked.get(imdb_id)
+        if asked is not None and now - asked < episode_order.REFETCH_S:
+            return held
+        _order_asked[imdb_id] = now
+    fresh = held is not None        # the list held predates an episode
+
+    def build():
+        try:
+            placed = episode_order.build_cached(imdb_id, list(videos or []),
+                                                fresh=fresh)
+            logs.info(f"imdb ratings: broadcast order for {imdb_id}:"
+                      f" {len(placed or {})} episodes placed"
+                      f"{' (refreshed)' if fresh else ''}")
+            if placed and placed != held:
+                on_ready()
+        except Exception:
+            logs.exception("imdb ratings: broadcast order failed")
+
+    threading.Thread(target=build, daemon=True, name="imdb-order").start()
+    return held
+
+
+def season_ratings(imdb_id, season, videos, on_ready=None) -> dict:
     """IMDb's rating for each episode of one Cinemeta season,
     `{number: 8.2}` - or {} when there is no index yet, IMDb has none,
-    or the two disagree about where this season starts (module
-    docstring). `videos` is Cinemeta's whole `videos` list.
+    or the two layouts cannot be lined up (module docstring). `videos` is
+    Cinemeta's whole `videos` list. `on_ready` is called, from a worker,
+    when an answer that needed TVmaze's order becomes available.
 
     Safe on the UI thread: a file stat, and on a new series one indexed
     SQLite read (~0.5ms). Never a socket."""
@@ -265,21 +421,37 @@ def season_ratings(imdb_id, season, videos) -> dict:
         # Where this season starts, counted in episodes from the first:
         # Cinemeta's side, and every season start IMDb has.
         start = sum(len(ours[earlier]) for earlier in ours if earlier < season)
-        starts, total = {}, 0
+        starts, total = set(), 0
         for number in sorted(counts):
-            starts[total] = number
+            starts.add(total)
             total += counts[number]
-        if start not in starts:
-            return {}
-        # Walk forward from the IMDb season this one starts on. Usually
-        # that is the same season and episode N is episode N; on Black
-        # Clover one Cinemeta season of 170 is IMDb's four, so episode 52
-        # is IMDb's S02E01.
         layout = sorted(counts)
-        first = layout.index(starts[start])
+
+        # Each episode's place in the whole series, counted from 1. Usually
+        # the season starts where one of IMDb's does and episode N is
+        # episode N of it; on Black Clover one Cinemeta season of 170 is
+        # IMDb's four, so episode 52 is IMDb's S02E01.
+        if start in starts:
+            places = {number: start + number for number in numbers}
+        else:
+            # Anywhere else only TVmaze's broadcast order, matched by air
+            # date, can place it. **Not equal totals**: that was the rule
+            # for a few hours (Naruto, Shippuden, Demon Slayer), and it is
+            # right for them - position and TVmaze agree on all 220, 500
+            # and 63 - but One Piece's Cinemeta list has holes *and*
+            # doubles, position is wrong for 590 of its 1,179, and its
+            # total (1,179 against IMDb's 1,180) meets IMDb's the day one
+            # more episode is listed. A total says nothing about where
+            # the holes are.
+            placed = _broadcast_numbers(imdb_id, season, videos, on_ready)
+            if not placed:
+                return {}
+            places = {number: placed[(season, number)] for number in numbers
+                      if (season, number) in placed}
+
         out = {}
-        for number in numbers:
-            position, index = number, first
+        for number, position in places.items():
+            index = 0
             while index < len(layout) and position > counts[layout[index]]:
                 position -= counts[layout[index]]
                 index += 1
@@ -431,7 +603,12 @@ def build_main(target, parent_pid) -> int:
                     first_tab = line.find(b"\t")
                     last_tab = line.rfind(b"\t")
                     key = line[first_tab + 1:last_tab]    # b"parent\tseason"
-                    counts[key] = counts.get(key, 0) + 1
+                    # A season's length is its episodes 1 and up: an
+                    # episode 0 (My Hero Academia's S02E00 recap) moved
+                    # every later season start one place.
+                    number = line[last_tab + 1:]
+                    if number != missing and number != b"0":
+                        counts[key] = counts.get(key, 0) + 1
                     episode_id = line[:first_tab]
                     if episode_id < previous:
                         raise ValueError("episode file is not sorted by id")

@@ -180,6 +180,36 @@ def build_map(videos, episodes) -> dict:
     return {order[position][0]: number for position, number in found.items()}
 
 
+def cached_map(imdb_id):
+    """The {(season, episode): broadcast number} map already built for
+    this title in this session, or None. Memory only - safe on the UI
+    thread (imdb_ratings reads it for every season it draws)."""
+    held = _maps.get(str(imdb_id))
+    return held[2] if held else None
+
+
+def build_cached(imdb_id, videos, timeout=8, fresh=False):
+    """Build and remember the map from the caller's Cinemeta `videos`
+    (TVmaze's list from disk, or the network on a cold title; with
+    `fresh`, a list on disk older than REFETCH_S is asked again - an
+    episode that aired after it was fetched is not in it). Off the UI
+    thread. None when TVmaze has no list. Never raises."""
+    try:
+        key = str(imdb_id)
+        if not key or not videos:
+            return None
+        listed_at, rows = _tvmaze_list(key, timeout, fresh=fresh)
+        if not rows:
+            return None
+        placed = build_map(videos, rows)
+        with _lock:
+            _maps[key] = (time.time(), listed_at, placed)
+        return placed
+    except Exception:
+        logs.exception("episode_order: could not build a map")
+        return None
+
+
 def overall_number(imdb_id, season, episode, timeout=8):
     """The broadcast number of `season`x`episode` in Cinemeta's split, or
     None. Network on a cold title (TVmaze, two requests); call off the UI
