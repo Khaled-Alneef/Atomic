@@ -2602,11 +2602,14 @@ class _WorkBridge(QObject):
     # What the title *is*, from the same record: {genres, country}. The
     # audio default reads it - see _on_meta_facts.
     meta_facts = Signal(object)
-    # TMDB's per-episode ratings for one season, when Cinemeta had
-    # none of its own. Keyed by (imdb id, season) rather than by a run:
-    # a rating belongs to the season, and the panel can be flipped to
-    # another one while the fetch is in the air.
+    # TMDB's per-episode ratings for one season. Keyed by (imdb id,
+    # season) rather than by a run: a rating belongs to the season, and
+    # the panel can be flipped to another one while the fetch is in the
+    # air.
     ratings_ready = Signal(object, object)  # (imdb, season), {number: score}
+    # The IMDb ratings index finished its first build (helpers/
+    # imdb_ratings): refill the panel so the IMDb numbers appear.
+    imdb_index_ready = Signal()
     # A torrent stream only becomes playable once the streaming server
     # has been handed its trackers, which takes a round trip (and may
     # start the server first). That cannot happen on the UI thread.
@@ -4214,6 +4217,7 @@ class PlayerPage(GlassPage):
         self._work.meta_ready.connect(self._on_meta)
         self._work.meta_facts.connect(self._on_meta_facts)
         self._work.ratings_ready.connect(self._on_episode_ratings)
+        self._work.imdb_index_ready.connect(self._on_imdb_index_ready)
         self._work.stream_prepared.connect(self._on_stream_prepared)
         self._work.failed.connect(self._on_failed)
         # Its own slot, not _on_failed: a note is a *step* of the
@@ -5382,7 +5386,7 @@ class PlayerPage(GlassPage):
         # reason _watched_mark is: this rebuilds on every episode change
         # and every keystroke in the search box, and a season can run to
         # thirty rows.
-        self._rating_map, self._rating_label = self._season_ratings(
+        self._imdb_scores, self._tmdb_scores = self._season_ratings(
             season, list(by_number.values()))
         count = max(self._season_episode_count(season),
                     max(by_number) if by_number else 0)
@@ -5489,35 +5493,48 @@ class PlayerPage(GlassPage):
                 range(1, self._season_episode_count(season) + 1)]
 
     def _season_ratings(self, season, rows):
-        """({number: score}, label) for the season the panel is showing.
+        """({number: IMDb score}, {number: TMDB score}) for the season
+        the panel is showing - the title page's answer
+        (details.DetailsPage._season_ratings has why both, and why IMDb's
+        come from IMDb's datasets and not Cinemeta's `rating`).
 
-        The title page prints this same column, and this is deliberately
-        the same answer: one source for a whole list, Cinemeta's (IMDb's
-        numbers) when it rated most of the season and TMDB's otherwise -
-        the two scales differ by 0.4-0.6, so a column carrying some of
-        each would compare unlike things. The share test itself is
-        ratings.cinemeta_scores, shared with details._season_ratings.
+        Never opens a socket: the IMDb index is a file stat and one
+        indexed read per series, `cached_episode_ratings` reads the TMDB
+        disk index the details page usually filled a moment ago, and a
+        miss asks the network on a worker - once per (series, season) for
+        the life of the page, not once per refill. This runs on every
+        episode change and every keystroke in the panel's search box."""
+        try:
+            from helpers import imdb_ratings
+        except Exception:                               # pragma: no cover
+            return {}, {}
+        imdb = self._entry_imdb_id()
+        if not imdb:
+            return {}, {}
+        if not getattr(self, "_imdb_index_asked", False):
+            # Once per page, not per refill - see details.
+            self._imdb_index_asked = True
+            work = self._work
+            from windows.details import _emit_quietly
+            imdb_ratings.ensure(lambda: _emit_quietly(work.imdb_index_ready))
+        imdb_map = imdb_ratings.season_ratings(imdb, season,
+                                               self._meta_videos or [])
+        return imdb_map, self._tmdb_season_ratings(imdb, season)
 
-        Never opens a socket: `cached_episode_ratings` reads the disk
-        index the details page usually filled a moment ago, and a miss
-        asks the network on a worker - once per (series, season) for the
-        life of the page, not once per refill. This runs on every episode
-        change and every keystroke in the panel's search box."""
+    def _on_imdb_index_ready(self):
+        if not self._closing:
+            self._fill_episode_bar()
+
+    def _tmdb_season_ratings(self, imdb, season):
+        """TMDB's ratings for one season: the cached answer at once, and
+        a background fetch when that missed or has gone stale."""
         try:
             from helpers import ratings
         except Exception:                               # pragma: no cover
-            return {}, "IMDb"
-        cine, enough = ratings.cinemeta_scores(rows)
-        if enough:
-            return cine, "IMDb"
-
-        imdb = self._entry_imdb_id()
-        if not imdb:
-            return cine, "IMDb"
-
+            return {}
         key = (imdb, int(season))
         if self._tmdb_ratings_key == key and self._tmdb_ratings:
-            return dict(self._tmdb_ratings), "TMDB"
+            return dict(self._tmdb_ratings)
         tmdb = {}
         try:
             tmdb = ratings.cached_episode_ratings(
@@ -5535,13 +5552,12 @@ class PlayerPage(GlassPage):
                 self._tmdb_ratings_asked.add(key)
                 self._spawn(self._ratings_worker, key,
                             list(self._meta_videos or []))
-            return dict(tmdb), "TMDB"
+            return dict(tmdb)
         if key not in self._tmdb_ratings_asked:
             self._tmdb_ratings_asked.add(key)
             self._spawn(self._ratings_worker, key, list(self._meta_videos or []))
-        # Nothing yet - print whatever Cinemeta did have, and let the
-        # fetch fill the rest in when it lands.
-        return cine, "IMDb"
+        # Nothing yet - the fetch fills the column in when it lands.
+        return {}
 
     def _entry_imdb_id(self):
         try:
@@ -5573,8 +5589,8 @@ class PlayerPage(GlassPage):
     def _on_episode_ratings(self, key, mapping):
         """A season's ratings landed: keep them, and redraw the panel
         only if it is still showing that season. An empty answer changes
-        nothing - whatever Cinemeta had is already drawn, and asking
-        again is what the next open is for."""
+        nothing - the IMDb column and any earlier answer are already
+        drawn, and asking again is what the next open is for."""
         if self._closing or not mapping:
             return
         if key == self._tmdb_ratings_key and dict(mapping) == self._tmdb_ratings:
@@ -5688,15 +5704,14 @@ class PlayerPage(GlassPage):
             # white with the hover, as the launcher's names do.
             card.light(label, title_style)
         column.addWidget(label)
-        # The episode's own rating, beside the date - the same line the
-        # title page's list carries (details._fill_episode_rows), and the
-        # owner's ask of 10 September 2026 for this panel. An unrated
-        # episode shows nothing rather than a zero, and the label names
-        # whose number it is: Cinemeta's are IMDb's, the fallback is
-        # TMDB's own scale.
-        from windows.details import _episode_rating
-        stars = _episode_rating(getattr(self, "_rating_map", {}).get(number),
-                                getattr(self, "_rating_label", "IMDb"))
+        # The episode's own ratings, beside the date - the same line the
+        # title page's list carries (details._fill_episode_rows): IMDb's
+        # left of TMDB's (the owner's ask, 5 December 2026), each named,
+        # and one with no number left out rather than printed as zero.
+        from windows.details import episode_ratings_text
+        stars = episode_ratings_text(
+            (getattr(self, "_imdb_scores", None) or {}).get(number),
+            (getattr(self, "_tmdb_scores", None) or {}).get(number))
         meta_line = date_text or stars
         if date_text and stars:
             meta_line = f"{date_text}   ·   {stars}"

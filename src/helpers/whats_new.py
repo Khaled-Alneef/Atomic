@@ -30,6 +30,16 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.34": [
+        "Every episode in the episode list and in the player's episode "
+        "panel now shows its IMDb rating beside the TMDB one, IMDb on "
+        "the left. The ratings come from IMDb itself and refresh weekly; "
+        "the first time, they appear about twenty seconds after the "
+        "list opens.",
+        "Cards are no longer smaller on 2K and 4K screens: posters take "
+        "the same share of the screen as on a 1080p monitor, with "
+        "sharper covers to match.",
+    ],
     "3.33": [
         "Cards keep the same size on every screen: on a smaller or "
         "scaled display, such as a laptop at 125% or 150%, posters "

@@ -627,15 +627,26 @@ addEventListener('resize', tileGrid);
 /* The cards' zoom (app.css `--card-k`): the screen's width in CSS px over
    CARD_SCREEN_REF_PX, his 27" at 100% where the cards are the size he
    called perfect. A 1080p laptop at 125% is 1536 wide (0.8), at 150% 1280
-   (0.667); 2K at 125% and 4K at 200% are 2048 and 1920 and stay at 1. The
-   screen, not the window: an unmaximised window keeps its cards' size and
-   fits fewer of them, as on the 27". */
+   (0.667); 4K at 200% is 1920 and stays at 1. The screen, not the
+   window: an unmaximised window keeps its cards' size and fits fewer of
+   them, as on the 27".
+
+   **Both ways, not only down** - the owner, 5 December 2026, from a
+   friend's 2K monitor: "the cards cover images sizes in the 2K monitor
+   are too small ... make the size like the 1080P monitor, do the correct
+   100% scale!". The first version capped k at 1, so a screen wider than
+   1920 CSS px kept the 27"'s pixel sizes: 2K at 100% (2560 wide) drew a
+   poster at 160 of 2560 device px, 6.25% of the screen against 8.3% on
+   1080p. Now 2K at 100% is 1.333, 4K at 100% 2.0 and 4K at 150% 1.333 -
+   each 8.3% - and 2K at 125% (2048) is 1.067, 6.7% bigger than before.
+   CARD_K_MAX only stops a wall of monitors reported as one screen. */
 const CARD_SCREEN_REF_PX = 1920;
 const CARD_K_MIN = 0.5;
+const CARD_K_MAX = 2.5;
 let cardK = 0;
 function cardScale() {
   const w = (window.screen && screen.width) || CARD_SCREEN_REF_PX;
-  const k = Math.max(CARD_K_MIN, Math.min(1, w / CARD_SCREEN_REF_PX));
+  const k = Math.max(CARD_K_MIN, Math.min(CARD_K_MAX, w / CARD_SCREEN_REF_PX));
   if (Math.abs(k - cardK) < 0.001) return;
   cardK = k;
   document.documentElement.style.setProperty('--card-k', k.toFixed(4));
@@ -644,6 +655,16 @@ function cardScale() {
 }
 cardScale();
 addEventListener('resize', cardScale);
+/* The CSS width to ask a card's cover for (artURL multiplies by the
+   device ratio). A card is drawn 160 CSS px wide and then zoomed by
+   --card-k, so at k above 1 the cover must be asked for bigger too, or a
+   2K screen at 100% upscales a 160px picture to 213 - the blur the
+   2 September note on artURL was written against. Below 1 it stays 160,
+   as it always was there: a slightly larger picture than drawn. */
+const CARD_ART_CSS = 160;
+function cardArtCss() {
+  return Math.round(CARD_ART_CSS * Math.max(1, cardK || 1));
+}
 
 /* **`loading="lazy"` does not work on this page, and it fails silently
    into blank cards.** The owner: "fix the games and apps images."
@@ -961,7 +982,7 @@ function askForCover(img, row, width) {
      gone; what is still true is that a row with neither a title nor a
      url has nothing to ask about. */
   if (!row.url && !row.title) return;
-  const drawn = width || 160;
+  const drawn = width || cardArtCss();
   // Keyed so a quiet redraw can hand this card the cover it ended with
   // (keepArt) - the card's own address may be empty or a thin file.
   img._coverKey = 'cover:' + (row.title || '') + '|' + (row.url || '');
@@ -1056,7 +1077,7 @@ function cardFor(row) {
   const img = el('img');
   img.width = 160; img.height = 216;
   img.alt = '';
-  lazyArt(img, row.cover, 160);
+  lazyArt(img, row.cover, cardArtCss());
   askForCover(img, row);
   art.appendChild(img);
   if (row.resume) {
@@ -4596,7 +4617,7 @@ function shelfCard(row, shelf) {
     : (row.name || '');
   const art = el('img', 'sart');
   art.alt = '';
-  lazyArt(art, row.cover, 160);
+  lazyArt(art, row.cover, cardArtCss());
   // Dimmed rather than swapped for a warning glyph: the icon is how a
   // card is picked out of a grid at a glance, and losing it would make
   // the card harder to read, not clearer (link_grid's own note). The
@@ -4991,7 +5012,7 @@ function gridCard(row) {
   // Decoded off the thread that scrolls - web_grid's note: a cover
   // arriving mid-scroll can otherwise decode inline and cost the frame
   // it lands on. Deferred through lazyArt for the reason written there.
-  lazyArt(img, row.cover, 160);
+  lazyArt(img, row.cover, cardArtCss());
   askForCover(img, row);
   card.appendChild(img);
   card.appendChild(el('div', 't', row.title || ''));

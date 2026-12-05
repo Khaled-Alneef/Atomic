@@ -91,6 +91,20 @@ if "--mpv-host" in sys.argv:
     _mpv_proxy.serve(sys.argv[_flag + 1], sys.argv[_flag + 2])
     raise SystemExit(0)
 
+# **The IMDb ratings index, built in a second copy of the app.** Twelve
+# seconds of parsing ten million lines (helpers/imdb_ratings has the
+# measurement) would hold the GIL in the window's process and stall
+# every frame behind it, so it runs here, with nothing of Qt's started,
+# and exits.
+if "--imdb-index" in sys.argv:
+    _here = Path(__file__).resolve().parent
+    if str(_here) not in sys.path:
+        sys.path.insert(0, str(_here))
+    from helpers import imdb_ratings as _imdb_ratings
+    _flag = sys.argv.index("--imdb-index")
+    raise SystemExit(_imdb_ratings.build_main(sys.argv[_flag + 1],
+                                              sys.argv[_flag + 2]))
+
 from helpers import (app_settings, changes, downloads, frame_pacing, images, layout, logs,
                      notifications,
                      rail_anim, rail_icons, splash, top_nav, window_chrome,

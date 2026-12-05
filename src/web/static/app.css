@@ -766,9 +766,9 @@ body.fs .rbar { app-region: no-drag; -webkit-app-region: no-drag; }
    So each card is zoomed by --card-k, the screen's width in CSS px over
    his 27"'s 1920 (app.js cardScale), and the gaps between cards with it.
    Zoom, not transform: a zoomed card takes its zoomed size in layout, so
-   columns, rows and the stand-in sizes all follow. Never above 1 - the
-   cards are the size he called perfect, and 2K at 125% (2048 CSS px, the
-   panel 3.10 was used on) keeps them as they were. */
+   columns, rows and the stand-in sizes all follow. Above 1 too, since
+   the same day: a 2K screen at 100% drew them a quarter smaller than
+   1080p did (his friend's monitor) - app.js cardScale has the numbers. */
 .card, .gc, .sc { zoom: var(--card-k, 1); }
 
 /* The medium name over the note. Both dim and the same size, which is
