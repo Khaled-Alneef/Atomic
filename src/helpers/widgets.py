@@ -5866,6 +5866,12 @@ class _SmoothButton(QObject):
                 return solid, solid, QColor(theme.ON_DANGER)
             return None, QColor(theme.DANGER), QColor(theme.DANGER)
         if name == "Accent":
+            # Disabled wears the plain button's disabled outline. Without
+            # it a disabled Accent painted exactly as an enabled one -
+            # photographed 7 December 2026 on Export Data's "Export..."
+            # with nothing ticked, white and pressable-looking, and dead.
+            if not button.isEnabled():
+                return None, self._alpha(theme.TEXT, 30), QColor(theme.TEXT_DIM)
             alpha = 170 if down else 205 if over else 255
             return (self._alpha(theme.ACCENT_HOVER, alpha), None,
                     QColor(theme.ON_ACCENT))

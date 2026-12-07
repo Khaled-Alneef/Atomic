@@ -30,6 +30,16 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.36": [
+        "Export Data (Settings > Data) now shows a page of tick boxes - "
+        "Anime, Series, Movies, Manga, Manhwa, Manhua, Novels, Games, "
+        "Apps, Websites, History, Resume Positions, Settings and more - "
+        "so a file can carry only what you want to move.",
+        "Import Data shows what the file holds and lets you choose: "
+        "Merge adds what this PC doesn't have and changes nothing saved "
+        "here; Replace makes the ticked kinds exactly what the file "
+        "holds and leaves everything else alone.",
+    ],
     "3.35": [
         "IMDb ratings now show on every season, including shows IMDb "
         "files differently - My Hero Academia, Naruto, Naruto "
