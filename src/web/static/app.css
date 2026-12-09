@@ -1976,6 +1976,14 @@ header.chero .pback { position: relative; }
           margin: 6px 0 8px; line-height: 1.1; }
 .cmeta { color: var(--muted); font-size: 12.5px; margin-bottom: 16px; }
 .cplay { padding: 9px 20px; font-size: 13.5px; font-weight: 600; }
+.cacts { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.csave { padding: 9px 18px; font-size: 13.5px; font-weight: 600;
+         display: inline-flex; align-items: center; }
+.csave .gi { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+             font-size: 13px; line-height: 1; margin-right: 8px; }
+.csave.on { color: var(--accent); border-color: var(--hi); }
+.csave.danger, .csave.danger:hover:not(:disabled) {
+  background: var(--danger); border-color: var(--danger); color: #2a0710; }
 .cfilms { padding: 8px 42px 70px; }
 .cfilm {
   display: flex; align-items: center; gap: 16px; padding: 10px 14px;

@@ -1446,7 +1446,7 @@ function heroFor(hero) {
       go = el('button', 'act go', '\u25B6  Continue');
       go.addEventListener('click', function (e) {
         e.stopPropagation();
-        tellHost({ action: 'open', mode: hero.id ? 'continue' : '',
+        tellHost({ action: 'open', mode: (hero.id || hero.film) ? 'continue' : '',
                    kind: 'title', id: hero.id || '',
                    title: hero.title || '', type: hero.type || '',
                    url: hero.url || '', poster: hero.cover || '',
@@ -4770,6 +4770,48 @@ function collectionsInto(parent, data) {
 /* One collection, listed the way a series' episodes are: numbered in
    release order, each with its year and runtime, a tick for watched, and
    one button that plays the next film. A row opens that film's own page. */
+/* **Save to My List, the same three faces as everywhere else** - the
+   owner, 9 December 2026: "where is the Save To My List button in the
+   collection page??????". Discover's banner button's words and glyphs
+   (Add; a tick at rest once saved; the bin under the pointer), relabelled
+   the moment it is pressed rather than after the redraw. The list itself
+   is film_collections.saved, and Saved's Watch tab groups the collections
+   on it by how far he is. */
+function collectionSaveButton(data) {
+  let saved = !!data.saved;
+  let over = false;
+  const btn = el('button', 'rbtn csave');
+  const icon = el('span', 'gi');
+  const words = el('span');
+  btn.appendChild(icon); btn.appendChild(words);
+  const label = function () {
+    if (!saved) {
+      icon.textContent = ''; words.textContent = 'Save to My List';
+    } else {
+      icon.textContent = over ? '' : '';
+      words.textContent = over ? 'Remove from My List' : 'Saved to My List';
+    }
+    btn.classList.toggle('danger', saved && over);
+    btn.classList.toggle('on', saved && !over);
+  };
+  btn.addEventListener('mouseenter', function () { over = true; label(); });
+  btn.addEventListener('mouseleave', function () { over = false; label(); });
+  btn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    saved = !saved;
+    label();
+    fetch('/api/collection_save?id=' + encodeURIComponent(data.id || '') +
+          '&on=' + (saved ? '1' : '0'))
+      .then(function (r) { return r.json(); })
+      .then(function (answer) {
+        if (!answer.ok) { saved = !saved; label(); }
+      })
+      .catch(function () { saved = !saved; label(); });
+  });
+  label();
+  return btn;
+}
+
 function collectionInto(parent, data) {
   const head = el('header', 'chero');
   if (data.backdrop) {
@@ -4798,11 +4840,14 @@ function collectionInto(parent, data) {
   words.appendChild(el('div', 'ceyebrow', 'Collection'));
   words.appendChild(el('h1', 'ctitle', data.title || ''));
   words.appendChild(el('div', 'cmeta', data.meta || ''));
+  const acts = el('div', 'cacts');
   if (data.next && data.cta) {
     const play = el('button', 'rbtn go cplay', '▶  ' + data.cta);
     play.addEventListener('click', function () { playFilm(data.next); });
-    words.appendChild(play);
+    acts.appendChild(play);
   }
+  acts.appendChild(collectionSaveButton(data));
+  words.appendChild(acts);
   info.appendChild(words);
   head.appendChild(info);
   parent.appendChild(head);

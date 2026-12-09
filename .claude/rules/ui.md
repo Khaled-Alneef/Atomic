@@ -1283,3 +1283,34 @@ blank card BLANK_PIXEL as its source. Checked from the frozen build's server
 in headless Edge: "kingdom hearts" 13 cards, 0 without a source; a manhwa's
 suggestions 20 cards, 0 without a source, the six SWAT rows the cover chain
 cannot fill (their own cover URL answers a page) showing the mark.
+
+**A collection is saved in collections.json, not series.json** (his ask the
+same day: "where is the Save To My List button in the collection page").
+Every entry in series.json is something the player or the tracker can open,
+and a collection is neither, so `film_collections.saved` holds the list and
+Saved's Watch tab draws it as collection cards grouped like the rest
+(`saved_status`: Plan to Watch, Watching, Completed from its films). The
+button is Discover's banner button's three faces. A Saved collection card's
+cover continues the next film, like every Saved card's cover - a rig click
+there started the player, which is why the rig now launches with
+`ATOMIC_NO_AUDIO`.
+Home's Continue Collections takes a saved collection with nothing watched
+too (his next word: "it is not showing at Home page!"), with no progress line,
+ordered with the rest by the later of its last opened film and its save.
+
+**A stylesheet on a container names its target.** The details panel's
+`QFrame { border; radius }` reached every QFrame inside it, and a QScrollArea
+is one: the episode list wore a second rounded border, and the list's opaque
+square ground (scroll_area `ground`) painted over its arcs, leaving two
+hairlines that stop short of each other at the bottom-left (his picture, 9
+December 2026). `QFrame#DetailsPanel` now; the list moved up-left by the
+border's 1px and nothing else changed (header 0 px, list 2,460 px once
+shifted). `downloads_page.py` and `player.py:3418` carry the same bare
+selector and were not examined.
+
+**A collection's film is on Home's banner** (the same evening: "if I play a
+movie from a collection make it also appear in the home page banner like
+other watchings"): the film he stopped in, or the next once it is watched
+(`film_collections.current_films`), as a transient Movie entry placed by the
+History row of the film he touched last (`_placed_as`), and Continue plays it
+(`hero.film`). Left to the saved entry when the film is also saved.
