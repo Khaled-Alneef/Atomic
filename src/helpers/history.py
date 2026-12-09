@@ -69,6 +69,15 @@ def title_key(entry) -> str:
     return f"{kind}:{_normalized(entry.get('title'))}"
 
 
+# A film's one tick. A film has no episode, so until 9 December 2026 it
+# had no watched mark at all and History could say only that it was
+# opened; the collections (helpers/film_collections) need to know which
+# films of a franchise are done. Written by the player at the watched
+# threshold (player_watch_threshold_patch) and by the collection page's
+# tick.
+FILM_KEY = "film"
+
+
 def episode_key(season, episode) -> str:
     """One episode's tick key. Season 0 is kept as 0 rather than folded
     into 1 - a source with no season numbering is a real case, and

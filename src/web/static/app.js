@@ -43,6 +43,13 @@ function el(tag, cls, text) {
    does not also fire. */
 addEventListener('auxclick', function (e) {
   if (e.button !== 3 && e.button !== 4) return;
+  // Back from a collection's page goes to where it was opened from,
+  // inside this page, rather than to the page before Movies.
+  if (e.button === 3 && currentRoute().indexOf('collection?') === 0) {
+    e.preventDefault();
+    collectionBack();
+    return;
+  }
   tellHost({ action: 'key', key: e.button === 3 ? 'Alt+Left' : 'Alt+Right' });
   e.preventDefault();
 });
@@ -130,10 +137,28 @@ addEventListener('keydown', function (e) {
 addEventListener('error', function (e) {
   const node = e.target;
   if (node && node.tagName === 'IMG') {
-    node.style.display = 'none';
+    if (node.closest(COVER_MARKED)) {
+      // A transparent pixel, not a missing source: with the source only
+      // stripped, Chromium kept drawing its broken-image glyph in the
+      // corner of every marked card (photographed on a "kingdom hearts"
+      // search, 9 December 2026). The pixel is a picture of nothing, so the
+      // card's own ground - the mark - is what shows.
+      if (node.src !== BLANK_PIXEL) node.src = BLANK_PIXEL;
+      return;
+    }
     node.removeAttribute('src');
+    /* **A card's picture stays, as the app's mark.** The owner, 9 December
+       2026, with a picture of a blank "Kingdom Hearts · 3asq" tile:
+       "anything that has no image cover, give them a general image like
+       something have the app icon". A card picture with no source shows
+       its own ground, which carries the mark (app.css COVER_MARK), so a
+       failed one keeps its box rather than vanishing; anything else -
+       a reader page, a logo - is still taken out of the way. */
+    node.style.display = 'none';
   }
 }, true);
+const COVER_MARKED = '.card .art, .gc, .cstack, .cfilm, .cinfo';
+const BLANK_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
 function tellHost(message) {
   try {
@@ -446,6 +471,17 @@ function hostMessage(ev) {
   }
   if (!m) return;
   if (m.fold) hostFold(m.fold);
+  if (m.ground || m.sheet) sheetSay(m);
+  /* A wheel the host received while this sheet was up (details._MoreSheet.
+     forward_wheel): dispatched here as the page's own, so the glide and the
+     sheet's way back answer it exactly as a notch the view took itself. */
+  if (m.wheel) {
+    forwardedWheel = true;
+    try {
+      page.dispatchEvent(new WheelEvent('wheel', { deltaY: m.wheel, deltaMode: 0,
+                                                   bubbles: true, cancelable: true }));
+    } finally { forwardedWheel = false; }
+  }
   if (m.rail) setRail(m.rail);
   // Escape, while the reader's Apps & Websites menu is down
   // (web_reader._escape_pressed).
@@ -508,6 +544,15 @@ function hostMessage(ev) {
   }
   /* The marks under the file changed - patch the numbers where they
      are rather than redrawing (progressInto). */
+  /* A collection's numbers are not a card's: its list and its grid are
+     drawn again, in place, when a film is ticked anywhere (the player at
+     the watched threshold, the details page, this page's own tick). */
+  if (m.marks && currentRoute().indexOf('collection') === 0) {
+    const at = page.scrollTop;
+    go(currentRoute(), { quiet: true }).then(function () { page.scrollTop = at; },
+                                             function () {});
+    return;
+  }
   if (m.marks) progressInto();
 }
 try {
@@ -794,6 +839,13 @@ function lazyArt(img, src, cssWidth) {
     // src-less <img> is a hole with a placeholder border in it instead.
     // Apps had one (Stremio), Websites two.
     img.classList.add('blank');
+    // **And a picture of nothing, not no picture.** A src-less <img> keeps
+    // Chromium's placeholder frame whatever the CSS border says - the thin
+    // white outline round the mark in the owner's picture of 9 December
+    // 2026 ("remove the borders"). The transparent pixel draws nothing, so
+    // the slab and its mark are what show; askForCover replaces it when it
+    // finds a cover.
+    img.src = BLANK_PIXEL;
     return img;
   }
   img.setAttribute('data-src', cssWidth ? artURL(src, cssWidth) : src);
@@ -1551,7 +1603,10 @@ function heroCarousel(heroes) {
    order puts it (Anime, Series, Movies, Reading, Cast), never at the
    end. The owner, 7 September 2026: "the searching ... takes too long to
    load" - 5.9s measured, of which every fast source was in by 1.1s. */
-const SEARCH_PULL_MS = 650;
+// The server holds a pull until a pending source lands (server
+// SEARCH_MORE_WAIT_S), so the next one goes at once - 650ms here used to put
+// up to two thirds of a second between a section being ready and drawn.
+const SEARCH_PULL_MS = 30;
 const SEARCH_PULL_BUDGET_MS = 20000;
 async function pullSearch(term, mine, noteEl) {
   const started = performance.now();
@@ -1629,12 +1684,15 @@ function sectionsInto(parent, sections) {
       block.appendChild(list);
     } else {
       const strip = el('div', 'strip' + (section.style === 'person' ? ' faces' : '')
-                       + (section.style === 'top10' ? ' top10' : ''));
+                       + (section.style === 'top10' ? ' top10' : '')
+                       + (section.style === 'collections' ? ' colls' : ''));
       // A face is never a status card: the Cast row lands on Saved's
       // page style nowhere today, and pinning it here means it cannot
       // start to.
-      const make = (parent.dataset.cardstyle === 'status'
-                    && section.style !== 'person') ? statusCard : cardFor;
+      const make = section.style === 'collections'
+        ? function (row) { return collectionCard(row, true); }
+        : (parent.dataset.cardstyle === 'status'
+           && section.style !== 'person') ? statusCard : cardFor;
       section.rows.forEach(function (row, i) {
         const card = make(row);
         // Netflix's rank, an outlined numeral behind the poster's edge.
@@ -1698,6 +1756,20 @@ function beginDraw(route, quiet) {
   }
   drawnRoute = route;
   Promise.resolve().then(function () { drawQuiet = false; drawArrive = false; });
+  /* The way back from a collection puts the page where he left it. Here
+     and not after go() resolves: changing the hash makes the router run
+     go() a second time (hashchange), and that later render reset a
+     scroll restored after the first one - measured on the source tree,
+     9 December 2026, Home back at its top every time. The render after
+     beginDraw is synchronous, so a microtask queued now runs after it. */
+  if (scrollBack && scrollBack.route === route) {
+    const at = scrollBack.at;
+    scrollBack = null;
+    Promise.resolve().then(function () {
+      page.scrollTop = at;
+      requestAnimationFrame(function () { page.scrollTop = at; });
+    });
+  }
 }
 
 const revealIO = ('IntersectionObserver' in window) ? new IntersectionObserver(
@@ -3589,7 +3661,7 @@ async function go(route, opts) {
   // header with the buttons opposite it - this generic one would print
   // the word a second time above it (it did, in the first screenshot).
   const ownsHeader = data.kind === 'shelf' || data.kind === 'downloads'
-                     || !!data.tabs;
+                     || data.kind === 'collection' || !!data.tabs;
   if (!ownsHeader && (data.note || data.title || data.error)) {
     // The medium name and the note under it - the two lines the Qt page
     // opens with, where the name is the panel heading its own chrome
@@ -3600,7 +3672,7 @@ async function go(route, opts) {
     // button does not jump as the rows arrive - see the note above.
     const early_head = page.querySelector('header.gridhead');
     const head = early_head || el('header',
-                                  data.kind === 'grid' ? 'gridhead' : null);
+                                  (data.kind === 'grid' || data.kind === 'collections') ? 'gridhead' : null);
     if (early_head) {
       const wait = early_head.querySelector('.pwait');
       if (wait) wait.remove();
@@ -3685,6 +3757,11 @@ async function go(route, opts) {
     // A route that raised answers {error} now (server.do_GET) - said
     // here rather than drawn as an empty page.
     if (data.error) head.appendChild(el('p', 'empty', data.error));
+    // Movies | Collections, centred on the heading's line (app.css .mtabs).
+    if ((data.movietabs || []).length && !head.querySelector('.mtabs')) {
+      head.classList.add('withtabs');
+      head.appendChild(movieTabs(data));
+    }
     if (!head.isConnected) page.appendChild(head);
   }
   if (downloadsTimer) { clearInterval(downloadsTimer); downloadsTimer = null; }
@@ -3692,6 +3769,20 @@ async function go(route, opts) {
   if (page._morePull) { page.removeEventListener('scroll', page._morePull); page._morePull = null; }
 
   if (data.tabs) tabsInto(page, data, route);
+  if (data.kind === 'more') {
+    moreInto(page, data);
+    sayRender(route, performance.now() - routeAt,
+              (data.sheettabs || []).reduce(function (n, t) { return n + (t.rows || []).length; }, 0));
+    pullMore(route, mine, !!data.pending);
+    return;
+  }
+  if (data.kind === 'collections' || data.kind === 'collection') {
+    if (data.kind === 'collections') collectionsInto(page, data);
+    else collectionInto(page, data);
+    sayRender(route, performance.now() - routeAt,
+              (data.rows || data.films || []).length);
+    return;
+  }
   if (data.kind === 'history') {
     historyInto(page, data);
     return;
@@ -3798,13 +3889,234 @@ async function go(route, opts) {
   applyFilter(page);
   if (!(data.sections || []).some(function (s) { return s.rows.length; })) {
     page.appendChild(el('div', 'empty looking',
-                        data.pending ? 'Looking around...' : 'Nothing here yet.'));
+                        data.pending ? 'Looking around...'
+                        : (early === 'related' ? 'Nothing to suggest for this one yet.'
+                                            : 'Nothing here yet.')));
   }
   sayRender(route, performance.now() - routeAt,
             (data.sections || []).reduce(function (n, s) {
               return n + (s.rows || []).length; }, 0));
   if (data.pending && early === 'discover') pullDiscover(page, mine, data);
 }
+
+/* ---- the sheet under a title's page (9 December 2026) -------------
+   windows/details._MoreSheet holds this document in a web view that
+   slides up over the details page when he scrolls down past it - the
+   owner: "when I scroll down on any read or watch, it shows its
+   collection (if there is any), and show related and suggestions ...
+   just like Youtube!". The page is server._more_like's rows; these are
+   the three things only the sheet needs. */
+/* The sheet's own document: it opens on `#related?...` and keeps the look
+   whatever it navigates to inside (a collection's page). Its ground is the
+   title page's own backdrop, pictured by the host (details._MoreSheet
+   pushes `ground`), so the sheet reads as the page itself going on, not a
+   panel laid over it - the owner, 9 December 2026: "make it transparent,
+   and do not make it comes from bottom to top, make it like Netflix". The
+   host says `sheet: in/out`; the veil and the rows move on that. */
+const SHEET_DOC = location.hash.indexOf('#related?') === 0;
+if (SHEET_DOC) {
+  document.documentElement.classList.add('sheetdoc');
+  // Listening now (hostMessage is wired above): the host holds a scroll
+  // asked for before this point instead of losing its hand-off.
+  tellHost({ action: 'sheet', go: 'loaded' });
+}
+
+/* **The scroll is one page moving, run here.** The owner, 9 December
+   2026: "make it smooth scrolling like I am really going down not the page
+   is coming up (add an animation of the original page going up and the new
+   page coming from down)". Two layers in lockstep - a picture of the title
+   page (`#sheetunder`, which the host takes and sends as `under`) going up
+   by a screen while this page comes up by a screen - on one curve and one
+   duration, so they move as a single page; Chromium runs both on its
+   compositor at the panel's refresh. The host shows this view only once
+   the picture is decoded and in place (`ready`), so the swap is the same
+   pixels; on the way back it takes the view away only once the picture is
+   home again (`gone`). The durations here are app.css's. */
+const SHEET_IN_MS = 720;
+const SHEET_BACK_MS = 560;
+let sheetGoneTimer = 0;
+
+function sheetQuiet(root, fn) {
+  root.classList.add('sheetquiet');
+  fn();
+  void root.offsetWidth;
+  root.classList.remove('sheetquiet');
+}
+
+function sheetUnder() {
+  let layer = document.getElementById('sheetunder');
+  if (!layer) {
+    layer = el('div');
+    layer.id = 'sheetunder';
+    document.body.appendChild(layer);
+  }
+  return layer;
+}
+
+function sheetFrames(dir, ms) {
+  let frames = 0;
+  const began = performance.now();
+  (function step() {
+    frames += 1;
+    if (performance.now() - began < ms) requestAnimationFrame(step);
+    else tellHost({ action: 'diag', what: 'sheet move', dir: dir, frames: frames,
+                    ms: Math.round(performance.now() - began) });
+  })();
+}
+
+function sheetSay(m) {
+  const root = document.documentElement;
+  if (m.ground) root.style.setProperty('--sheetground', 'url("' + m.ground + '")');
+  if (m.sheet === 'prep') {
+    clearTimeout(sheetGoneTimer);
+    sheetQuiet(root, function () { root.classList.remove('sheetin'); });
+    const layer = sheetUnder();
+    const picture = new Image();
+    picture.src = m.under;
+    const ready = function () {
+      layer.style.backgroundImage = 'url("' + m.under + '")';
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () { tellHost({ action: 'sheet', go: 'ready' }); });
+      });
+    };
+    (picture.decode ? picture.decode() : Promise.resolve()).then(ready, ready);
+  }
+  if (m.sheet === 'in') {
+    if (m.instant) {
+      sheetQuiet(root, function () { root.classList.add('sheetin'); });
+    } else {
+      root.classList.add('sheetin');
+      sheetFrames('in', SHEET_IN_MS);
+    }
+  }
+  if (m.sheet === 'out') {
+    root.classList.remove('sheetin');
+    sheetFrames('out', SHEET_BACK_MS);
+    clearTimeout(sheetGoneTimer);
+    sheetGoneTimer = setTimeout(function () {
+      tellHost({ action: 'sheet', go: 'gone' });
+    }, SHEET_BACK_MS + 40);
+  }
+  if (m.sheet === 'reset') {
+    clearTimeout(sheetGoneTimer);
+    sheetQuiet(root, function () { root.classList.remove('sheetin'); });
+  }
+}
+
+/* The sheet's page: the grip, the two tabs centred at the top (the Movies
+   page's own pills), the collection's one card when the title is in one,
+   and the active tab as the catalogue's grid of cards. The tab is kept
+   across the quiet redraws pullMore makes while TMDB is answering. */
+let moreTab = '';
+let moreTabPicked = false;      // he chose one: keep it through the redraws
+function moreInto(parent, data) {
+  sheetHead(parent);
+  const tabs = (data.sheettabs || []).filter(function (t) {
+    return (t.rows || []).length || data.pending;
+  });
+  const hasRows = function (key) {
+    return tabs.some(function (t) { return t.key === key && (t.rows || []).length; });
+  };
+  // More Like This leads whenever it has cards - it can land a second after
+  // the first draw (TMDB), and must not be left behind the other tab then.
+  if (!moreTabPicked || !hasRows(moreTab)) {
+    const first = tabs.filter(function (t) { return (t.rows || []).length; })[0] || tabs[0];
+    moreTab = first ? first.key : '';
+  }
+  const bar = el('div', 'mtabs sheettabs');
+  parent.appendChild(bar);
+  if (data.collection) {
+    sectionsInto(parent, [{ title: 'Part of a Collection', style: 'collections',
+                            key: 'collection', rows: [data.collection] }]);
+  }
+  const grid = el('div', 'grid sheetgrid');
+  parent.appendChild(grid);
+  function draw() {
+    bar.innerHTML = '';
+    tabs.forEach(function (t) {
+      const pill = el('button', 'pill2' + (t.key === moreTab ? ' on' : ''), t.label);
+      pill.addEventListener('click', function () {
+        if (t.key === moreTab) return;
+        moreTab = t.key;
+        moreTabPicked = true;
+        draw();
+      });
+      bar.appendChild(pill);
+    });
+    grid.innerHTML = '';
+    const tab = tabs.filter(function (t) { return t.key === moreTab; })[0];
+    (tab ? tab.rows : []).forEach(function (row) { grid.appendChild(gridCard(row)); });
+    // Every picture now, not by the lazy sweep: until the page is scrolled
+    // to, it waits a whole screen below the view (translated), past any
+    // margin the sweep looks within - and the sheet holds forty cards at most.
+    Array.from(lazyPending).forEach(take);
+  }
+  draw();
+  if (!tabs.length) {
+    parent.appendChild(el('div', 'empty looking', 'Nothing to suggest for this one yet.'));
+  } else if (data.pending && !(tabs.filter(function (t) { return t.key === moreTab; })[0] || {}).rows.length) {
+    grid.appendChild(el('div', 'empty looking', 'Looking around...'));
+  }
+}
+
+function sheetHead(parent) {
+  const head = el('div', 'sheethead');
+  const grip = el('button', 'sheetgrip');
+  grip.title = 'Back to the title';
+  grip.addEventListener('click', function () { tellHost({ action: 'sheet', go: 'down' }); });
+  head.appendChild(grip);
+  parent.appendChild(head);
+}
+
+/* TMDB's recommendations are fetched behind the page as it opens
+   (helpers/related.prefetch); when the sheet is drawn before they land it
+   asks again, quietly, until they are in - at most MORE_PULLS times. */
+const MORE_PULLS = 10;
+let morePulls = 0;
+function pullMore(route, mine, pending) {
+  if (!pending) { morePulls = 0; return; }
+  if (++morePulls > MORE_PULLS) return;
+  setTimeout(function () {
+    if (mine !== token || currentRoute() !== route) return;
+    const at = page.scrollTop;
+    go(route, { quiet: true }).then(function () { page.scrollTop = at; }, function () {});
+  }, 1200);
+}
+
+/* Up at the top of the sheet, or Escape, slides it back down - the way
+   back to the title, as a scroll up is on YouTube. Once per gesture: a
+   wheel sends a stream of events and one is the ask. */
+let sheetSaidAt = 0;
+function sheetDown() {
+  const now = performance.now();
+  if (now - sheetSaidAt < 500) return;
+  sheetSaidAt = now;
+  tellHost({ action: 'sheet', go: 'down' });
+}
+let sheetWheelSaid = 0;
+let forwardedWheel = false;
+addEventListener('wheel', function (e) {
+  if (currentRoute().indexOf('related?') !== 0) return;
+  // Said once a second at most: which side the wheel reached is the first
+  // question when "scrolling up does not take me back" (9 December 2026).
+  const now = performance.now();
+  if (now - sheetWheelSaid > 1000) {
+    sheetWheelSaid = now;
+    tellHost({ action: 'diag', what: 'sheet wheel', dy: Math.round(e.deltaY),
+               top: Math.round(page.scrollTop) });
+  }
+  if (e.deltaY < 0 && page.scrollTop <= SHEET_TOP_SLACK_PX) sheetDown();
+}, { passive: true });
+/* **"The top" is within a few pixels of it.** His log, 9 December 2026, at
+   125%: every notch up at the top of the sheet read top=1, 2, 3 or 4 - the
+   glide's last steps round to device pixels and stop short of 0 - and the
+   test asked for exactly 0, so the way back never fired ("it does not take
+   me up to the original page when I scroll up"). On the rig's 100% monitor
+   the glide lands on 0, which is why it passed there. */
+const SHEET_TOP_SLACK_PX = 8;
+addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && currentRoute().indexOf('related?') === 0) sheetDown();
+});
 
 /* An empty grid that will not fill: a cast or genre tab (their `browse`
    is "cast:..." / "genre:...") whose answer is not still `pending`. A
@@ -4231,7 +4543,9 @@ function tilesGlide(node) {
 addEventListener('wheel', function (e) {
   if (e.ctrlKey || e.shiftKey || e.deltaMode !== 0) return;
   const now = performance.now();
-  const finger = wheelIsFinger(e.deltaY, now);
+  // A notch the host forwarded is a wheel's notch by construction, and a
+  // synthetic event the browser would not scroll by itself - never a finger.
+  const finger = !forwardedWheel && wheelIsFinger(e.deltaY, now);
   wheelTrail.push({ t: now, d: Math.round(e.deltaY), f: finger ? 1 : 0,
                     top: Math.round(page.scrollTop) });
   if (wheelTrail.length > 12) wheelTrail.shift();
@@ -4320,6 +4634,227 @@ function tabsInto(parent, data, route) {
     const note = el('p', 'tabnote', data.note);
     parent.appendChild(note);
   }
+}
+
+/* ---- Movies | Collections (9 December 2026) -----------------------
+   The owner: a second tab on Movies for "Movies as to be watched as
+   series, like Harry Potter, Guardians of the Galaxy", the two tabs "on
+   the top center". Approved on a mockup the same day, with the started
+   collections and their progress bars moved to Home (server
+   _continue_collections) and every collection on this tab. The data and
+   its measurements are helpers/film_collections. */
+
+/* Where the collection page was opened from, so its door goes back there
+   - the Collections tab, or Home's row. */
+let collectionFrom = 'collections';
+// ...and how far down that page was, so the way back lands where he was
+// (Home's row sits below the banner and Watching).
+let collectionFromAt = 0;
+
+let scrollBack = null;
+
+function collectionBack() {
+  const target = collectionFrom || 'collections';
+  scrollBack = { route: target, at: collectionFromAt };
+  go(target);
+}
+
+function movieTabs(data) {
+  const bar = el('div', 'mtabs');
+  (data.movietabs || []).forEach(function (t) {
+    const pill = el('button', 'pill2' + (t.key === data.movietab ? ' on' : ''), t.label);
+    pill.addEventListener('click', function () {
+      if (t.key !== data.movietab) go(t.key);
+    });
+    bar.appendChild(pill);
+  });
+  return bar;
+}
+
+function openCollection(id) {
+  const here = currentRoute();
+  if (here.indexOf('collection?') !== 0) {
+    collectionFrom = here;
+    collectionFromAt = page.scrollTop;
+  }
+  go('collection?id=' + encodeURIComponent(id));
+}
+
+function playFilm(film) {
+  /* The ring and the page's Continue play the film the same way a
+     Watching card's ring resumes a saved one (web_pages._continue): a
+     film he has not saved is opened as a transient entry from what this
+     message carries. */
+  tellHost({ action: 'open', mode: 'continue', kind: 'title', id: '',
+             title: film.title || '', type: 'Movie', url: '',
+             poster: film.art || '', imdb: film.imdb || '' });
+}
+
+/* A collection as a card: three posters fanned from the left (the
+   collection's own, then its first films), the name, how many films and
+   when, and - once he has started it - the next film and a bar. On Home
+   the front poster carries the Continue ring, which plays the next film.
+
+   **Keyed like a catalogue card** (title, genres, order, year, rating,
+   status), so the tab's Filter and Sort are the other pages' own -
+   applyFilter and applySort read nothing else. `psite` is what keeps
+   progressInto off it: that walk rewrites the meta line of any titled card
+   from the History marks, and a collection is not a title History knows. */
+function collectionCard(row, home) {
+  const card = el('div', 'cc');
+  card.dataset.ptitle = (row.title || '').trim().toLowerCase();
+  card.dataset.psite = '1';
+  card.dataset.pord = String(row.order || 0);
+  if ((row.genres || []).length) card.dataset.pgenres = row.genres.join('');
+  if (row.year) card.dataset.pyear = String(row.year);
+  if (row.rating) card.dataset.prating = String(row.rating);
+  if (row.status) card.dataset.pstatus = row.status;
+  const stack = el('div', 'cstack');
+  (row.posters || []).slice(0, 3).forEach(function (src, i) {
+    const img = el('img', 'c' + i);
+    img.width = 160; img.height = 216;
+    img.alt = '';
+    lazyArt(img, src, cardArtCss());
+    stack.appendChild(img);
+  });
+  if (home && row.next) {
+    const ring = el('div', 'ring');
+    ring.title = 'Continue · ' + row.next.title;
+    ring.addEventListener('click', function (e) {
+      e.stopPropagation();
+      playFilm(row.next);
+    });
+    stack.appendChild(ring);
+  }
+  card.appendChild(stack);
+  const body = el('div', 'cbody');
+  body.appendChild(el('div', 't', row.title || ''));
+  body.appendChild(el('div', 'm', row.meta || ''));
+  if (row.progress) {
+    const p = row.progress;
+    const line = (row.next ? 'Film ' + row.next.no + ' next  ·  ' : '') +
+                 p.watched + ' of ' + p.total + ' watched';
+    body.appendChild(el('div', 'cnext', line));
+    const bar = el('div', 'cbar');
+    const fill = el('i');
+    fill.style.width = p.pct + '%';
+    bar.appendChild(fill);
+    body.appendChild(bar);
+  }
+  card.appendChild(body);
+  card.addEventListener('click', function () { openCollection(row.id); });
+  return card;
+}
+
+function collectionsInto(parent, data) {
+  /* **The other pages' Filter and Sort** - the owner, 9 December 2026:
+     "make it has the same filters and sort as the other pages (add
+     categories to all collections)". filterInto is the catalogue's own
+     (name box, genre ticks, Clear All, Sort); the pills are Started / Not
+     Started where a catalogue has Saved / Not saved, since a collection is
+     not saved, and the ticks are server.WATCH_GENRES over each
+     collection's genres (film_collections.genres). */
+  filterInto(parent, data, [{key: 'all', label: 'All'},
+                            {key: 'started', label: 'Started'},
+                            {key: 'not started', label: 'Not Started'}]);
+  const grid = el('div', 'grid cgrid');
+  (data.rows || []).forEach(function (row) {
+    grid.appendChild(reveal(collectionCard(row, false), 'new'));
+  });
+  parent.appendChild(grid);
+  refreshGenres(parent);
+  applySort(parent, true);
+  applyFilter(parent);
+}
+
+/* One collection, listed the way a series' episodes are: numbered in
+   release order, each with its year and runtime, a tick for watched, and
+   one button that plays the next film. A row opens that film's own page. */
+function collectionInto(parent, data) {
+  const head = el('header', 'chero');
+  if (data.backdrop) {
+    const ground = el('div', 'cground');
+    ground.style.backgroundImage = 'url("' + data.backdrop + '")';
+    head.appendChild(ground);
+  }
+  const door = el('button', 'pback', '');
+  door.title = 'Back';
+  door.addEventListener('click', collectionBack);
+  head.appendChild(door);
+  if (data.error) {
+    head.appendChild(el('p', 'empty', data.error));
+    parent.appendChild(head);
+    return;
+  }
+  const info = el('div', 'cinfo');
+  if (data.poster) {
+    const img = el('img');
+    img.width = 150; img.height = 216;
+    img.alt = '';
+    lazyArt(img, data.poster, 150);
+    info.appendChild(img);
+  }
+  const words = el('div', 'cwords');
+  words.appendChild(el('div', 'ceyebrow', 'Collection'));
+  words.appendChild(el('h1', 'ctitle', data.title || ''));
+  words.appendChild(el('div', 'cmeta', data.meta || ''));
+  if (data.next && data.cta) {
+    const play = el('button', 'rbtn go cplay', '▶  ' + data.cta);
+    play.addEventListener('click', function () { playFilm(data.next); });
+    words.appendChild(play);
+  }
+  info.appendChild(words);
+  head.appendChild(info);
+  parent.appendChild(head);
+
+  const list = el('div', 'cfilms');
+  (data.films || []).forEach(function (film) {
+    const row = reveal(el('div', 'cfilm' + (film.next ? ' next' : '')
+                                + (film.coming ? ' coming' : '')), 'arrive');
+    row.appendChild(el('span', 'n', film.no));
+    const img = el('img');
+    img.width = 46; img.height = 68;
+    img.alt = '';
+    lazyArt(img, film.cover, 46);
+    row.appendChild(img);
+    const words = el('div', 'fw');
+    words.appendChild(el('div', 'ft', film.title));
+    words.appendChild(el('div', 'fs', [film.year, film.runtime].filter(Boolean).join('  ·  ')));
+    row.appendChild(words);
+    const right = el('div', 'fr');
+    if (film.coming) {
+      right.appendChild(el('span', 'flabel', film.coming));
+    } else {
+      if (film.next) right.appendChild(el('span', 'flabel', 'Up Next'));
+      const tick = el('button', 'pill2 ftick' + (film.watched ? ' on' : ''),
+                      film.watched ? '✓  Watched' : 'Mark as Watched');
+      tick.addEventListener('click', function (e) {
+        e.stopPropagation();
+        tick.disabled = true;
+        fetch('/api/collection_mark?imdb=' + encodeURIComponent(film.imdb) +
+              '&title=' + encodeURIComponent(film.title) +
+              '&on=' + (film.watched ? '0' : '1'))
+          .then(function () {
+            const at = page.scrollTop;
+            return go(currentRoute(), { quiet: true }).then(function () {
+              page.scrollTop = at;
+            });
+          })
+          .catch(function () { tick.disabled = false; });
+      });
+      right.appendChild(tick);
+    }
+    row.appendChild(right);
+    if (!film.coming) {
+      row.addEventListener('click', function () {
+        tellHost({ action: 'open', kind: 'title', id: '', title: film.title,
+                   type: 'Movie', url: '', poster: film.art || '',
+                   imdb: film.imdb || '' });
+      });
+    }
+    list.appendChild(row);
+  });
+  parent.appendChild(list);
 }
 
 function statusCard(row) {
@@ -5228,6 +5763,13 @@ function applyFilter(host) {
     block.hidden = rows.length > 0 &&
       Array.prototype.every.call(rows, function (c) { return c.hidden; });
   });
+  /* **A filter brings cards into view, so their pictures are asked for.**
+     lazyArt fills a picture when the sweep finds it near the viewport, and
+     the sweep runs on scroll and resize - a tick that hides the first rows
+     moves later ones up without either. Measured on the Collections tab, 9
+     December 2026: Animation ticked, 57 of 262 shown, and every poster but
+     the one already on screen stayed an empty frame 4s later. */
+  queueLazySweep();
   const count = (host || page).querySelector('.fcount');
   if (count) {
     const narrowed = text || pick !== 'all' || pageFilter.genres.length;
@@ -5294,6 +5836,7 @@ function applySort(host, full) {
   const frag = document.createDocumentFragment();
   cards.forEach(function (c) { frag.appendChild(c); });
   grid.appendChild(frag);
+  queueLazySweep();      // a sort moves other cards into view - see applyFilter
 }
 
 /* **Select, and delete what is picked** - the owner, 4 September 2026:
@@ -5439,7 +5982,7 @@ function filterInto(parent, data, picks) {
      the sort is not a filter. `bar` is the row the Filter button itself
      sits on and is never hidden. Clear All keeps its place beside the
      button whose ticks it clears; Sort goes to the right-hand end. */
-  if (data.kind === 'grid') {
+  if (data.kind === 'grid' || data.kind === 'collections') {
     const sortWrap = el('label', 'sortpick');
     sortWrap.appendChild(el('span', null, 'Sort:'));
     const sel = el('select');
@@ -5606,6 +6149,9 @@ function pullGenre(host, name) {
   const data = host._filterData || {};
   const grid = host.querySelector('.grid');
   if (!grid || !data.genrechoices) return;
+  // The Collections tab filters its own cards; a genre page's films
+  // merged into it would be films among collections.
+  if (data.kind === 'collections') return;
   host._pulled = host._pulled || {};
   if (host._pulled[name]) return;
 

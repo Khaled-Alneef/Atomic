@@ -1154,3 +1154,132 @@ down by whoever retires the widget**, not by a Python slot on its
 `destroyed`. Two other `destroyed.connect(self._...)` sites exist
 (`widgets.py` overlay `_finish`, `web_reader._card_closed`) and were not
 examined that day.
+
+## A web view inside a Qt page gets a parent of its own (9 December 2026)
+
+The details page's lower sheet (`details._MoreSheet`, his ask: "when I scroll
+down on any read or watch, it shows its collection ... and related and
+suggestions ... just like Youtube!") is a `WebView2Page` that slides up over
+the page. Made a child of the page itself, **Qt gave every sibling a native
+window** - the identity column, the panel, the pull - and with them the page,
+the page stack and the sidebar. Measured from outside on the window tree: the
+Movies page's container then stood above the details page in the z-order and
+covered the open sheet, where the build before has no native window for any
+of them. `WA_DontCreateNativeAncestors` stops the ancestors, not the siblings.
+So the view lives in `_holder`, an empty, mouse-transparent widget over the
+page, and the tree is the old one plus the sheet's own window. Two more from
+the same pass: the holder must be `#Bare` and transparent (a plain QWidget
+takes the app's ground from the stylesheet and painted a flat (5,5,5) over the
+whole page), and the sheet is hidden before anything opens over the page or
+the page is pictured for its exit - a native window paints over every Qt
+sibling and cannot be grabbed.
+
+Measured on the source tree: open 94 frames over 564ms, close 74 over 444ms
+(a frame every ~6ms on this 165Hz panel). A title opened from the sheet comes
+back to the sheet open where he left it.
+
+Rig traps paid for: a posted wheel reaches Qt only under the real pointer, so
+the sheet was opened by its pull; with one of his windows over the test
+monitor, `ChildWindowFromPointEx` lands on windows a real click would not (it
+ignores window regions and WM_NCHITTEST) - hit-test like Windows does, or post
+to the target's own window (scratch `cov.py`).
+
+**The sheet is the page going on, not a panel (same day, his second look).**
+*"make it transparent, and do not make it comes from bottom to top, make it
+like Netflix design!"* A web view cannot be see-through over Qt, so the sheet
+stands on the page's own picture: `_MoreSheet._ground` renders the page with
+`DrawWindowBackground` alone (prepare_entrance's picture), saves it, and the
+document takes it as its ground (`html.sheetdoc`, `--sheetground`). Opening,
+a veil (`_SheetShade`: a picture of the page, then that ground at a rising
+opacity) cross-fades the page to its bare backdrop; the view, already showing
+the same pixels, takes its place in one step; the document's own veil
+darkens and the rows rise, staggered. Closing runs it back.
+
+**The veil's clock, measured.** On a SmoothTween it ran 16 frames over 246ms
+with its paint at 0.5ms a frame - a 15.6ms timer tick, the same quantising
+his log shows for PageFade (22 frames over ~280ms). Stepped on widgets' vblank
+ticker (`details._VBlankTween`): 58-59 frames over ~242ms open, 72-73 over
+~302ms closed, 0.45ms of paint a frame, three runs each. Translucent over the
+live page it was no faster: the paint was never the cost.
+
+**A card with no picture wears the app's mark**: the faint mark is the
+picture's own CSS ground, and a failed card picture is given a transparent
+pixel (app.js BLANK_PIXEL) - only stripping its source left Chromium's
+broken-image glyph in the corner.
+
+**Third round: one page scrolled, run in the document (same day).** *"make
+it smooth scrolling like I am really going down not the page is coming up
+(add an animation of the original page going up and the new page coming
+from down)"*. Qt cannot move a Qt page and a native web view as one surface,
+so the whole scroll is the document's: the host pictures the page as it
+stands (`page.grab()` -> `under`), the document lays it at `#sheetunder` and
+answers `ready` once it is decoded (36-55ms measured), the view takes the
+page's place showing those pixels, and the picture goes up a screen while
+`#page` comes up one - one curve, one duration, transforms only. Measured
+from the document's own frames: 137-174 frames over 723ms in, 136 over 562ms
+out. On the way back the host takes the view away only on `gone`, when the
+picture is home. The veil and its vblank tween of the round before are gone.
+The two kinds of suggestion are tabs (`sheettabs` - not `tabs`, which go()
+reads as Saved/History's own tab row and drew a second bar), of the
+catalogue's grid cards. A wheel over the episode/chapter panel stays the
+list's (`DetailsPage.wheelEvent` keeps it) - not exercised live: a posted
+wheel reaches Qt only under the real pointer.
+
+**A page's own wheel has to be claimed from the app-wide relay.** His report
+the same evening: "the scroll wheel is still moving the ep list wheel wherever
+the cursor is". `widgets._EdgeWheelRelay` (installed on the application)
+forwards any notch over something that scrolls nothing to the nearest scroll
+area - on the details page, always the episode list - so
+`DetailsPage.wheelEvent` never ran. A page now answers
+`wheel_claims(widget)`; True and the relay leaves the event to Qt. Reproduced
+offscreen (scratch `h_wheel.py`, the offscreen platform's own cursor): a notch
+over the left column moved the list 60px before, 0px after; the panel header
+still 60px. A harness cannot show the page receiving it: Qt propagates only a
+*spontaneous* wheel from child to parent, and a synthesized one stops at the
+first widget by design.
+
+**With the sheet up, the wheel reaches Qt, not the web view.** His report:
+"it does not take me up to the original page when I scroll up". The focus
+stays with the window, so the notch arrives at Qt; Qt's hit-test sees through
+the sheet's mouse-transparent holder to the episode list, and the wheel relay
+scrolled that hidden list. In the document the same notch was right all along
+(headless Edge, a real wheel through CDP: `sheet: down` at the top - scratch
+`cdp_wheel.mjs`). Now `wheel_claims` claims everything while the sheet is up
+and `_MoreSheet.forward_wheel` hands the notch to the document as its own
+(`{wheel}` -> a dispatched WheelEvent the glide takes, never read as a
+finger). Frozen build, notches posted to the window: three down glided the
+cards 0 -> 151px, up came back to the top and then out (`dir=out`).
+
+**At 125% the glide stops a few pixels short of 0** - his log, the second
+report the same evening: the wheel did reach the sheet's document (its
+`sheet wheel` diag lines), and every notch up "at the top" read top=1..4, so
+`scrollTop <= 0` never held and the way back never fired. The rig's monitor is
+100%, where the glide lands on 0 - every test there passed. The top is now
+within SHEET_TOP_SLACK_PX (8). Checked at 1.25 in headless Edge against the
+frozen build's server (scratch `cdp_wheel3.mjs`): from 1, 3 and 4px a notch up
+sends `sheet: down`; from 12px it glides first. **Read his log before
+re-testing on the rig** - his scale is part of the bug more often than not.
+
+**The first scroll waited on a document that was not listening yet** (his "the
+first time ... it takes a few seconds"). The sheet's view was made 900ms
+after the page opened, so a scroll before then made it on the spot and sent
+its hand-off to a document that started listening 54-77ms later - lost, and
+the 900ms safety timer showed the view with no picture (941ms measured here,
+979ms in his log). Now the document says `loaded`, messages before it wait
+in `_MoreSheet._tell`'s queue, and the view is made 150ms after the page
+opens (8-10ms on the UI thread). Pull pressed 0.6s in: picture in place after
+49-52ms (source and frozen), 31ms when pressed later. The suggestions' ground
+is the title's own backdrop blurred (16px) under a light veil, fading in with
+the cards; the sharp ground stays under it for the swap.
+
+**A blank card is the mark on a slab, with a picture of nothing** (his last
+two asks of 9 December 2026: "remove the borders" and "the thing that has no
+cover image make it show like the search page! not an empty cover"). Two
+causes: the `.blank` rule's `background` shorthand reset the image, so a card
+with *no* cover showed an empty slab while one whose cover *failed* showed the
+mark; and a src-less <img> keeps Chromium's placeholder frame whatever the CSS
+border says. The rule sets `background-color` only now, and `lazyArt` gives a
+blank card BLANK_PIXEL as its source. Checked from the frozen build's server
+in headless Edge: "kingdom hearts" 13 cards, 0 without a source; a manhwa's
+suggestions 20 cards, 0 without a source, the six SWAT rows the cover chain
+cannot fill (their own cover URL answers a page) showing the mark.

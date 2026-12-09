@@ -1,0 +1,444 @@
+"""Film collections - Harry Potter, Guardians of the Galaxy, John Wick -
+watched in order, the way a series is.
+
+The owner, 9 December 2026: *"in the Movies page ... add one more tab ...
+Movies as to be watched as series, like Harry Potter, Guardians of the
+Galaxy and so on"*, and on the mockup: *"make the 1st row with the progress
+bar on home page while the second row on the movies (Collections) tab"*.
+So two surfaces read this module: the Movies page's Collections tab (every
+collection) and Home's "Continue Collections" row (the ones he has started).
+
+**TMDB is the source, and its word for these is "collection".** A film's
+record carries `belongs_to_collection`, and `/collection/{id}` lists the
+films (in no particular order - Harry Potter's came back with Goblet of
+Fire third - so they are sorted by release date here). Measured 9 December
+2026 with the bundled key: 0.1-0.2s a request over the kept-alive
+connection, 0.64s for a discover page.
+
+**What there is to list ships with the app.** TMDB has no "every
+collection" call, and its daily id export carries names only. The way in is
+the films: `collection_seed` is the 259 collections behind the 1,000
+most-voted films (833 films, 80KB; 71s to build with eight workers - far
+too slow for a page, rule 7, hence a seed). Over that sits `collections.json`:
+a collection is fetched again when it is opened and its copy is older than
+REFRESH_S (a new sequel appears), and a film he opens that the seed does not
+know is looked up (`_learn`) so its collection joins the list.
+
+**What "watched" means for a film.** Until this, nothing did: the player
+ticks an *episode* at WATCHED_FRACTION and a film has none, so a film left
+only a `history.touch`. Now the same threshold writes `history.FILM_KEY` on
+a film (player_watch_threshold_patch), the collection page's tick writes it
+by hand, and a saved film whose status is Completed counts too. A film
+watched before 9 December 2026 carries none of those - it reads unwatched
+until ticked.
+
+Everything here fails soft: a lookup that cannot finish costs a collection
+in a list, never a page.
+"""
+
+import threading
+import time
+
+from . import logs, storage
+
+FILE = "collections.json"
+POSTER = "https://image.tmdb.org/t/p/w342"
+BACKDROP = "https://image.tmdb.org/t/p/w1280"
+# A collection's film list is asked again when it is opened and its copy is
+# older than this - long enough that a page visit fires no request, short
+# enough that an announced sequel shows within the week.
+REFRESH_S = 7 * 24 * 3600
+# "This film belongs to no collection" is remembered this long.
+NONE_TTL_S = 30 * 24 * 3600
+# How many unknown films one Home draw may send to TMDB: History holds up
+# to 500 titles and a first launch must not queue all of them at once.
+LEARN_PER_DRAW = 20
+
+_lock = threading.RLock()
+_seed_rows = None
+_asked = set()          # collection ids refreshed this session
+_learning = set()       # imdb ids looked up this session
+
+
+def _now() -> float:
+    return time.time()
+
+
+def short_name(name) -> str:
+    """"Harry Potter Collection" -> "Harry Potter": the card has no room
+    for the word every card would repeat."""
+    text = str(name or "").strip()
+    for tail in (" Collection", " collection"):
+        if text.endswith(tail) and len(text) > len(tail):
+            return text[: -len(tail)].strip()
+    return text
+
+
+# TMDB's movie genre ids, named the way the app's own filter names them
+# (server.WATCH_GENRES): "Science Fiction" is "Sci-Fi" there, and "TV Movie"
+# is a format, not a genre, so it is left out. A collection's own genres are
+# its films' (`genres`) - the owner, 9 December 2026: "make it has the same
+# filters and sort as the other pages (add categories to all collections)".
+TMDB_GENRES = {28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy",
+               80: "Crime", 99: "Documentary", 18: "Drama", 10751: "Family",
+               14: "Fantasy", 36: "History", 27: "Horror", 10402: "Music",
+               9648: "Mystery", 10749: "Romance", 878: "Sci-Fi",
+               53: "Thriller", 10752: "War", 37: "Western"}
+
+
+def genre_names(ids) -> list:
+    return [TMDB_GENRES[i] for i in ids or () if i in TMDB_GENRES]
+
+
+def _part(raw) -> dict:
+    (tmdb, title, date, poster, imdb, runtime,
+     genres, rating, votes) = (list(raw) + [None] * 9)[:9]
+    return {"tmdb": int(tmdb or 0), "title": str(title or ""),
+            "date": str(date or ""), "poster": str(poster or ""),
+            "imdb": str(imdb or ""), "runtime": int(runtime or 0),
+            "genres": [str(g) for g in genres or ()],
+            "rating": float(rating or 0), "votes": int(votes or 0)}
+
+
+def genres(row) -> list:
+    """A collection's genres: every genre at least half its films carry,
+    most common first - so Harry Potter is Adventure, Fantasy, Family and
+    not every genre any one sequel ever touched. A collection whose films
+    agree on nothing takes its first film's."""
+    parts = row.get("parts") or []
+    counts = {}
+    for part in parts:
+        for name in part.get("genres") or ():
+            counts[name] = counts.get(name, 0) + 1
+    keep = [g for g, n in sorted(counts.items(), key=lambda kv: -kv[1])
+            if n * 2 >= len(parts)]
+    return keep or list((parts[0].get("genres") if parts else None) or [])
+
+
+def rating(row) -> float:
+    """The films' TMDB rating, weighted by how many people rated each -
+    so a sequel nobody saw does not drag a classic down. 0 when none is
+    rated."""
+    total = weight = 0.0
+    for part in row.get("parts") or []:
+        votes = int(part.get("votes") or 0)
+        if part.get("rating") and votes:
+            total += float(part["rating"]) * votes
+            weight += votes
+    return round(total / weight, 1) if weight else 0.0
+
+
+def _seed() -> dict:
+    global _seed_rows
+    if _seed_rows is None:
+        rows = {}
+        try:
+            from . import collection_seed
+            for raw in collection_seed.ROWS:
+                cid, name, poster, backdrop, votes, parts = raw
+                rows[str(cid)] = {"id": int(cid), "name": str(name),
+                                  "poster": str(poster or ""),
+                                  "backdrop": str(backdrop or ""),
+                                  "votes": int(votes or 0),
+                                  "parts": [_part(p) for p in parts],
+                                  "fetched_at": 0}
+        except Exception:
+            logs.exception("The collection seed could not be read")
+        _seed_rows = rows
+    return _seed_rows
+
+
+def _load() -> dict:
+    data = storage.load(FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("collections", {})
+    data.setdefault("films", {})
+    return data
+
+
+def _save(data):
+    try:
+        storage.save(FILE, data)
+    except Exception:
+        logs.exception("Could not write the collections cache")
+
+
+def all_rows() -> list:
+    """Every collection known, most-voted first: the seed under whatever
+    this machine has fetched since."""
+    with _lock:
+        seed = _seed()
+        rows = dict(seed)
+        for cid, row in _load()["collections"].items():
+            if isinstance(row, dict) and row.get("parts"):
+                rows[str(cid)] = _with_genres(row, seed.get(str(cid)))
+    return sorted(rows.values(), key=lambda r: -int(r.get("votes") or 0))
+
+
+def _with_genres(row, seeded):
+    """A copy cached before films carried genres and ratings (the first
+    build of 9 December 2026) takes them from the seed, and is fetched
+    again once this session so a collection the seed does not hold gets
+    them too."""
+    parts = row.get("parts") or []
+    if all("genres" in p for p in parts):
+        return row
+    known = {p["tmdb"]: p for p in (seeded or {}).get("parts") or []}
+    row = dict(row, parts=[dict(known.get(p.get("tmdb")) or {}, **p)
+                           if "genres" not in p else p for p in parts])
+    key = str(row.get("id"))
+    if key not in _asked:
+        _asked.add(key)
+        _queue(_refresh_worker, key)
+    return row
+
+
+def get(cid):
+    """One collection, or None. Opening it asks TMDB again behind the
+    answer when the copy is old - see REFRESH_S."""
+    key = str(cid or "").strip()
+    if not key:
+        return None
+    with _lock:
+        row = _load()["collections"].get(key) or _seed().get(key)
+    if row is None:
+        return None
+    if _now() - float(row.get("fetched_at") or 0) > REFRESH_S and key not in _asked:
+        _asked.add(key)
+        _queue(_refresh_worker, key)
+    return row
+
+
+def _film_index() -> dict:
+    """imdb id -> collection id, for every film the known collections hold,
+    plus what `_learn` has answered."""
+    index = {}
+    for row in all_rows():
+        for part in row.get("parts") or []:
+            if part.get("imdb"):
+                index.setdefault(part["imdb"], str(row["id"]))
+    with _lock:
+        for imdb, answer in _load()["films"].items():
+            if isinstance(answer, list) and answer and answer[0]:
+                index.setdefault(imdb, str(answer[0]))
+    return index
+
+
+# ---- his films -------------------------------------------------------
+
+def _film_marks():
+    """(watched imdb ids, {imdb id: last opened iso}) from History and the
+    saved library."""
+    from . import history
+    watched, opened = set(), {}
+    for row in history.recent((), limit=history.MAX_TITLES):
+        imdb = str(row.get("imdb_id") or "").strip()
+        if not imdb.startswith("tt"):
+            continue
+        if str(row.get("type") or "").strip().lower() in ("movie", "movies"):
+            opened[imdb] = str(row.get("last_opened") or "")
+        if history.FILM_KEY in (row.get("watched") or ()):
+            watched.add(imdb)
+            opened.setdefault(imdb, str(row.get("last_opened") or ""))
+    try:
+        for entry in storage.load("series.json", []) or []:
+            if not isinstance(entry, dict):
+                continue
+            imdb = str(entry.get("imdb_id") or "").strip()
+            if (imdb.startswith("tt")
+                    and str(entry.get("type") or "").lower() in ("movie", "movies")
+                    and str(entry.get("status") or "").lower() == "completed"):
+                watched.add(imdb)
+    except Exception:
+        pass
+    return watched, opened
+
+
+def released(part, today=None) -> bool:
+    today = today or time.strftime("%Y-%m-%d")
+    return bool(part.get("date")) and part["date"] <= today
+
+
+def state(row, watched, opened) -> dict:
+    """Where he stands in one collection: how many of its released films
+    are watched, which film is next (the first released one not watched),
+    and when he last opened any of them."""
+    today = time.strftime("%Y-%m-%d")
+    parts = row.get("parts") or []
+    out = [p for p in parts if released(p, today)]
+    done = [p for p in out if p.get("imdb") in watched]
+    nxt = next((i for i, p in enumerate(parts)
+                if released(p, today) and p.get("imdb") not in watched), None)
+    last = max((opened.get(p.get("imdb"), "") for p in parts), default="")
+    return {"total": len(out), "watched": len(done), "next": nxt,
+            "started": bool(done) or bool(last), "last": last}
+
+
+def marks():
+    return _film_marks()
+
+
+def continuing() -> list:
+    """The collections he has watched a film of and not finished, the one he
+    touched last first - Home's row. Films he has opened that no known collection
+    holds are sent to TMDB behind the answer (`_learn`)."""
+    watched, opened = _film_marks()
+    index = _film_index()
+    rows = {str(r["id"]): r for r in all_rows()}
+    unknown = [i for i in sorted(opened, key=lambda k: opened[k], reverse=True)
+               if i not in index]
+    _learn_some(unknown)
+    out = []
+    for cid in {index[i] for i in list(opened) + list(watched) if i in index}:
+        row = rows.get(cid)
+        if row is None:
+            continue
+        st = state(row, watched, opened)
+        # **At least one film watched**, not merely opened or saved - the
+        # owner's picture of 9 December 2026 was this row full of "0 of 3
+        # watched" for collections he had only opened a film of.
+        if st["watched"] and st["next"] is not None:
+            out.append((row, st))
+    out.sort(key=lambda pair: pair[1]["last"], reverse=True)
+    return out
+
+
+# ---- TMDB, behind the page ------------------------------------------
+
+def _queue(fn, *args):
+    try:
+        from . import lookup_pool
+        lookup_pool.submit(fn, *args)
+    except Exception:
+        logs.exception("Could not queue a collection lookup")
+
+
+def _get(path):
+    from . import artwork
+    return artwork._get_json(f"{artwork.API}{path}", 8)
+
+
+def _fetch_collection(cid) -> dict:
+    """/collection/{id}, with each film's IMDb id and runtime - which a
+    collection's `parts` do not carry, so each film's own record is asked
+    for the ones this machine does not already know."""
+    raw = _get(f"/collection/{int(cid)}")
+    known = {}
+    for row in all_rows():
+        for part in row.get("parts") or []:
+            if part.get("imdb"):
+                known[part["tmdb"]] = part
+    parts = []
+    for p in raw.get("parts") or []:
+        if p.get("adult") or not p.get("release_date"):
+            continue
+        have = known.get(p.get("id")) or {}
+        imdb, runtime = have.get("imdb", ""), have.get("runtime", 0)
+        if not imdb:
+            try:
+                film = _get(f"/movie/{int(p['id'])}")
+                imdb = str(film.get("imdb_id") or "")
+                runtime = int(film.get("runtime") or 0)
+            except Exception:
+                pass
+        parts.append({"tmdb": int(p["id"]), "title": str(p.get("title") or ""),
+                      "date": str(p["release_date"]),
+                      "poster": str(p.get("poster_path") or ""),
+                      "imdb": imdb, "runtime": runtime,
+                      "genres": genre_names(p.get("genre_ids") or []),
+                      "rating": round(float(p.get("vote_average") or 0), 1),
+                      "votes": int(p.get("vote_count") or 0)})
+    parts.sort(key=lambda x: x["date"])
+    old = _seed().get(str(cid)) or {}
+    return {"id": int(cid), "name": str(raw.get("name") or old.get("name") or ""),
+            "poster": str(raw.get("poster_path") or old.get("poster") or ""),
+            "backdrop": str(raw.get("backdrop_path") or old.get("backdrop") or ""),
+            "votes": int(old.get("votes") or 0), "parts": parts,
+            "fetched_at": _now()}
+
+
+def _store(row) -> bool:
+    """Keep a fetched collection; True when its films changed."""
+    with _lock:
+        data = _load()
+        key = str(row["id"])
+        before = data["collections"].get(key) or _seed().get(key) or {}
+        if not row.get("votes"):
+            row["votes"] = int(before.get("votes") or 0)
+        changed = ([p.get("tmdb") for p in before.get("parts") or []]
+                   != [p.get("tmdb") for p in row["parts"]])
+        data["collections"][key] = row
+        _save(data)
+    return changed
+
+
+def _bump():
+    try:
+        from . import changes
+        changes.bump()
+    except Exception:
+        pass
+
+
+def _refresh_worker(cid):
+    try:
+        row = _fetch_collection(cid)
+        if len(row["parts"]) >= 1 and _store(row):
+            logs.info(f"collections: {short_name(row['name'])} now lists "
+                      f"{len(row['parts'])} films")
+            _bump()
+    except Exception as error:
+        logs.info(f"collections: refresh of {cid} failed ({type(error).__name__})")
+
+
+def _learn_some(imdbs):
+    now = _now()
+    with _lock:
+        films = _load()["films"]
+    sent = 0
+    for imdb in imdbs:
+        if sent >= LEARN_PER_DRAW:
+            break
+        if imdb in _learning:
+            continue
+        answer = films.get(imdb)
+        if isinstance(answer, list) and len(answer) > 1 and not answer[0] \
+                and now - float(answer[1] or 0) < NONE_TTL_S:
+            continue
+        _learning.add(imdb)
+        sent += 1
+        _queue(_learn_worker, imdb)
+
+
+def _learn_worker(imdb):
+    """Which collection a film he opened belongs to: TMDB's find, then the
+    film's record. The answer is remembered either way."""
+    cid = 0
+    try:
+        found = _get(f"/find/{imdb}?external_source=imdb_id")
+        hits = found.get("movie_results") or []
+        if hits:
+            film = _get(f"/movie/{int(hits[0]['id'])}")
+            cid = int((film.get("belongs_to_collection") or {}).get("id") or 0)
+    except Exception as error:
+        logs.info(f"collections: lookup of {imdb} failed ({type(error).__name__})")
+        return
+    with _lock:
+        data = _load()
+        data["films"][imdb] = [cid, _now()]
+        _save(data)
+    if not cid:
+        return
+    known = str(cid) in _seed() or str(cid) in _load()["collections"]
+    if not known:
+        try:
+            row = _fetch_collection(cid)
+            if len(row["parts"]) < 2:
+                return
+            _store(row)
+            logs.info(f"collections: learned {short_name(row['name'])} from {imdb}")
+        except Exception as error:
+            logs.info(f"collections: fetch of {cid} failed ({type(error).__name__})")
+            return
+    _bump()

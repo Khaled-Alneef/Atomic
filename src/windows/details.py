@@ -40,8 +40,9 @@ from pathlib import Path
 from PyQt6.QtCore import (QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt,
                           QTimer)
 from PyQt6.QtCore import pyqtSignal as Signal
-from PyQt6.QtGui import (QBrush, QColor, QCursor, QIcon, QLinearGradient,
-                         QPainter, QPainterPath, QPixmap, QRegion, QTransform)
+from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QIcon,
+                         QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                         QRegion, QTransform)
 from PyQt6.QtWidgets import (
     QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QPushButton, QVBoxLayout, QWidget,
@@ -1455,6 +1456,451 @@ class _NotifyToggle(QPushButton):
         painter.end()
 
 
+# ---- the sheet under the page (9 December 2026) -------------------------
+#
+# The owner: "when I go to Spiderman movie ... when I scroll down on any read
+# or watch, it shows its collection (if there is any), and show related and
+# suggestions to watch or read, just like Youtube! make its animation smooth
+# as hell". The page has no scroll of its own - its two columns fill the
+# window - so "down" is a sheet that slides up over it, carrying the rows
+# (server._more_like, helpers/related) in a web view: the same cards, hover
+# and rows as Home and Discover, rather than a second card in Qt.
+#
+# The web view is a native window, so moving it is one SetWindowPos with the
+# size unchanged - 0.29ms a step (webview2_host.sync_position's
+# measurement) - and Edge does not lay the document out again for a move.
+#
+# **It has a parent of its own** (`_holder`, an empty, mouse-transparent
+# widget over the page). Qt gives every *sibling* of a native widget a
+# native window too, and made a child of the page itself it turned the
+# identity column, the panel and the pull into native windows - and with
+# them the page, the page stack and the sidebar: measured 9 December 2026,
+# the Movies page's container then stood above the details page in the
+# z-order and covered the open sheet, where the build before this one has no
+# native window for any of them. In the holder the view has no siblings.
+# It is made a moment after the page opens (SHEET_PREPARE_MS), parked below
+# the page, so the first scroll finds it loaded; a native window paints over
+# every Qt sibling, so it is hidden whenever anything opens over the page.
+# Made this soon after the page opens - 8-10ms on the UI thread, and its
+# document is listening 54-77ms later (measured 9 December 2026) - so it is
+# ready before the first scroll; it was 900ms, and a scroll before then made
+# the view on the spot and lost its hand-off to a document not yet listening
+# (his "the first time ... it takes a few seconds to respond": 941-979ms on
+# the safety timer, measured here and in his log).
+SHEET_PREPARE_MS = 150
+# The scroll itself runs in the sheet's document (app.js sheetSay, app.css
+# html.sheetdoc): a picture of this page goes up a screen while the cards
+# come up one, composited by Chromium at the panel's refresh. What is left
+# here is to hand it the picture and to show the view only once the picture
+# is in place (`ready`) and take it away only once the page is home again
+# (`gone`). These bound a document that never answers.
+SHEET_READY_WAIT_MS = 900
+# How long a scroll waits for a document that has not said it is listening.
+SHEET_LOAD_WAIT_MS = 5000
+SHEET_GONE_WAIT_MS = 900
+
+
+class _PullButton(QPushButton):
+    """The way down, drawn: a stroked chevron and "More Like This" on dark
+    glass, white on hover. The owner, 9 December 2026, of the first one -
+    a "\u2304" glyph that rendered as a small letter v beside the words:
+    "the button is UGLY!". Painted rather than typed so the chevron is a
+    real chevron at every scale, and it settles 2px lower under the
+    pointer, which is the one hint of motion it needs."""
+
+    LABEL = "More Like This"
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._hover = 0.0
+        self._tween = SmoothTween(self, self._set_hover, 220)
+        font = self.font()
+        font.setPointSizeF(10.5)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.setFont(font)
+        width = QFontMetrics(font).horizontalAdvance(self.LABEL)
+        self.setFixedSize(width + 66, 38)
+
+    def _set_hover(self, value):
+        self._hover = float(value)
+        self.update()
+
+    def enterEvent(self, event):
+        self._tween.start(self._hover, 1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._tween.start(self._hover, 0.0)
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        h = self._hover
+        box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        fill = QColor(20, 20, 20, 200)
+        white = QColor(theme.ACCENT_HOVER)
+        mixed = QColor(round(fill.red() + (white.red() - fill.red()) * h),
+                       round(fill.green() + (white.green() - fill.green()) * h),
+                       round(fill.blue() + (white.blue() - fill.blue()) * h),
+                       round(fill.alpha() + (255 - fill.alpha()) * h))
+        painter.setPen(QPen(QColor(255, 255, 255, round(62 + 140 * h)), 1.0))
+        painter.setBrush(mixed)
+        painter.drawRoundedRect(box, theme.RADIUS_SM, theme.RADIUS_SM)
+        ink = QColor(theme.ON_ACCENT) if h > 0.5 else QColor(theme.TEXT)
+        pen = QPen(ink, 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx, cy = 24.0, self.height() / 2.0 - 1.5 + 2.0 * h
+        chevron = QPainterPath()
+        chevron.moveTo(cx - 5.0, cy - 2.5)
+        chevron.lineTo(cx, cy + 2.5)
+        chevron.lineTo(cx + 5.0, cy - 2.5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(chevron)
+        painter.setFont(self.font())
+        painter.drawText(QRectF(40, 0, self.width() - 40 - 16, self.height()),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         self.LABEL)
+        painter.end()
+
+
+class _MoreSheet(QObject):
+    """The sheet's view and the hand-offs around its scroll.
+
+    **The scroll was a panel coming up, then a cross-fade; it is one page
+    moving now.** The owner, 9 December 2026, of both: "make it smooth
+    scrolling like I am really going down not the page is coming up (add an
+    animation of the original page going up and the new page coming from
+    down)". Qt cannot move this page and a native web view as one surface,
+    so the web view does all of it: this page is pictured as it stands
+    (`under`), the view takes its place showing that very picture, and the
+    picture and the cards then move together in the document."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self._page = page
+        self._view = None
+        self._holder = None
+        self._url = ""
+        self._state = "closed"        # closed / opening / open / closing
+        self._resume_open = False
+        self._ground_key = None
+        self._ground = None
+        self._ground_url = ""
+        self._asked_at = 0.0
+        self._doc_ok = False          # the document has said `loaded`
+        self._waiting = []            # what it is told before that
+        self._ready_timer = QTimer(self)
+        self._ready_timer.setSingleShot(True)
+        self._ready_timer.timeout.connect(self._ready)
+        self._gone_timer = QTimer(self)
+        self._gone_timer.setSingleShot(True)
+        self._gone_timer.timeout.connect(self._gone)
+        self.hint = _PullButton(page)
+        use_hover_cursor(self.hint)
+        self.hint.clicked.connect(self.open)
+        # The picture files go with the page - on `closed`, which the page
+        # emits itself, not on `destroyed` (.claude/rules/ui.md: a slot on
+        # destroyed can silently never run).
+        page.closed.connect(self._forget_pictures)
+        self.place()
+
+    def _folder(self):
+        return storage.DATA_DIR / "sheet_ground"
+
+    def _forget_pictures(self):
+        for name in (f"ground_{id(self._page)}.jpg", f"under_{id(self._page)}.jpg"):
+            try:
+                (self._folder() / name).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def url(self) -> str:
+        import urllib.parse
+        from windows import web_pages
+        entry = self._page.entry
+        query = urllib.parse.urlencode({
+            "title": entry.get("title") or "", "type": entry.get("type") or "",
+            "imdb": entry.get("imdb_id") or "", "url": entry.get("url") or "",
+            "id": entry.get("id") or ""})
+        return f"{web_pages.base_url()}?embed=1#related?{query}"
+
+    def prepare(self):
+        """The web view, made and parked below the page, and told its
+        ground. Soft: a machine without WebView2 loses the pull and nothing
+        more."""
+        if self._view is not None or self._page._closed:
+            return
+        try:
+            from helpers import webview2_host
+            if not webview2_host.available():
+                self.hint.hide()
+                return
+            began = time.perf_counter()
+            self._made_at = time.monotonic()
+            self._url = self.url()
+            # **Its own parent** (.claude/rules/ui.md, "A web view inside a
+            # Qt page gets a parent of its own"): as the page's child it
+            # made every sibling native and the page stack covered it. Bare
+            # and transparent, or the stylesheet paints the app's ground over
+            # the whole page.
+            self._holder = QWidget(self._page, objectName="Bare")
+            self._holder.setStyleSheet("background: transparent;")
+            self._holder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self._holder.setGeometry(self._page.rect())
+            self._holder.show()
+            self._view = webview2_host.WebView2Page(self._url, self._holder)
+            self._view.message.connect(self._got_message)
+            self.place()
+            self._view.show()
+            logs.info(f"details sheet: view made in "
+                      f"{(time.perf_counter() - began) * 1000:.0f}ms on the UI thread")
+            QTimer.singleShot(1200, self._push_ground)
+        except Exception:
+            logs.exception("The details page's sheet could not be made")
+            self._view = None
+
+    def _save(self, picture, name):
+        from web import backend
+        folder = self._folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}_{id(self._page)}.jpg"
+        picture.save(str(path), "JPG", 88)
+        return backend.local_url(str(path))
+
+    def _push_ground(self):
+        """The page's backdrop alone - its own paint, no children, the
+        picture prepare_entrance takes - as the document's fixed ground."""
+        if self._view is None or self._page._closed:
+            return
+        try:
+            page = self._page
+            ratio = page.devicePixelRatioF() or 1.0
+            key = (id(page._backdrop), page.width(), page.height(), ratio)
+            if key == self._ground_key and self._ground_url:
+                return
+            picture = QPixmap(max(1, round(page.width() * ratio)),
+                              max(1, round(page.height() * ratio)))
+            picture.setDevicePixelRatio(ratio)
+            picture.fill(QColor(theme.BG))
+            page.render(picture, QPoint(), QRegion(),
+                        QWidget.RenderFlag.DrawWindowBackground)
+            self._ground_key = key
+            self._ground_url = self._save(picture, "ground")
+            if self._ground_url:
+                self._tell({"ground": self._ground_url})
+        except Exception:
+            logs.exception("The sheet's ground could not be made")
+
+    def _rect(self, shown):
+        width, height = self._page.width(), self._page.height()
+        return QRect(0, 0 if shown else height, width, height)
+
+    def place(self):
+        page = self._page
+        if self._holder is not None:
+            self._holder.setGeometry(page.rect())
+        hint = self.hint
+        hint.move((page.width() - hint.width()) // 2,
+                  page.height() - hint.height() - 20)
+        hint.raise_()
+        if self._view is not None:
+            self._view.setGeometry(self._rect(self._state in ("open", "closing")))
+
+    def is_open(self) -> bool:
+        return self._state in ("opening", "open")
+
+    def open(self):
+        if self._page._closed or self._state != "closed":
+            return
+        if self._view is None:
+            self.prepare()
+        if self._view is None:
+            logs.info("details sheet: no web view to open")
+            return
+        fresh = self.url()
+        if fresh != self._url:          # an id resolved after the sheet was made
+            self._url = fresh
+            self._doc_ok = False        # the new document says `loaded` again
+            self._view.show_url(fresh)
+        self._asked_at = time.monotonic()
+        self._state = "opening"
+        try:
+            began = time.perf_counter()
+            self._push_ground()
+            ground_ms = (time.perf_counter() - began) * 1000
+            self.hint.hide()
+            grabbed = self._page.grab()
+            grab_ms = (time.perf_counter() - began) * 1000 - ground_ms
+            under = self._save(grabbed, "under")
+            logs.info(f"details sheet: pictured - ground {ground_ms:.0f}ms, grab "
+                      f"{grab_ms:.0f}ms, save {(time.perf_counter() - began) * 1000 - ground_ms - grab_ms:.0f}ms, "
+                      f"{grabbed.width()}x{grabbed.height()}")
+        except Exception:
+            logs.exception("The page could not be pictured for the sheet")
+            under = ""
+        self._tell({"sheet": "prep", "under": under})
+        self._ready_timer.start(SHEET_READY_WAIT_MS if self._doc_ok
+                                else SHEET_LOAD_WAIT_MS)
+
+    def _tell(self, body):
+        """Tell the document, or keep it until the document is listening -
+        a message sent before that is lost, which is what made the first
+        scroll wait on the safety timer."""
+        if self._view is None:
+            return
+        if self._doc_ok:
+            self._view.tell(body)
+        else:
+            self._waiting.append(body)
+
+    def _doc_loaded(self):
+        made = getattr(self, "_made_at", 0.0)
+        logs.info(f"details sheet: document listening "
+                  f"{(time.monotonic() - made) * 1000:.0f}ms after the view was made")
+        self._doc_ok = True
+        waiting, self._waiting = self._waiting, []
+        for body in waiting:
+            self._view.tell(body)
+        if self._state == "opening":
+            # The hand-off has just gone; the usual wait for `ready` starts now.
+            self._ready_timer.start(SHEET_READY_WAIT_MS)
+
+    def _ready(self):
+        """The document has the page's picture where the page is: the view
+        takes the page's place - the same pixels - and the scroll starts."""
+        if self._state != "opening" or self._view is None:
+            return
+        self._ready_timer.stop()
+        self._view.setGeometry(self._rect(True))
+        self._tell({"sheet": "in"})
+        self._state = "open"
+        logs.info(f"details sheet: opening, picture in place after "
+                  f"{(time.monotonic() - self._asked_at) * 1000:.0f}ms")
+
+    def close(self):
+        if self._state not in ("open", "opening"):
+            return
+        self._ready_timer.stop()
+        if self._state == "opening":
+            self._state = "closed"
+            self.hint.show()
+            return
+        self._state = "closing"
+        self._tell({"sheet": "out"})
+        self._gone_timer.start(SHEET_GONE_WAIT_MS)
+        self._keyboard_home()
+
+    def _gone(self):
+        """The page's picture is home: the view steps away and the page under
+        it, unchanged, is what shows."""
+        if self._state != "closing":
+            return
+        self._gone_timer.stop()
+        if self._view is not None:
+            self._view.setGeometry(self._rect(False))
+        self._state = "closed"
+        self.hint.show()
+        self.hint.raise_()
+
+    def snap_closed(self, remember=False):
+        """Closed at once, with no motion - for anything that opens over the
+        page, which a native window would otherwise paint over."""
+        self._resume_open = remember and self._state == "open"
+        self._ready_timer.stop()
+        self._gone_timer.stop()
+        self._state = "closed"
+        self.hint.show()
+        if self._view is not None:
+            self._view.setGeometry(self._rect(False))
+            self._tell({"sheet": "reset"})
+        self._keyboard_home()
+
+    def come_back(self):
+        """The title opened from the sheet has closed: stand where he was."""
+        if self._page._closed or self._view is None or not self._resume_open:
+            return
+        self._resume_open = False
+        self._state = "open"
+        self.hint.hide()
+        self._view.setGeometry(self._rect(True))
+        self._tell({"sheet": "in", "instant": True})
+
+    def _keyboard_home(self):
+        try:
+            from helpers import webview2_host
+            webview2_host.keyboard_to_qt(self._page)
+        except Exception:
+            pass
+
+    def forward_wheel(self, delta):
+        """A wheel Qt received while the sheet is up, handed to the sheet's
+        document as its own (app.js `wheel`): it glides the cards, or at the
+        top goes back to the page.
+
+        **Measured 9 December 2026 - his report: "it does not take me up to
+        the original page when I scroll up".** With the sheet open the wheel
+        reached Qt, not the web view (the keyboard and the focus stay with
+        the window), and Qt's hit-test sees through the sheet's
+        mouse-transparent holder to the episode list beneath, so the app's
+        wheel relay scrolled that hidden list. In the document the same
+        notch sends `sheet: down` (headless Edge, a real wheel, scratch
+        cdp_wheel.mjs); here it now reaches the document the same way."""
+        if self._view is None or self._state != "open" or not delta:
+            return
+        # Qt's angle is 120 a notch, up positive; the page's deltaY is about
+        # 100 a notch, down positive.
+        self._tell({"wheel": round(-delta * 100 / 120)})
+
+    def _got_message(self, body):
+        try:
+            action = body.get("action")
+            if action == "sheet":
+                step = body.get("go")
+                if step == "loaded":
+                    self._doc_loaded()
+                elif step == "ready":
+                    self._ready()
+                elif step == "gone":
+                    self._gone()
+                else:
+                    self.close()
+            elif action == "key" and body.get("key") == "Alt+Left":
+                self.close()
+            elif action == "diag":
+                logs.info("details sheet: " + ", ".join(
+                    f"{k}={v}" for k, v in body.items() if k != "action"))
+            elif action == "open":
+                self._open_title(body)
+        except Exception:
+            logs.exception("The details page's sheet could not answer")
+
+    def _open_title(self, body):
+        from windows import web_pages
+        title = str(body.get("title") or "")
+        entry = web_pages._find(str(body.get("id") or ""), title, body.get("type"),
+                                body.get("imdb"), body.get("url"))
+        if entry is None:
+            if not title:
+                return
+            entry = web_pages._transient(body)
+        if body.get("mode") == "continue":
+            # A collection's Continue, from its page inside the sheet: plays
+            # the film the way a Watching card's ring does.
+            self.snap_closed()
+            web_pages._continue(self._page, entry)
+            return
+        self.snap_closed(remember=True)
+        page = open_details(self._page.window(), entry)
+        if page is None:
+            self.come_back()
+            return
+        page.closed.connect(self.come_back)
+
+
 class DetailsPage(GlassPage):
     """One entry, full screen: facts on the left, the episode or chapter
     list on the right."""
@@ -1573,6 +2019,15 @@ class DetailsPage(GlassPage):
         self._build()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._start_lookups()
+        # The rows under the page - see _MoreSheet. TMDB's recommendations
+        # are asked for now, so they are on disk by the first scroll down.
+        self._sheet = _MoreSheet(self)
+        QTimer.singleShot(SHEET_PREPARE_MS, self._sheet.prepare)
+        try:
+            from helpers import related
+            related.prefetch(self.entry)
+        except Exception:
+            logs.exception("related titles could not be prefetched")
 
     # ---- construction ---------------------------------------------------
     def _build(self):
@@ -5303,6 +5758,10 @@ class DetailsPage(GlassPage):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
+            sheet = getattr(self, "_sheet", None)
+            if sheet is not None and sheet.is_open():
+                sheet.close()
+                return
             self.leave()
             return
         # **R re-asks for the list**, 28 August 2026, the owner's ask -
@@ -5323,9 +5782,69 @@ class DetailsPage(GlassPage):
             return
         super().mousePressEvent(event)
 
+    def wheel_claims(self, widget) -> bool:
+        """The app-wide wheel relay (widgets._EdgeWheelRelay) asks before
+        forwarding a notch to a scroll area: outside the panel the wheel is
+        this page's (the sheet), inside it the list's."""
+        sheet = getattr(self, "_sheet", None)
+        if sheet is not None and sheet.is_open():
+            # The sheet covers everything, and its holder is transparent to
+            # the mouse - Qt's hit-test sees through it to the panel beneath,
+            # and the relay would scroll a list nobody can see.
+            return True
+        panel = getattr(self, "_panel", None)
+        return panel is None or not (widget is panel or panel.isAncestorOf(widget))
+
+    def wheelEvent(self, event):
+        """Down past the page brings the sheet up; up brings it back - but
+        only outside the episode/chapter panel.
+
+        **Over the panel the wheel is the list's, all the way.** The owner,
+        9 December 2026: "when the cursor is in the ep list banner on the
+        right scrolls the ep list, but when it is outside the ep list banner
+        on the right shows the suggestions page". A list at its end hands
+        its wheel up to here (Qt propagates what a scroll area does not
+        use), which opened the sheet from inside the list; that wheel is
+        now kept."""
+        sheet = getattr(self, "_sheet", None)
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if sheet is not None and sheet.is_open():
+            # The sheet covers the page: a wheel that reaches Qt now (the
+            # web view did not take it) means the same as in the document -
+            # up goes back to the page. The panel is under the sheet, so its
+            # rectangle means nothing here.
+            sheet.forward_wheel(delta)
+            event.accept()
+            return
+        panel = getattr(self, "_panel", None)
+        if panel is not None and panel.isVisible() and panel.geometry().contains(
+                event.position().toPoint()):
+            event.accept()
+            return
+        if sheet is None or not delta:
+            super().wheelEvent(event)
+            return
+        if delta < 0:
+            sheet.open()
+        else:
+            sheet.close()
+        event.accept()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        sheet = getattr(self, "_sheet", None)
+        if sheet is not None:
+            sheet.place()
+
     def leave(self):
         if self._closed or getattr(self, "_leaving", False):
             return
+        sheet = getattr(self, "_sheet", None)
+        if sheet is not None:
+            # Hidden before the page is pictured for its exit: a web view
+            # cannot be grabbed and would leave a hole in the picture.
+            sheet.snap_closed()
+            sheet.hint.hide()
         # The way out first (_Exit), and the page closes when it lands.
         # Without a picture of the page underneath there is nothing to
         # leave *to*, and the page simply closes as it always did.

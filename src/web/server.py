@@ -53,10 +53,14 @@ MAGIC = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8"}
 # make the Other as Other Readings". Both caches stay (the reading
 # catalogue and the schedule read them, and _PREWARMED_SECTIONS still
 # warms them); only the rows are gone from this page.
+# **The order is his**, 9 December 2026: "change the Discover page rows sort
+# to: Movies Collections, Movies, Series, Anime, Manga, Manhwa, Manhua,
+# Novels". Movies Collections is not a discover_cache.json section - _discover
+# puts it ahead of these from helpers/film_collections.
 DISCOVER_SECTIONS = (
-    ("anime", "Anime"),
-    ("series", "Series"),
     ("movie", "Movies"),
+    ("series", "Series"),
+    ("anime", "Anime"),
     ("medium:Manga", "Manga"),
     ("medium:Manhwa", "Manhwa"),
     ("medium:Manhua", "Manhua"),
@@ -1829,6 +1833,12 @@ def _home():
     sections = [
         {"title": "Watching",
          "rows": [_row(e, resume=True) for e in watching]},
+        # The collections he has started, with how far he is - the first
+        # row of the approved Collections mockup, put here at his word
+        # (9 December 2026). Hidden with the Movies page.
+        {"title": "Continue Collections", "style": "collections",
+         "key": "series:cat_movies",
+         "rows": _continue_collections()},
         {"title": "Reading",
          "rows": [_row(e, resume=True) for e in reading]},
         {"title": "Games", "key": "games",
@@ -2244,6 +2254,12 @@ def _discover():
         if _DISCOVER_KEYS.get(key) in hidden:
             return []
         return [r for r in rows if _home_key(r) not in hidden]
+    if _DISCOVER_KEYS.get("movie") not in hidden:
+        tops = _top_collections(TOP10)
+        if tops:
+            sections.append({"title": "Top 10 Movies Collections",
+                             "style": "collections",
+                             "key": "discover:collections", "rows": tops})
     for key, label in DISCOVER_SECTIONS:
         block = cached.get(key)
         if not isinstance(block, dict):
@@ -2505,7 +2521,7 @@ def _search(text, more=False):
     if not text:
         return {"kind": "rows", "sections": [], "note": ""}
 
-    from concurrent.futures import ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from helpers import discover as finder
 
     def video(kind):
@@ -2624,8 +2640,27 @@ def _search(text, more=False):
     # (SEARCH_MORE_WAIT_S a pull) until nothing is pending - every source
     # is still waited for, only not on screen. Rule 7's "show what it
     # has so far"; not the race that once answered 22, 10, 16 rows.
-    wait(list(job["jobs"].values()),
-         timeout=SEARCH_MORE_WAIT_S if more else SEARCH_FIRST_WAIT_S)
+    #
+    # **And not for the reading sites at all** (9 December 2026, the owner:
+    # "the search needs a lot of optimization it seems, it is super slow
+    # most of the time"). Measured on ten real queries: Cinemeta's three
+    # searches and the cast answered in 0.08-0.25s (one CDN miss 4.6s), his
+    # six reading sites in 0.8-2.7s - Lava Scans 1.5-2.1s on every query,
+    # nearly always with nothing - so the first answer sat at the full
+    # 1.5s nine times in ten with Movies, Series, Anime and Cast long in.
+    # It now waits for those (SEARCH_FAST) and gives the rest a short grace;
+    # a pull with `more` returns the moment *any* pending source lands
+    # (FIRST_COMPLETED), and app.js asks again at once, so a late section
+    # is on screen when it is ready rather than at the next 650ms tick.
+    fast = [f for name, f in job["jobs"].items() if name in SEARCH_FAST]
+    rest = [f for name, f in job["jobs"].items() if name not in SEARCH_FAST]
+    if more:
+        waiting = [f for f in job["jobs"].values() if not f.done()]
+        if waiting:
+            wait(waiting, timeout=SEARCH_MORE_WAIT_S, return_when=FIRST_COMPLETED)
+    else:
+        wait(fast, timeout=SEARCH_FIRST_WAIT_S)
+        wait(rest, timeout=SEARCH_FIRST_GRACE_S)
     found, pending = {}, []
     for name, future in job["jobs"].items():
         if not future.done():
@@ -2656,6 +2691,18 @@ def _search(text, more=False):
         found[name] = [r for r in reading_rows if isinstance(r, dict)
                        and r.get("medium") == name][:SEARCH_MEDIUM_ROWS]
     for order, name in enumerate(SEARCH_SECTIONS):
+        if name == "Collections":
+            # Asked of the collections on this machine - no network, so
+            # it is in the first answer whatever the sites are doing.
+            # The owner, 9 December 2026: "why are the collections not
+            # appearing on the search page?"
+            cards = _search_collections(text)
+            if cards:
+                total += len(cards)
+                sections.append({"title": f"Collections  ({len(cards)})",
+                                 "style": "collections", "key": "collections",
+                                 "order": order, "rows": cards})
+            continue
         rows = [r for r in found.get(name) or [] if isinstance(r, dict)
                 and r.get("title")]
         if name == "Series" and anime_ids:
@@ -2692,15 +2739,25 @@ def _search(text, more=False):
 _SEARCH_JOBS = {}
 _SEARCH_LOCK = threading.Lock()
 SEARCH_FIRST_WAIT_S = 1.5
-SEARCH_MORE_WAIT_S = 0.6
+# What the first answer waits for (see _search), and how much longer it
+# gives the rest - long enough for a site that answers with them.
+SEARCH_FAST = ("Anime", "Series", "Movies", "Cast")
+SEARCH_FIRST_GRACE_S = 0.15
+# A pull with `more` is held until a pending source lands, at most this.
+SEARCH_MORE_WAIT_S = 2.5
 SEARCH_JOB_TTL_S = 120.0
 
 # The search page's rows, in the order they draw. "Other Readings" exists
 # only when a title has no known medium; filing one under a medium it may
 # not be is the silent wrong answer, and a saved title carries that type.
 SEARCH_MEDIA = ("Manga", "Manhwa", "Manhua", "Other Readings")
-SEARCH_SECTIONS = ("Anime", "Series", "Movies", "Manga", "Manhwa", "Manhua",
-                   "Novels", "Other Readings")
+# **Discover's own order, Cast last** - the owner, 9 December 2026: "in the
+# search page, make the rows sort exactly like the discover make the actors
+# in last bottom" (server.DISCOVER_SECTIONS: Movies Collections, Movies,
+# Series, Anime, Manga, Manhwa, Manhua, Novels). Other Readings has no
+# Discover row and stays after Novels; Cast is appended after all of these.
+SEARCH_SECTIONS = ("Collections", "Movies", "Series", "Anime", "Manga", "Manhwa",
+                   "Manhua", "Novels", "Other Readings")
 # All sites' answers before they are split, and one row's worth after.
 SEARCH_READING_ROWS = 60
 SEARCH_MEDIUM_ROWS = 30
@@ -2881,6 +2938,10 @@ def _medium(route):
     saved = _saved_sides()
     side = _row_side(MEDIUM_TITLE.get(route, route))
     return {"kind": "grid", "hero": None, "browse": route,
+            # Movies | Collections, centred over the page - see
+            # _collections_page.
+            "movietabs": MOVIE_TABS if route == "movies" else None,
+            "movietab": "movies",
             # What the filter may tick, and what a tick with nothing
             # behind it should ask for - see _genre_choices.
             "genrechoices": _genre_choices(side),
@@ -2890,6 +2951,272 @@ def _medium(route):
             "title": MEDIUM_TITLE.get(route, route.title()),
             "note": _category_note(route),
             "rows": [_grid_row(e, saved) for e in rows]}
+
+
+# ---- the Movies page's Collections tab ---------------------------------
+#
+# The owner, 9 December 2026: a second tab on Movies for "Movies as to be
+# watched as series, like Harry Potter, Guardians of the Galaxy", and on
+# the mockup he approved: the started ones with their progress bar on Home,
+# every collection on this tab. helpers/film_collections holds the data and
+# the measurements; this turns it into cards and the film list.
+MOVIE_TABS = [{"key": "movies", "label": "Movies"},
+              {"key": "collections", "label": "Collections"}]
+
+
+def _tmdb_art(path, base=None):
+    """A TMDB picture path as this server's proxied card art, and the
+    real address beside it (the details page keys its cache by that)."""
+    from helpers import film_collections as fc
+    if not path:
+        return "", ""
+    url = (base or fc.POSTER) + path
+    return backend.cover_url({"poster": url}), url
+
+
+def _years(parts) -> str:
+    years = sorted({p["date"][:4] for p in parts if p.get("date")})
+    if not years:
+        return ""
+    return years[0] if len(years) == 1 else f"{years[0]}–{years[-1]}"
+
+
+def _film_count(n) -> str:
+    return f"{n} film" + ("" if n == 1 else "s")
+
+
+def _collection_card(row, st, progress=False, order=0):
+    """One collection as a card: three posters fanned, the name, how many
+    films and when, and - on Home only - how far he is.
+
+    **No progress anywhere but Home** - the owner, 9 December 2026: "do not
+    show the progress at all in the movies page even if it is saved". Home's
+    row is the one about where he is; the tab, Discover and the search are
+    about what there is. The card still carries `status` for the tab's
+    Started / Not Started filter, and `genres`, `rating` and `year` for the
+    same Filter and Sort every other page has."""
+    from helpers import film_collections as fc
+    parts = row.get("parts") or []
+    posters = []
+    for part in ([{"poster": row.get("poster")}] + parts):
+        art, _real = _tmdb_art(part.get("poster"))
+        if art and art not in posters:
+            posters.append(art)
+        if len(posters) == 3:
+            break
+    card = {"id": str(row["id"]), "title": fc.short_name(row.get("name")),
+            "meta": f"{_film_count(st['total'] or len(parts))} · {_years(parts)}".strip(" ·"),
+            "posters": posters, "progress": None, "next": None,
+            "genres": fc.genres(row), "rating": fc.rating(row),
+            "year": max((int(p["date"][:4]) for p in parts
+                         if fc.released(p) and p["date"][:4].isdigit()), default=0),
+            "order": order,
+            "status": "started" if st["watched"] else "not started"}
+    if progress and st["watched"] and st["total"]:
+        card["progress"] = {"watched": st["watched"], "total": st["total"],
+                            "pct": round(100 * st["watched"] / st["total"])}
+    if st["next"] is not None:
+        part = parts[st["next"]]
+        art, real = _tmdb_art(part.get("poster"))
+        card["next"] = {"no": st["next"] + 1, "title": part["title"],
+                        "imdb": part.get("imdb", ""), "art": real, "cover": art}
+    return card
+
+
+def _collections_page():
+    from helpers import film_collections as fc
+    watched, opened = fc.marks()
+    rows = fc.all_rows()
+    return {"kind": "collections", "hero": None, "title": "Movies",
+            "movietabs": MOVIE_TABS, "movietab": "collections",
+            "note": f"{len(rows)} collections",
+            "genrechoices": list(WATCH_GENRES),
+            "rows": [_collection_card(r, fc.state(r, watched, opened), order=i)
+                     for i, r in enumerate(rows)]}
+
+
+def _top_collections(limit):
+    """Discover's row: the most-voted collections."""
+    try:
+        from helpers import film_collections as fc
+        watched, opened = fc.marks()
+        return [_collection_card(r, fc.state(r, watched, opened), order=i)
+                for i, r in enumerate(fc.all_rows()[:limit])]
+    except Exception:
+        logs.exception("Could not build the Discover collections row")
+        return []
+
+
+def _search_collections(text, limit=20):
+    """Collections whose name holds the query, then those holding a film
+    whose title does ("azkaban" finds Harry Potter)."""
+    try:
+        from helpers import film_collections as fc
+        words = " ".join(str(text or "").casefold().split())
+        if len(words) < 2:
+            return []
+        named, holding = [], []
+        for row in fc.all_rows():
+            if words in str(row.get("name") or "").casefold():
+                named.append(row)
+            elif any(words in str(p.get("title") or "").casefold()
+                     for p in row.get("parts") or []):
+                holding.append(row)
+        hits = (named + holding)[:limit]
+        if not hits:
+            return []
+        watched, opened = fc.marks()
+        return [_collection_card(r, fc.state(r, watched, opened), order=i)
+                for i, r in enumerate(hits)]
+    except Exception:
+        logs.exception("Could not search the collections")
+        return []
+
+
+def _runtime_text(minutes) -> str:
+    minutes = int(minutes or 0)
+    if minutes <= 0:
+        return ""
+    return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+def _collection_page(cid):
+    """One collection, listed the way a series' episodes are: numbered in
+    release order, each with its year and runtime and whether it is
+    watched, and one button that plays the next."""
+    from helpers import film_collections as fc
+    row = fc.get(cid)
+    if row is None:
+        return {"kind": "collection", "error": "This collection is not known."}
+    watched, opened = fc.marks()
+    st = fc.state(row, watched, opened)
+    parts = row.get("parts") or []
+    today = time.strftime("%Y-%m-%d")
+    films = []
+    for i, part in enumerate(parts):
+        art, real = _tmdb_art(part.get("poster"))
+        out = fc.released(part, today)
+        films.append({"no": f"{i + 1:02d}", "title": part["title"],
+                      "year": part["date"][:4], "runtime": _runtime_text(part.get("runtime")),
+                      "imdb": part.get("imdb", ""), "cover": art, "art": real,
+                      "watched": part.get("imdb") in watched,
+                      "next": i == st["next"],
+                      "coming": "" if out else f"Coming {part['date'][:4]}"})
+    total = sum(int(p.get("runtime") or 0) for p in parts if fc.released(p, today))
+    bits = [_film_count(st["total"]), _years(parts),
+            (_runtime_text(total) + " in all") if total else "",
+            f"{st['watched']} of {st['total']} watched" if st["watched"] else ""]
+    if st["next"] is None:
+        cta = "Watch Again · Film 1" if st["total"] else ""
+        nxt = films[0] if films and st["total"] else None
+    else:
+        nxt = films[st["next"]]
+        cta = ("Continue" if st["watched"] or st["last"] else "Start") + \
+            f" · Film {st['next'] + 1}"
+    poster, _real = _tmdb_art(row.get("poster"))
+    ground, _real = _tmdb_art(row.get("backdrop"), fc.BACKDROP)
+    return {"kind": "collection", "id": str(row["id"]),
+            "title": str(row.get("name") or ""), "poster": poster,
+            "backdrop": ground, "meta": "  ·  ".join(b for b in bits if b),
+            "cta": cta, "next": nxt, "films": films}
+
+
+def _collection_mark(imdb, title, on):
+    """The film list's tick: History's FILM_KEY, which is what the player
+    writes at the watched threshold. set_watched bumps helpers/changes,
+    so Home and this page redraw (rule 13)."""
+    from helpers import history
+    imdb = str(imdb or "").strip()
+    if not imdb.startswith("tt"):
+        return {"ok": False}
+    entry = {"imdb_id": imdb, "title": str(title or ""), "type": "Movie"}
+    history.set_watched(entry, [history.FILM_KEY], bool(on))
+    return {"ok": True}
+
+
+def _continue_collections():
+    """Home's row: every collection he has started and not finished."""
+    try:
+        from helpers import film_collections as fc
+        return [_collection_card(row, st, progress=True) for row, st in fc.continuing()]
+    except Exception:
+        logs.exception("Could not build the collections row")
+        return []
+
+
+# ---- under a title's page ---------------------------------------------
+#
+# The owner, 9 December 2026: "when I scroll down on any read or watch, it
+# shows its collection (if there is any), and show related and suggestions
+# to watch or read, just like Youtube!". The details page's lower sheet is
+# this route in a web view (windows/details._MoreSheet); helpers/related
+# finds the rows and says where each comes from.
+
+def _more_like(title, kind, imdb, url, entry_id=""):
+    """The sheet's page: the collection (a film in one), then two tabs of
+    grid cards. The owner, 9 December 2026: "make the (More Like This) and
+    the You Might Also Like as tabs on the top of the page ... and show them
+    as cards like the movies page" - so the rows are _grid_row's, the
+    catalogue's own card, and app.js moreInto draws the tabs."""
+    from helpers import related
+    entry = {"title": str(title or "").strip(), "type": str(kind or ""),
+             "imdb_id": str(imdb or "").strip(), "url": str(url or ""),
+             "id": str(entry_id or "")}
+    saved = _saved_sides()
+    collection, tabs, pending = None, [], False
+
+    def cards(rows):
+        out = []
+        for e in rows:
+            e = dict(e)
+            if e.get("rating") and not e.get("imdbRating"):
+                e["imdbRating"] = e["rating"]
+            out.append(_grid_row(e, saved))
+        return out
+
+    try:
+        if related.is_novel(entry):
+            # The novel sites' own tags and catalogue (helpers/related).
+            like, pending = related.novel_like(entry)
+            popular = related.popular_novels(
+                entry, [e.get("title") for e in like])
+            tabs = [{"key": "like", "label": "More Like This",
+                     "rows": [_novel_row(e, saved) for e in like]},
+                    {"key": "also", "label": "Popular Novels",
+                     "rows": [_novel_row(e, saved) for e in popular]}]
+        elif related.is_reading(entry):
+            like = related.similar_reading(entry)
+            medium = entry["type"].strip().title()
+            taken = {entry["title"].lower()} | {str(e.get("title") or "").lower()
+                                                for e in like}
+            popular = [e for e in _cached_browse(f"medium:{medium}")
+                       if str(e.get("title") or "").lower() not in taken][:related.ROW_MAX]
+            tabs = [{"key": "like", "label": "More Like This", "rows": cards(like)},
+                    {"key": "also", "label": f"Popular {medium}", "rows": cards(popular)}]
+        else:
+            from helpers import film_collections as fc
+            row, films = related.collection_of(entry)
+            skip = {entry["imdb_id"]} | {p.get("imdb", "") for p in films}
+            if row is not None and films:
+                # **One card, the collection's own** - the owner, 9 December
+                # 2026: "if it is in a collection, then show the collection
+                # as one item like in the home page and movies collections".
+                # It opens the collection's page inside the sheet; its films
+                # are left out of the tabs below.
+                watched, opened = fc.marks()
+                collection = _collection_card(row, fc.state(row, watched, opened))
+            recs, pending = related.recommendations(entry)
+            recs = [e for e in recs if e.get("imdb_id") not in skip]
+            skip |= {e.get("imdb_id") for e in recs}
+            also = related.similar_video(entry, skip)
+            tabs = [{"key": "like", "label": "More Like This", "rows": cards(recs)},
+                    {"key": "also", "label": "You Might Also Like", "rows": cards(also)}]
+    except Exception:
+        logs.exception("Could not build the rows under a title")
+    # `sheettabs`, not `tabs`: app.js go() draws Saved/History's own tab row
+    # for any answer carrying `tabs`, and drew a second bar here.
+    return {"kind": "more", "collection": collection, "sheettabs": tabs,
+            "pending": pending, "note": "", "hero": None}
 
 
 # ---- the Novels page --------------------------------------------------
@@ -4350,6 +4677,20 @@ def answer(route, query=None):
 
     if route in SECTIONS:
         return _medium(route)
+    if route == "collections":
+        return _collections_page()
+    # `related`, never `more`: `/api/more` is every catalogue page's next
+    # batch (the route below), and the sheet's route first took that name -
+    # answered ahead of it, so from 9 December 2026's sheet build every
+    # watch and read page stopped loading cards past its first screen (his
+    # report: "why are all watch and read pages not loading any more cards").
+    if route == "related":
+        return _more_like(one("title"), one("type"), one("imdb"), one("url"),
+                          one("id"))
+    if route == "collection":
+        return _collection_page(one("id"))
+    if route == "collection_mark":
+        return _collection_mark(one("imdb"), one("title"), one("on", "1") == "1")
     if route == "genre":
         return _genre(one("name"), one("reading") == "1", one("tab", "all"))
     if route == "cast":

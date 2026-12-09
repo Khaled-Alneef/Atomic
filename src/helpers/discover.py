@@ -1268,6 +1268,19 @@ def _allowed_genre(name) -> bool:
     return str(name or "").strip().lower() not in BLOCKED_GENRES
 
 
+def cached_medium(title: str) -> str:
+    """The medium already on record for `title` ("Manga", "Manhwa",
+    "Manhua", "Other"), or "" - cache only, no network, like
+    cached_genres. helpers/related reads it for every row of the reading
+    index, so asking MangaDex here would be thousands of requests."""
+    key = (title or "").strip().lower()
+    if not key:
+        return ""
+    _load_reading_meta()
+    with _MEDIUM_LOCK:
+        return str(_MEDIUM_CACHE.get(key) or "")
+
+
 def cached_genres(title: str) -> list:
     """The genres already on record for `title` - cache only, no
     network, safe on the UI thread. The medium pages classify every row

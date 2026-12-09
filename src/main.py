@@ -6508,6 +6508,19 @@ class MainWindow(QMainWindow):
         route = page_name if ":" in str(page_name) else _page_name(page_name)
         current = self._history[self._history_index]
         if current == route:
+            # **Discover pressed while its search results are up** - the
+            # owner, 9 December 2026: "when I click on the Discover page on
+            # the sidebar while on search page, make it take me to the
+            # discover page!". The results are a route inside Discover's
+            # own view, so the window was already "on Discover" and the
+            # press did nothing. The page's back_within is that same step
+            # (it acts only while a search is showing).
+            within = getattr(self._current_page, "back_within", None)
+            if callable(within):
+                try:
+                    within()
+                except Exception:
+                    logs.exception("Leaving the search for Discover failed")
             return
         if (route_section(route)
                 and _page_name(current) == _page_name(route)
