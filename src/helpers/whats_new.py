@@ -30,6 +30,16 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.38": [
+        "A collection's page has Save to My List. Saved collections "
+        "appear in Saved > Watch under Plan to Watch, Watching or "
+        "Completed, and on Home even before you watch one of the films.",
+        "Continue Collections is now the first row on Home.",
+        "The film you are on in a collection now has its own slide in "
+        "Home's banner, like your other titles - Continue picks it up "
+        "where you stopped, or starts the next film.",
+        "The episode and chapter list's corners are no longer cut off.",
+    ],
     "3.37": [
         "Movies has a Collections tab: Harry Potter, Guardians of the "
         "Galaxy, John Wick and over 250 more film series, each opening "

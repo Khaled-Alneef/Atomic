@@ -1610,6 +1610,29 @@ def _site_label(entry) -> str:
 HERO_SLIDES = 6
 
 
+def _collection_films(saved):
+    """The film he is on in each collection he is part way through, as a
+    transient Movie entry for the banner (film_collections.current_films).
+    Its place among the slides is its own History row's, like any title
+    (`_touched` matches by title); a film he also saved is left to the saved
+    entry, which carries the banner art."""
+    try:
+        from helpers import film_collections as fc
+        have = {str(e.get("imdb_id") or "") for e in saved}
+        out = []
+        for _row, film, last in fc.current_films():
+            if film["imdb"] in have:
+                continue
+            _art, real = _tmdb_art(film.get("poster"))
+            out.append({"title": film["title"], "type": "Movie",
+                        "imdb_id": film["imdb"], "poster": real,
+                        "_film": True, "_placed_as": last.get("title") or ""})
+        return out
+    except Exception:
+        logs.exception("Could not find the collections' films for the banner")
+        return []
+
+
 def _heroes(candidates):
     """Every banner-worthy entry, in order, without repeats.
 
@@ -1626,6 +1649,10 @@ def _heroes(candidates):
                                if isinstance(block, dict) else "")
         if not hero:
             continue
+        if entry.get("_film"):
+            # Continue plays it as a transient entry (app.js reads `film`),
+            # the way a collection's own Continue does - it has no saved id.
+            hero["film"] = True
         key = (hero.get("id") or hero.get("title") or "").lower()
         if key in seen:
             continue
@@ -1822,23 +1849,28 @@ def _home():
 
     def _touched(entry):
         for key in (str(entry.get("id") or ""),
-                    str(entry.get("title") or "").strip().lower()):
+                    str(entry.get("title") or "").strip().lower(),
+                    str(entry.get("_placed_as") or "").strip().lower()):
             if key in seen_at:
                 return seen_at[key]
         return len(seen_at) + 1
 
-    ordered = sorted(list(watching) + list(reading), key=_touched)
+    films = ([] if "series:cat_movies" in (hidden or ())
+             else _collection_films(watching))
+    ordered = sorted(list(watching) + list(reading) + films, key=_touched)
 
     heroes = _heroes(ordered)
     sections = [
-        {"title": "Watching",
-         "rows": [_row(e, resume=True) for e in watching]},
-        # The collections he has started, with how far he is - the first
-        # row of the approved Collections mockup, put here at his word
-        # (9 December 2026). Hidden with the Movies page.
+        # The collections he has started or saved, with how far he is - the
+        # first row of the approved Collections mockup, put on Home at his
+        # word (9 December 2026), and above Watching at his next ("make the
+        # collection row at home page 1st on top of Watching"). Hidden with
+        # the Movies page.
         {"title": "Continue Collections", "style": "collections",
          "key": "series:cat_movies",
          "rows": _continue_collections()},
+        {"title": "Watching",
+         "rows": [_row(e, resume=True) for e in watching]},
         {"title": "Reading",
          "rows": [_row(e, resume=True) for e in reading]},
         {"title": "Games", "key": "games",
@@ -3116,6 +3148,7 @@ def _collection_page(cid):
     poster, _real = _tmdb_art(row.get("poster"))
     ground, _real = _tmdb_art(row.get("backdrop"), fc.BACKDROP)
     return {"kind": "collection", "id": str(row["id"]),
+            "saved": str(row["id"]) in fc.saved(),
             "title": str(row.get("name") or ""), "poster": poster,
             "backdrop": ground, "meta": "  ·  ".join(b for b in bits if b),
             "cta": cta, "next": nxt, "films": films}
@@ -3558,6 +3591,30 @@ SAVED_STATUSES = {
 _SECTION_PLURAL = {"Movie": "Movies"}
 
 
+def _saved_collections():
+    """(status, "Collection") -> cards, for every collection on his list,
+    the one saved last first."""
+    out = {}
+    try:
+        from helpers import film_collections as fc
+        keep = fc.saved()
+        if not keep:
+            return out
+        watched, opened = fc.marks()
+        for cid in sorted(keep, key=lambda k: keep[k], reverse=True):
+            row = fc.get(cid)
+            if row is None:
+                continue
+            st = fc.state(row, watched, opened)
+            status = fc.saved_status(st)
+            card = _collection_card(row, st, progress=bool(st["watched"]))
+            card["status"] = status
+            out.setdefault((status, "Collection"), []).append(card)
+    except Exception:
+        logs.exception("Saved collections could not be drawn")
+    return out
+
+
 def _saved(side="watch"):
     """The library, grouped by status and then by medium.
 
@@ -3591,9 +3648,22 @@ def _saved(side="watch"):
         except ValueError:
             return (len(known), f"{status} {medium}")
 
+    # Saved collections join the Watch side's groups under the status their
+    # films give them (film_collections.saved_status), as collection cards
+    # with their progress - the owner, 9 December 2026: "where is the Save
+    # To My List button in the collection page??????".
+    colls = _saved_collections() if side == "watch" else {}
+    for key in colls:
+        groups.setdefault(key, [])
+
     sections = []
     for key in sorted(groups, key=rank):
         status, medium = key
+        if medium == "Collection":
+            rows = colls[key]
+            sections.append({"title": f"{status}  ·  Collections  ({len(rows)})",
+                             "style": "collections", "rows": rows})
+            continue
         rows = groups[key]
         name = _SECTION_PLURAL.get(medium, medium)
         sections.append({
@@ -4689,6 +4759,9 @@ def answer(route, query=None):
                           one("id"))
     if route == "collection":
         return _collection_page(one("id"))
+    if route == "collection_save":
+        from helpers import film_collections as fc
+        return {"ok": fc.set_saved(one("id"), one("on", "1") == "1")}
     if route == "collection_mark":
         return _collection_mark(one("imdb"), one("title"), one("on", "1") == "1")
     if route == "genre":

@@ -472,7 +472,12 @@ def launch(exe, appdata):
     else:
         exe = os.path.abspath(exe)
         line = f'"{exe}"'
-    env = dict(os.environ, APPDATA=appdata, PYTHONIOENCODING="utf-8", ATOMIC_NO_SPLASH="1")
+    # ATOMIC_NO_AUDIO always (video_backend.create: mpv's null audio output). A
+    # stray click on a card's cover starts the player - a Saved collection's
+    # cover did on 9 December 2026 and played into his room for seconds - so
+    # nothing the rig starts may be able to make sound (CLAUDE.md rule 14).
+    env = dict(os.environ, APPDATA=appdata, PYTHONIOENCODING="utf-8", ATOMIC_NO_SPLASH="1",
+               ATOMIC_NO_AUDIO="1")
     envfile = os.path.join(tempfile.gettempdir(), f"rig_env_{os.getpid()}.json")
     json.dump([f"{a}={b}" for a, b in env.items()], open(envfile, "w", encoding="utf-8"))
     ps = ("$e = [string[]](Get-Content -Raw '" + envfile + "' | ConvertFrom-Json); "

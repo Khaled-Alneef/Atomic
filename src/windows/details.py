@@ -2283,8 +2283,18 @@ class DetailsPage(GlassPage):
         # a brown pane over a cool backdrop.
         # A dark glass over the backdrop with a hairline edge, rather
         # than a bordered box.
+        # **Named, so it styles the panel and nothing inside it.** A bare
+        # `QFrame` selector cascades to every QFrame below - and a
+        # QScrollArea is one, so the episode list wore a second rounded
+        # border whose arcs the list's opaque square ground (scroll_area's
+        # `ground`) painted over: the owner's picture of 9 December 2026,
+        # "why are the corners of the banner of ep/ch list trimmed like
+        # these?????", was that border's bottom-left corner, two hairlines
+        # stopping 13px short of each other. Only the bottom-right arc
+        # survived, where the scrollbar, not the ground, sits.
+        panel.setObjectName("DetailsPanel")
         panel.setStyleSheet(
-            f"QFrame {{ background: {theme.rgba(theme.BG, 205)};"
+            f"QFrame#DetailsPanel {{ background: {theme.rgba(theme.BG, 205)};"
             f" border: 1px solid {theme.rgba(theme.TEXT, 22)};"
             f" border-radius: {theme.RADIUS_LG}px; }}")
         column = QVBoxLayout(panel)
