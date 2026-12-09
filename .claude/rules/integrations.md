@@ -1558,3 +1558,75 @@ file as the seed), three alternated pairs each:
 What is left is the four pieces at whatever the swarm gives - that is
 the floor (about 7MB, so ~7s at 1MB/s and ~14s at 0.5MB/s) while a piece
 must be whole before it can be read.
+
+## Film collections are TMDB's, and a film has a watched mark now (9 December 2026)
+
+His ask: a Collections tab on Movies ("Movies as to be watched as series,
+like Harry Potter, Guardians of the Galaxy"), with the started ones and their
+progress on Home. `helpers/film_collections` is the whole of it. TMDB calls
+these collections: a film's record carries `belongs_to_collection`, and
+`/collection/{id}` lists the films **out of order** (Harry Potter's came back
+with Goblet of Fire third) - sorted by release date here. 0.1-0.2s a request
+with the bundled key.
+
+**TMDB has no "every collection" call**, and its daily id export is names
+only. So `helpers/collection_seed` ships the collections behind the 1,000
+most-voted films (259 collections, 833 films, 80KB; 71s to build on eight
+workers - regenerate with the test skill's `make_collection_seed.py`).
+`collections.json` sits over it: a collection opened with a copy older than
+a week is fetched again behind the page (a new sequel), and a film he opened
+that no known collection holds is looked up (`find` + the film's record, at
+most LEARN_PER_DRAW a Home draw) - on his data that learned Fate/stay night:
+Heaven's Feel, Demon Slayer and Top Gun on the first draw.
+
+**A film had no watched mark at all** - the player ticks an episode at
+WATCHED_FRACTION and a film has none, so it left only a `history.touch`. It
+now writes `history.FILM_KEY` at the same threshold
+(player_watch_threshold_patch), the collection page's tick writes it by
+hand, and a saved film whose status is Completed counts. Films watched
+before that day carry none of these and read unwatched until ticked.
+
+**Progress is Home's alone, and Home needs a film watched** (his picture the
+same day: Home's row full of "0 of 3 watched" for collections he had only
+opened a film of). `continuing()` takes a collection only once a film of it
+is watched; the Collections tab, Discover's row and the search show no
+progress at all. A collection's genres are those at least half its films
+carry and its rating is vote-weighted (`genres`, `rating`) - TMDB's
+collection answer has every film's `genre_ids` and `vote_average`, so the
+seed carries them and the tab gets the catalogue's own Filter and Sort.
+
+## What sits under a title, and a search that answers at the fast sources' pace (9 December 2026)
+
+`helpers/related` fills the details page's sheet (server `_more_like`): the
+film's collection, TMDB's recommendations (`/{movie|tv}/{id}/recommendations`,
+then `/similar`; each row asked for its `external_ids` so a card opens by IMDb
+id - 1.5-2.3s for 20, so they are prefetched as the page opens and kept a week
+in `related_cache.json`), and the catalogue rows sharing the most genres. An
+anime's suggestions are only titles AniList files (`anime_genres.extra`):
+Frieren's row opened on Rick and Morty and Gravity Falls on IMDb's genres
+alone. A reading title's rows are the reading index filtered by
+`discover.cached_medium` (cache only - thousands of rows) and shared genres.
+
+The search's first answer waited `SEARCH_FIRST_WAIT_S` on every source, and his
+six reading sites take 0.8-2.7s (Lava Scans 1.5-2.1s on every query, nearly
+always empty) while Cinemeta's three searches and the cast answer in
+0.08-0.25s: 1.5s of "searching..." on nine queries in ten. The first answer now
+waits for `SEARCH_FAST` (Anime, Series, Movies, Cast) plus a 0.15s grace, a
+`more` pull returns on the first source to land (FIRST_COMPLETED, held at most
+2.5s), and app.js re-pulls at once: first answer 0.3-0.5s on fifteen queries,
+every later section on screen within ~10ms of its source finishing. The rest
+is the sources: a Cinemeta CDN miss (2.7-4.6s) and Anime's meta confirmation
+(up to 5.4s when AniList refuses). Fifteen queries, misspellings included,
+had the wanted title first; "does not show the results wanted" did not
+reproduce here.
+
+**A new `/api/` route name must be checked against `answer()` first.** The
+sheet's route was first called `more`, and `answer()` matched it ahead of the
+`more` that every catalogue page asks for its next batch - so for one build
+every watch and read page stopped at its first screen (his report: "why are
+all watch and read pages not loading any more cards"). It is `related` now.
+Measured on the frozen build, headless Edge scrolling the real pages: Movies
+151 -> 534, Series 179 -> 533, Anime 150 -> 447 cards over four scrolls. A
+control on the code before that day showed Manga 40 -> 48 and Manhwa 58 -> 73
+and then nothing further, exactly as with the fix - that plateau is older
+and separate. `grep -n 'if route == "<name>"' web/server.py` before naming one.

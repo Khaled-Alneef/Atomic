@@ -5180,6 +5180,22 @@ class _EdgeWheelRelay(QObject):
         node = widget
         top = widget.window()
         while node is not None:
+            # **A page may keep its own wheel.** The details page, 9 December
+            # 2026 - the owner: "the scroll wheel is still moving the ep list
+            # wheel wherever the cursor is !!!!". Its left column scrolls
+            # nothing, so this relay sent every notch there to the episode
+            # list, and the page's own wheelEvent (which opens the sheet of
+            # suggestions) never ran. Reproduced offscreen (scratch
+            # h_wheel.py): a notch over the column moved the list 60px and
+            # the page saw 0 wheels. A page answering True from
+            # `wheel_claims(widget)` gets the event delivered as Qt would.
+            claims = getattr(node, "wheel_claims", None)
+            if callable(claims):
+                try:
+                    if claims(widget):
+                        return False
+                except RuntimeError:
+                    pass
             if isinstance(node, (QComboBox, QAbstractSpinBox, QSlider)):
                 return False    # these answer the wheel themselves
             if isinstance(node, QAbstractScrollArea):

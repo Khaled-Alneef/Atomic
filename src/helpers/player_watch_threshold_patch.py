@@ -54,6 +54,18 @@ def _patch(player):
         result = old_check_watched(self, False)
 
         crossed = (not before and bool(getattr(self, "_marked_watched", False)))
+        film = str((getattr(self, "entry", None) or {}).get("type") or "") \
+            .strip().lower() in ("movie", "movies")
+        if crossed and film and not getattr(self, "episode", None):
+            # **A film is ticked too**, at the same threshold - its one
+            # mark, history.FILM_KEY. It had none, so a franchise could
+            # not say which of its films were done (helpers/
+            # film_collections, the Collections tab, 9 December 2026).
+            try:
+                from helpers import history
+                history.set_watched(self.entry, history.FILM_KEY, True)
+            except Exception:
+                player.logs.exception("could not record a film's watched mark")
         if crossed and getattr(self, "episode", None):
             # Tracker progress is unavailable for an unsaved Discover entry, so
             # the exact History tick must be written here as the medium-neutral

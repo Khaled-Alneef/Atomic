@@ -30,6 +30,24 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.37": [
+        "Movies has a Collections tab: Harry Potter, Guardians of the "
+        "Galaxy, John Wick and over 250 more film series, each opening "
+        "to its films in order with a Continue button and a tick for "
+        "every film you have watched. The collections you have started "
+        "appear on Home with how far you are.",
+        "Scroll down on any title's page for more: its collection, More "
+        "Like This and You Might Also Like, as tabs of cards - for "
+        "films, series, anime, manga, manhwa, manhua and novels.",
+        "Discover opens with the top film collections, the search finds "
+        "collections too, and the search's rows now follow Discover's "
+        "order with Cast at the bottom.",
+        "The search shows its first results in about half a second "
+        "instead of a second and a half, and Discover in the sidebar "
+        "now takes you back from a search.",
+        "A card with no cover shows the Atomic mark instead of an empty "
+        "frame, and sorting a page keeps new cards loading at the bottom.",
+    ],
     "3.36": [
         "Export Data (Settings > Data) now shows a page of tick boxes - "
         "Anime, Series, Movies, Manga, Manhwa, Manhua, Novels, Games, "
