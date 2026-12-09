@@ -5243,15 +5243,33 @@ function applyFilter(host) {
   }
 }
 
-/* Order the cards already in the grid. Stable, and by the card's own
-   dataset - the numbers the server put there (server._grid_row) rather
-   than by re-parsing the meta line, which is a display string. */
-function applySort(host) {
+/* Order the cards in the grid. Stable, and by the card's own dataset -
+   the numbers the server put there (server._grid_row) rather than by
+   re-parsing the meta line, which is a display string.
+
+   **A batch is added at the bottom, under every sort** - the owner, 9
+   December 2026: "make all sorting types load the cards exactly same as
+   Most Watched (Default)". This used to re-sort the whole grid on every
+   batch, so under any order but the source's the new cards were slotted
+   in above the one being looked at, and every node was moved, which
+   denies Chromium's scroll anchoring the card it holds. Measured on
+   Movies, one batch at a time: the card in view went down 1,517-3,219px
+   (Last Released) and 1,959-3,234px (Name A-Z), two to four screens back
+   up the page; Most Watched moved it -29 to -75px. So only `full` (a sort
+   picked, the first draw) orders the whole grid; a batch orders only its
+   own cards, among themselves, after the ones already drawn - which is
+   all Most Watched ever did, since a new batch's `pord` is always the
+   highest. `psorted` marks a card already placed. */
+function applySort(host, full) {
   const grid = (host || page).querySelector('.grid');
   if (!grid) return;
   const key = pageFilter.sort || '';
-  const cards = Array.prototype.slice.call(grid.children);
+  let cards = Array.prototype.slice.call(grid.children);
+  if (!full) {
+    cards = cards.filter(function (c) { return !c.dataset.psorted; });
+  }
   if (!cards.length) return;
+  cards.forEach(function (c) { c.dataset.psorted = '1'; });
   if (!key) {
     // Back to the order the source gave, which every card remembers.
     cards.sort(function (a, b) {
@@ -5433,7 +5451,7 @@ function filterInto(parent, data, picks) {
     });
     sel.addEventListener('change', function () {
       pageFilter.sort = sel.value;
-      applySort(parent);
+      applySort(parent, true);
       applyFilter(parent);
     });
     sortWrap.appendChild(sel);
