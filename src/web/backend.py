@@ -887,10 +887,15 @@ def _chapter_row(chapter, index):
         return {"i": index,
                 "key": f"c{number}" if number not in (None, "") else "",
                 "label": str(chapter["label"]), "sub": ""}
+    if chapter.get("locked"):
+        # A chapter the site sells (chapter_source._mark_locked) - the
+        # reader's jump list draws `label`, so the word goes there.
+        label = f"{label} · Locked"
     return {"i": index,
             "key": f"c{number}" if number not in (None, "") else "",
             "label": label,
-            "sub": name if name and str(number) not in name else ""}
+            "sub": name if name and str(number) not in name else "",
+            "locked": bool(chapter.get("locked"))}
 
 
 def chapters(entry_id, live=False):

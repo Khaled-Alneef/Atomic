@@ -34,6 +34,7 @@ SITES_FILE = "manga_sites.json"
 #   SWAT        30 rows  /  works  /  works (v2 REST api)
 #   Mangalek    30 rows  /  works  /  **403** - see below
 #   Azora       30 rows  /  no     /  works (19 chapters, 0.6s)
+#               search works from 30 November 2026 - see _search_azora
 #
 # Mangalek is kept despite the 403 because browsing and searching it
 # both work, and a title found there is read off whichever other site
@@ -42,7 +43,6 @@ SITES_FILE = "manga_sites.json"
 # shapes were tried, up to a full Chrome set with Referer and Sec-Fetch.
 DEFAULT_SITES = [
     {"name": "3asq", "base_url": "https://3asq.online/"},
-    {"name": "TeamX", "base_url": "https://www.olympustaff.com/"},
     {"name": "Lava Scans", "base_url": "https://lavascans.com/"},
     {"name": "SWAT", "base_url": "https://meshmanga.com/"},
     {"name": "Mangalek", "base_url": "https://mangalik.net/"},
@@ -99,6 +99,41 @@ def _add_later_defaults(sites) -> list:
     return sites
 
 
+# **Sites removed from the app outright, by host.** TeamX (olympustaff.com),
+# 30 November 2026: the whole site went behind a Cloudflare "Just a
+# moment..." challenge - 403 to the app on the home page, a series page and
+# both host forms, and the same challenge page in a real browser - and the
+# owner's word was "remove the TeamX site entirely then!". A retired host
+# is dropped from every install's site list (so search, browse and the
+# sweeps never ask it), its rows are left out of the reading catalogue
+# (reading_index, discover._serving_sites_only), and a saved title filed
+# under it is read off the other sites without asking it first
+# (chapter_source.list_chapters). Should the site come back, deleting the
+# host from this tuple and re-adding it in Settings is the whole undo.
+RETIRED_HOSTS = ("olympustaff.com",)
+
+
+def is_retired(url) -> bool:
+    """True when `url` is on a site this app no longer asks."""
+    try:
+        host = (urllib.parse.urlparse(str(url or "")).hostname or "").lower()
+    except Exception:
+        return False
+    if host.startswith("www."):
+        host = host[4:]
+    return host in RETIRED_HOSTS
+
+
+def _drop_retired(sites) -> list:
+    kept = [s for s in sites if not is_retired(s.get("base_url"))]
+    if len(kept) != len(sites):
+        try:
+            storage.save(SITES_FILE, kept)
+        except Exception:
+            pass
+    return kept
+
+
 def _load():
     sites = storage.load(SITES_FILE, None)
     if sites is None:
@@ -113,7 +148,7 @@ def _load():
         except Exception:
             pass
         return sites
-    return _add_later_defaults(sites)
+    return _add_later_defaults(_drop_retired(sites))
 
 
 def list_sites() -> list:
@@ -215,6 +250,10 @@ def fetch_manga_details(page_url: str, timeout: int = 6, title: str = None):
     else; the URL slug stands in for it."""
     if _is_mangadar(page_url):
         return _mangadar_details(page_url, timeout)
+    if _is_azora(page_url):
+        cover = _azora_cover(page_url, timeout)
+        if cover:
+            return {"cover_url": cover, "latest_chapter": None}
     swat_match = _SWAT_SERIES_URL_RE.match(page_url)
     if swat_match:
         details = _swat_series_details(swat_match.group(1), swat_match.group(2),
@@ -791,6 +830,63 @@ def _mangadar_details(page_url: str, timeout: int) -> dict:
             "latest_chapter": rows[0].get("latest_chapter")} if rows else empty
 
 
+# **Azora searches through its own listing page.** The owner, 30 November
+# 2026: "add this site: https://azorafly.com/ named as Azora". It was already
+# a default (LATER_DEFAULTS) and browsed, listed chapters and served pages,
+# but its search had answered nothing since it was added (the table at the
+# top: "no") - none of the four engines is its shape. The site names its own
+# search in the page's schema.org SearchAction:
+# `series?searchTerm={search_term_string}`, server-rendered, so the listing
+# parser reads it as it reads the browse page. Measured that night:
+# "swordmaster" 5 rows in 0.6s (Swordmaster's Youngest Son among them),
+# "solo leveling" 2 in 0.2s, nonsense 0. **A query it cannot match is not
+# filtered at all** - an Arabic one came back as the whole catalogue,
+# `initialTotalCount:2524` against 1-5 for a real hit - so a page that says
+# more than _AZORA_UNFILTERED_AT titles matched is read as "no answer".
+_AZORA_HOST = "azorafly.com"
+_AZORA_TOTAL_RE = re.compile(r"initialTotalCount:(\d+)")
+_AZORA_UNFILTERED_AT = 200
+
+
+def _is_azora(url) -> bool:
+    host = urllib.parse.urlsplit(str(url or "")).netloc.lower()
+    return host.removeprefix("www.") == _AZORA_HOST
+
+
+def _search_azora(base_url: str, query: str, timeout: int) -> list:
+    seen = {}
+
+    def fetch(url, step):
+        seen["body"] = _get(url, step)
+        return seen["body"]
+
+    rows = _browse_html(base_url,
+                        "series?searchTerm=" + urllib.parse.quote(query),
+                        60, timeout, fetch=fetch)
+    total = _AZORA_TOTAL_RE.search(seen.get("body") or "")
+    if total and int(total.group(1)) > _AZORA_UNFILTERED_AT:
+        return []
+    return rows
+
+
+# **An Azora series' cover is the first featuredImage in its page data.**
+# The owner, 30 November 2026: "there is no cover in the main page for the
+# saved from Azora". The page's og:image - what _scrape_manga_page takes -
+# is a 1200x630 share banner (`/api/og-image/series/...`), not a cover;
+# the first `featuredImage:"..."` record is the series' own portrait art,
+# the same file its search card shows: measured equal on all three of his
+# saved Azora titles (Swordmaster's Youngest Son 720x1030 among them).
+_AZORA_FEATURED_RE = re.compile(r'featuredImage:"(https?://[^"\\]{1,500})"')
+
+
+def _azora_cover(page_url: str, timeout: int):
+    try:
+        match = _AZORA_FEATURED_RE.search(_get(page_url, timeout))
+    except Exception:
+        return None
+    return match.group(1) if match else None
+
+
 def _engine_order(site: dict):
     """The engines to try for this site, the one that answered last time
     first.
@@ -805,6 +901,8 @@ def _engine_order(site: dict):
     theme, and falling back costs exactly what it used to."""
     if _is_mangadar(site.get("base_url")):
         return (_search_mangadar,)
+    if _is_azora(site.get("base_url")):
+        return (_search_azora,)
     remembered = _ENGINES_BY_NAME.get(site.get("search_engine") or "")
     if not remembered:
         return _ENGINES
@@ -984,8 +1082,16 @@ _SERIES_URL_RE = re.compile(
 # seconds (see the catastrophic-backtracking note in planning.md).
 _ANCHOR_RE = re.compile(r'<a\b[^>]*?href="([^"]{1,400})"[^>]{0,400}>(.{0,1200}?)</a>',
                         re.DOTALL | re.I)
+# **The attribute name starts after whitespace, not at any word boundary.**
+# The owner, 30 November 2026: "the Azora cover images are not loading
+# correctly". Azora writes `<img data-fallback-src="/theme/defaults/
+# nocover.jpg" ... src="https://storage.azorafly.com/upload/series/...">`,
+# and `\bsrc=` matched the tail of `data-fallback-src` (a hyphen is a word
+# boundary), so every Azora card took the site's "no cover" picture - all
+# 18 of a browse page and every search row. `\s` makes the whole attribute
+# name the match.
 _IMG_SRC_RE = re.compile(
-    r'<img\b[^>]*?\b(?:data-src|data-lazy-src|src)="([^"]{1,600})"', re.I)
+    r'<img\b[^>]*?\s(?:data-src|data-lazy-src|src)="([^"]{1,600})"', re.I)
 _IMG_ALT_RE = re.compile(r'<img\b[^>]*?\balt="([^"]{1,300})"', re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 # Words that mean this anchor is a chapter link, not a series - checked

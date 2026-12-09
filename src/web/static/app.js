@@ -545,6 +545,127 @@ function artURL(src, cssWidth) {
   return src + '?w=' + want;
 }
 
+/* **An app or website icon stays sharp when hovered** - the owner, 1
+   December 2026: "why does the apps and sites images blur while
+   hovering?? in main page, video player and reader!", and the same day
+   "someday I will use the 2K or the 4K so always make a general fixes".
+
+   Two causes, each measured alone in headless Edge (Chromium, as WebView2
+   is) at forced device ratios - gradient energy of the drawn icon against
+   one LANCZOS resample to its drawn size, 1.00 being as sharp as it can
+   be (scratch h_webblur.py):
+
+     * the icon grew by `scale(1.1)` from a picture cut for 28px: 35
+       device pixels stretched to 38.5 at 125%. Hovered 0.74 / 0.62 /
+       0.51 at 100 / 125 / 150%;
+     * the row slid `translateX(6px)` - 7.5 device pixels at 125% and
+       10.5 at 175%, so Chromium resampled the whole row at a half-pixel
+       offset. A correctly sized icon under it: 0.64 at 125%, 0.48 at
+       175%; 1.00 at 100% and 150%, where 6px happens to be whole.
+
+   So the hover has a picture of its own, cut by the server at a whole
+   number of device pixels grown by the same number each side (tileFor,
+   `exact=1`), crossfaded in over the rest one and drawn 1:1 when it
+   settles, and the slide is the nearest whole number of device pixels to
+   6px. Serving the bigger picture at rest too was measured and refused:
+   rest fell to 0.86 at 125%. After: 1.00 hovered at every ratio tried.
+   The numbers are derived from devicePixelRatio, never a panel's. */
+function tileIconPx() {
+  const dpr = window.devicePixelRatio || 1;
+  const rest = Math.max(1, Math.round(28 * dpr));      // home.ROW_ICON_SIZE
+  return { dpr: dpr, rest: rest, grown: rest + 2 * Math.round(rest * 0.05) };
+}
+/* **The motion between rest and hovered lands on whole device pixels
+   too** - the owner, the same day: "there is still blur when the hover
+   finishes!". Recorded frame by frame (scratch h_frames.py: the real CSS
+   in headless Edge at 125%, transitions slowed 20x): the icon had its
+   hovered size inside 0.1s, but --ease-out's long tail then crept the
+   slide from 41.0 to 42.0 device px - and the grow through scales like
+   0.998 - for another 0.2s, every frame of it resampled. Sharpness
+   0.45-0.5 for the first 0.14s and back to 1.00 only at 0.30s: a soft
+   icon that sharpens as it stops. So both motions run on a staircase of
+   the same curve (`linear()` with a jump wherever --ease-out crosses the
+   middle of a device pixel): the same feel, every frame on the grid. */
+function tileEase(steps) {
+  if (steps < 1) return 'linear';
+  // cubic-bezier(0.16, 1, 0.3, 1), app.css --ease-out: the time at
+  // which it reaches `y`, by bisection on the curve's parameter.
+  const at = function (y) {
+    const b = function (s, p1, p2) {
+      return 3 * (1 - s) * (1 - s) * s * p1 + 3 * (1 - s) * s * s * p2 + s * s * s;
+    };
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      if (b(mid, 1, 1) < y) lo = mid; else hi = mid;
+    }
+    return b((lo + hi) / 2, 0.16, 0.3) * 100;
+  };
+  const stops = ['0'];
+  for (let i = 1; i <= steps; i++) {
+    const x = at((i - 0.5) / steps).toFixed(3);
+    stops.push(((i - 1) / steps) + ' ' + x + '%', (i / steps) + ' ' + x + '%');
+  }
+  stops.push('1');
+  return 'linear(' + stops.join(', ') + ')';
+}
+function tileGrid() {
+  const px = tileIconPx();
+  const root = document.documentElement.style;
+  const shift = Math.round(6 * px.dpr);
+  root.setProperty('--tile-k', String(px.grown / px.rest));
+  root.setProperty('--tile-shift', (shift / px.dpr) + 'px');
+  root.setProperty('--tile-slide-ease', tileEase(shift));
+  // One step per device pixel each side: the icon grows about its centre.
+  root.setProperty('--tile-grow-ease', tileEase((px.grown - px.rest) / 2));
+}
+tileGrid();
+// A window carried to a monitor at another scale changes the ratio: the
+// viewport's CSS size changes with it, so a resize is where it is seen.
+addEventListener('resize', tileGrid);
+
+/* The cards' zoom (app.css `--card-k`): the screen's width in CSS px over
+   CARD_SCREEN_REF_PX, his 27" at 100% where the cards are the size he
+   called perfect. A 1080p laptop at 125% is 1536 wide (0.8), at 150% 1280
+   (0.667); 4K at 200% is 1920 and stays at 1. The screen, not the
+   window: an unmaximised window keeps its cards' size and fits fewer of
+   them, as on the 27".
+
+   **Both ways, not only down** - the owner, 5 December 2026, from a
+   friend's 2K monitor: "the cards cover images sizes in the 2K monitor
+   are too small ... make the size like the 1080P monitor, do the correct
+   100% scale!". The first version capped k at 1, so a screen wider than
+   1920 CSS px kept the 27"'s pixel sizes: 2K at 100% (2560 wide) drew a
+   poster at 160 of 2560 device px, 6.25% of the screen against 8.3% on
+   1080p. Now 2K at 100% is 1.333, 4K at 100% 2.0 and 4K at 150% 1.333 -
+   each 8.3% - and 2K at 125% (2048) is 1.067, 6.7% bigger than before.
+   CARD_K_MAX only stops a wall of monitors reported as one screen. */
+const CARD_SCREEN_REF_PX = 1920;
+const CARD_K_MIN = 0.5;
+const CARD_K_MAX = 2.5;
+let cardK = 0;
+function cardScale() {
+  const w = (window.screen && screen.width) || CARD_SCREEN_REF_PX;
+  const k = Math.max(CARD_K_MIN, Math.min(CARD_K_MAX, w / CARD_SCREEN_REF_PX));
+  if (Math.abs(k - cardK) < 0.001) return;
+  cardK = k;
+  document.documentElement.style.setProperty('--card-k', k.toFixed(4));
+  tellHost({ action: 'diag', what: 'card scale', k: +k.toFixed(3),
+             screen: w, dpr: window.devicePixelRatio || 1 });
+}
+cardScale();
+addEventListener('resize', cardScale);
+/* The CSS width to ask a card's cover for (artURL multiplies by the
+   device ratio). A card is drawn 160 CSS px wide and then zoomed by
+   --card-k, so at k above 1 the cover must be asked for bigger too, or a
+   2K screen at 100% upscales a 160px picture to 213 - the blur the
+   2 September note on artURL was written against. Below 1 it stays 160,
+   as it always was there: a slightly larger picture than drawn. */
+const CARD_ART_CSS = 160;
+function cardArtCss() {
+  return Math.round(CARD_ART_CSS * Math.max(1, cardK || 1));
+}
+
 /* **`loading="lazy"` does not work on this page, and it fails silently
    into blank cards.** The owner: "fix the games and apps images."
 
@@ -861,7 +982,7 @@ function askForCover(img, row, width) {
      gone; what is still true is that a row with neither a title nor a
      url has nothing to ask about. */
   if (!row.url && !row.title) return;
-  const drawn = width || 160;
+  const drawn = width || cardArtCss();
   // Keyed so a quiet redraw can hand this card the cover it ended with
   // (keepArt) - the card's own address may be empty or a thin file.
   img._coverKey = 'cover:' + (row.title || '') + '|' + (row.url || '');
@@ -956,7 +1077,7 @@ function cardFor(row) {
   const img = el('img');
   img.width = 160; img.height = 216;
   img.alt = '';
-  lazyArt(img, row.cover, 160);
+  lazyArt(img, row.cover, cardArtCss());
   askForCover(img, row);
   art.appendChild(img);
   if (row.resume) {
@@ -1311,6 +1432,23 @@ function tileFor(row) {
     const img = el('img');
     img.src = artURL(row.cover, 28); img.alt = ''; img.decoding = 'async';
     art.appendChild(img);
+    // The hovered picture, cut at its own size - see tileGrid. Only once
+    // it has decoded does .grown let the hover hand over to it, so a
+    // failed one (the error handler hides it) leaves the rest picture
+    // growing as before rather than fading to nothing.
+    const px = tileIconPx();
+    if (row.cover.indexOf('?') < 0 && px.grown > px.rest) {
+      const big = el('img', 'big');
+      big.alt = '';
+      // .grown only once the picture is decoded, so the hover never
+      // swaps to a picture that cannot be drawn yet.
+      big.addEventListener('load', function () {
+        const ready = big.decode ? big.decode() : Promise.resolve();
+        ready.then(function () { art.classList.add('grown'); }, function () {});
+      });
+      big.src = row.cover + '?w=' + px.grown + '&exact=1';
+      art.appendChild(big);
+    }
   } else {
     art.appendChild(el('span', null, (row.title || '?').slice(0, 1).toUpperCase()));
   }
@@ -1753,6 +1891,57 @@ let readerResize = null;
 let launcherClose = null;
 // The launcher's tab, kept between openings (and chapters).
 let launcherTab = 'apps';
+/* **The launcher's tiles are built once and kept** - the owner, 1
+   December 2026: "inside the reader the images load every time I open
+   the apps or games or webs tabs!!!". Every tab click and every opening
+   emptied the list and built every tile again (tileFor), so each icon was
+   a new <img> - two with the hover picture - fetched, decoded and drawn
+   from nothing, and the menu said "loading..." until /api/launchers had
+   answered, every time it opened. Now the last answer (launcherData) and
+   each tab's tiles (launcherTiles: the rows they were built from, and the
+   nodes) live as long as the page: a tab shows the same elements, whose
+   pictures are already decoded, and the menu draws what it had at once.
+   A fresh answer replaces a tab's tiles only when its rows changed. They
+   are asked for once as the reader opens (launcherMenu), so the first
+   opening is ready too.
+
+   Not reproduced off his screen, said plainly: in headless Edge over the
+   real server and a copy of his data (scratch h_launch_real.py) a rebuilt
+   tab drew every icon in its first frame, GPU raster or not - a headless
+   screenshot may wait for pictures the window does not. What is measured
+   is the cause's size: new pictures per tab click, before and after. */
+let launcherData = null;
+const launcherTiles = {};
+function launcherList(key) {
+  const rows = (launcherData && launcherData[key]) || [];
+  const sig = JSON.stringify(rows);
+  const have = launcherTiles[key];
+  if (have && have.sig === sig) return have.nodes;
+  const nodes = rows.map(function (row) {
+    const tile = tileFor(row);
+    // The menu open at the time of the click, not the one built with it.
+    tile.addEventListener('click', function () { if (launcherClose) launcherClose(); });
+    // Decoded now, off the page, so the first sight of a tab is drawn whole.
+    tile.querySelectorAll('img').forEach(function (img) {
+      if (img.decode) img.decode().catch(function () {});
+    });
+    return tile;
+  });
+  launcherTiles[key] = { sig: sig, nodes: nodes };
+  return nodes;
+}
+let launcherAsking = null;
+function launcherFetch() {
+  if (launcherAsking) return launcherAsking;
+  launcherAsking = fetch('/api/launchers').then(function (r) { return r.json(); })
+    .then(function (data) {
+      launcherData = data;
+      ['apps', 'websites', 'games'].forEach(launcherList);
+      return data;
+    })
+    .finally(function () { launcherAsking = null; });
+  return launcherAsking;
+}
 
 /* **Apps and Websites, from inside the reader.** The owner, 29 October
    2026: "add a feature that I can open my apps and websites from inside
@@ -1786,10 +1975,12 @@ function launcherMenu(button, bar) {
   /* **Two tabs, one list each** - the owner, 29 October 2026: "make the
      Apps and Websites has different tabs not in the same scrollable
      small window". The tabs sit above the list, outside its scroller. */
-  function fill(data) {
+  function fill() {
+    const data = launcherData;
     menu.innerHTML = '';
     const tabs = el('div', 'rlaunch-tabs');
     const list = el('div', 'rlaunch-list');
+    let shown = null;
     // The list scrolls itself - the page's wheel glide takes every wheel
     // event on the window and would scroll the chapter behind it.
     list.addEventListener('wheel', function (e) {
@@ -1802,17 +1993,17 @@ function launcherMenu(button, bar) {
       Array.prototype.forEach.call(tabs.children, function (b) {
         b.classList.toggle('on', b.dataset.tab === key);
       });
-      list.innerHTML = '';
+      const nodes = data ? launcherList(key) : [];
+      shown = nodes;
       list.scrollTop = 0;
-      const rows = (data && data[key]) || [];
-      if (!data) list.appendChild(el('div', 'rlaunch-none', 'loading\u2026'));
-      else if (!rows.length) list.appendChild(el('div', 'rlaunch-none', 'None added yet'));
-      rows.forEach(function (row) {
-        const tile = tileFor(row);
-        tile.addEventListener('click', close);
-        list.appendChild(tile);
-      });
+      if (!data) list.replaceChildren(el('div', 'rlaunch-none', 'loading\u2026'));
+      else if (!nodes.length) list.replaceChildren(el('div', 'rlaunch-none', 'None added yet'));
+      else list.replaceChildren.apply(list, nodes);
     }
+    menu.reshow = function () {
+      // A fresh answer: the tab is drawn again only if its tiles changed.
+      if (launcherList(launcherTab) !== shown) show(launcherTab);
+    };
     // Games beside them - his ask of the same evening.
     [['apps', 'Apps'], ['websites', 'Websites'], ['games', 'Games']].forEach(function (pair) {
       const tab = el('button', 'rlaunch-tab', pair[1]);
@@ -1832,19 +2023,23 @@ function launcherMenu(button, bar) {
     // Under its button, whatever the right-hand cluster grows to.
     const edge = bar.getBoundingClientRect().right - button.getBoundingClientRect().right;
     menu.style.right = Math.max(8, Math.round(edge)) + 'px';
-    fill(null);
+    fill();
     bar.appendChild(menu);
     button.classList.add('on');
     launcherClose = close;
     addEventListener('pointerdown', outside, true);
     tellHost({ action: 'launcher', open: 1 });
-    let data = {};
+    const had = launcherData;
     try {
-      data = await (await fetch('/api/launchers')).json();
-    } catch (err) { /* drawn as two empty sections below */ }
+      await launcherFetch();
+    } catch (err) {
+      if (!launcherData) launcherData = {};   // drawn as empty tabs below
+    }
     if (menu !== mine) return;          // closed while it was asked for
-    fill(data);
+    if (had) mine.reshow(); else fill();
   });
+  // Asked for as the reader opens, so the first opening has its tiles.
+  if (!launcherData) launcherFetch().catch(function () {});
 }
 
 /* **The reader's top bar follows the pointer's position** (app.css
@@ -4422,7 +4617,7 @@ function shelfCard(row, shelf) {
     : (row.name || '');
   const art = el('img', 'sart');
   art.alt = '';
-  lazyArt(art, row.cover, 160);
+  lazyArt(art, row.cover, cardArtCss());
   // Dimmed rather than swapped for a warning glyph: the icon is how a
   // card is picked out of a grid at a glance, and losing it would make
   // the card harder to read, not clearer (link_grid's own note). The
@@ -4817,7 +5012,7 @@ function gridCard(row) {
   // Decoded off the thread that scrolls - web_grid's note: a cover
   // arriving mid-scroll can otherwise decode inline and cost the frame
   // it lands on. Deferred through lazyArt for the reason written there.
-  lazyArt(img, row.cover, 160);
+  lazyArt(img, row.cover, cardArtCss());
   askForCover(img, row);
   card.appendChild(img);
   card.appendChild(el('div', 't', row.title || ''));

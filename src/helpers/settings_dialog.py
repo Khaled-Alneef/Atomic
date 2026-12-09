@@ -13,15 +13,15 @@ Reading: the list of manga/manhwa/manhua reading sites the
 Reading page can search and open to, plus an optional music/ambience URL.
 Games: each game launcher's install directory, so the Games page can
 bulk-import every game it finds there (see helpers.launchers) instead of
-adding each one by hand. Data: take a zip backup of everything saved and
-restore one again, wipe one content category's saved entries at a time,
+adding each one by hand. Data: export the categories you tick (anime,
+manhwa, websites, settings...) to a zip and import them again, by
+category (helpers.data_transfer), wipe one content category's saved entries at a time,
 or uninstall the app entirely (every saved file plus the app itself).
 """
 
 import copy
 import json
 import threading
-import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -30,13 +30,13 @@ from PyQt6.QtCore import pyqtSignal as Signal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import (
-    app_settings, global_search, launchers, logs, nav_config, startup,
-    storage, theme, uninstall, updater,
+    app_settings, changes, data_transfer, global_search, launchers, logs,
+    nav_config, startup, storage, theme, uninstall, updater,
 )
 from .widgets import (confirm, finish_toast, frameless_dialog, inform,
                       show_toast, smooth_buttons, smooth_combo, use_hover_cursor)
@@ -155,105 +155,6 @@ CLEAR_CATEGORIES = [
     ("Download Queue", "downloads.json", None),
     ("Cached Discover Results", "discover_cache.json", None),
 ]
-
-
-# What a backup is made of: the live JSON files at the top of DATA_DIR.
-# Deliberately not the whole folder - image_cache/ measured 19MB of
-# re-downloadable covers on the owner's own install, atomic.log is a
-# diagnostic rather than data, and ui_assets/checkmark.png is written by
-# theme.py at startup. storage's own .bak/.tmp/.corrupt copies are left
-# out as well: a backup is a snapshot of the data, not of the recovery
-# copies sitting behind it. This glob already excludes all of them - a
-# "tracker.json.bak" ends in .bak, not .json.
-_BACKUP_GLOB = "*.json"
-
-# Nothing Atomic saves is remotely near this (settings.json is under 1KB,
-# the largest - tracker.json - about 10KB). It's here so a zip claiming a
-# gigabyte-sized member is refused *before* being read into memory rather
-# than after, since the file being restored is one the user picked off
-# disk and nothing guarantees this app wrote it.
-_MAX_BACKUP_MEMBER_BYTES = 32 * 1024 * 1024
-
-
-class _BackupError(Exception):
-    """A backup that must not be restored, carrying the reason in words
-    the owner can act on. Every message says nothing was changed, because
-    that is the point of raising instead of writing: this is only ever
-    raised before the first byte is written."""
-
-
-def _read_backup(path: Path) -> dict:
-    """Every data file in the archive, parsed, keyed by filename - or
-    _BackupError naming what is wrong with it.
-
-    The whole archive is read and parsed here, before the caller writes
-    anything at all. A restore that validated file-by-file as it went
-    would half-overwrite real data on a truncated zip and leave the rest
-    behind, which is the pre-1.4 data-loss incident with a wider blast
-    radius: an unreadable file read back as "empty", and the next save
-    made that true. A backup is either wholly restorable or refused.
-
-    Members are matched the way `load` reads a saved file - utf-8-sig,
-    since a BOM is invisible in an editor and is exactly what cost a
-    stored setting once - and a member name has to be a plain filename:
-    a zip is free to carry "..\\..\\anything.json", and joining that onto
-    DATA_DIR would write outside it."""
-    try:
-        with zipfile.ZipFile(path) as archive:
-            # Checks every member's CRC, which is what catches a zip that
-            # opened cleanly but was truncated or corrupted mid-member.
-            damaged = archive.testzip()
-            if damaged is not None:
-                raise _BackupError(
-                    f"This backup is damaged - {damaged} did not read back "
-                    f"correctly. Nothing was changed.")
-
-            members = [info for info in archive.infolist()
-                       if not info.is_dir()
-                       and info.filename.lower().endswith(".json")
-                       and info.filename == Path(info.filename).name]
-            if not members:
-                raise _BackupError(
-                    "There is no Atomic data in this zip. Pick a backup made "
-                    "with Back Up Data. Nothing was changed.")
-
-            restored = {}
-            for info in members:
-                if info.file_size > _MAX_BACKUP_MEMBER_BYTES:
-                    raise _BackupError(
-                        f"{info.filename} in this backup is far too large to "
-                        f"be Atomic data. Nothing was changed.")
-                try:
-                    data = json.loads(archive.read(info).decode("utf-8-sig"))
-                except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-                    raise _BackupError(
-                        f"{info.filename} in this backup is unreadable, so the "
-                        f"backup can't be trusted. Nothing was changed.")
-                if not isinstance(data, (list, dict)):
-                    # Every file this app writes is a list of entries or a
-                    # settings object. A bare number restored into
-                    # tracker.json would parse and then break every page
-                    # that reads it.
-                    raise _BackupError(
-                        f"{info.filename} in this backup isn't in Atomic's "
-                        f"format. Nothing was changed.")
-                restored[info.filename] = data
-            return restored
-    except _BackupError:
-        raise
-    except Exception:
-        # Deliberately everything, not (BadZipFile, OSError): a zip whose
-        # central directory is intact but whose compressed bytes are
-        # truncated fails inside zlib, and `zlib.error` is neither of
-        # those. Measured - a 60%-truncated copy of a real backup raised
-        # zlib.error "invalid distances set" straight out of testzip(),
-        # and an exception escaping a Qt slot takes the process with it
-        # (pre-1.4 item #5). Anything this file can throw means the same
-        # thing to the user either way: don't restore from it.
-        logs.exception(f"Could not read the backup at {path}")
-        raise _BackupError(
-            "This file isn't a backup Atomic can read - it may be damaged or "
-            "only partly downloaded. Nothing was changed.")
 
 
 # The Stremio account sign-in that used to live on the Watching page is
@@ -452,6 +353,216 @@ def _round_save(button):
         f" padding: 7px 22px; font-weight: 700; }}"
         f"QPushButton#Accent:hover {{ background: {theme.rgba(theme.ACCENT_HOVER, 205)}; }}")
     return button
+
+
+def _size_text(size):
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.0f} MB"
+    return f"{max(1, round(size / 1024))} KB"
+
+
+class _ExportJob(QObject):
+    """One export on a worker thread, reporting back through `done`.
+
+    Parented to the main window, not to Settings: the window may be
+    closed while the zip is still being written, and the toast that
+    says "Exporting..." has to be told how it ended either way. The slot
+    is a method, never a lambda (ui.md, "A self-running Qt object never
+    calls a lambda")."""
+
+    done = Signal(object, int)   # error (None on success), files written
+
+    def __init__(self, anchor, toast, path, keys):
+        super().__init__(anchor)
+        self._anchor = anchor
+        self._toast = toast
+        self._path = path
+        self._keys = keys
+        self.done.connect(self._finish)
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        # A background thread must never raise (integrations.md): the
+        # toast would say "Exporting..." until it timed out.
+        try:
+            written = data_transfer.write_export(self._path, self._keys)
+            self.done.emit(None, written)
+        except Exception as exc:
+            logs.exception(f"Could not write an export to {self._path}")
+            self.done.emit(exc, 0)
+
+    def _finish(self, error, written):
+        keys = self._keys
+        if error is None:
+            logs.info(f"export: {', '.join(keys)} -> {written} files")
+            finish_toast(self._toast, self._anchor,
+                         f"Exported {len(keys)} "
+                         f"{'Category' if len(keys) == 1 else 'Categories'}")
+        else:
+            finish_toast(self._toast, self._anchor, "Export Failed")
+            # A dialog as well as the toast: an export the user believes
+            # they have and doesn't is the failure this feature exists
+            # to prevent.
+            inform(self._anchor, "Export Data",
+                   "Could not write the file there. Try another folder - a "
+                   "system folder or a full drive will refuse.")
+        self.deleteLater()
+
+
+class _TransferDialog(QDialog):
+    """The page Export and Import open: one tick box per category in
+    data_transfer.CATEGORIES, grouped Watch / Read / Library / Activity /
+    App, each carrying how much it holds.
+
+    Export (`local` given) lists every category, ticked by default except
+    the caches; one with nothing saved is greyed, because exporting an
+    empty Anime would wipe the anime of whoever imports it. Import
+    (`export` given) lists only what the file carries, ticked, except a
+    kind the file holds none of - an old full backup's series.json
+    carries all three watched kinds even when one of them is empty, and
+    importing that one would only clear it here."""
+
+    COLUMNS = 3
+
+    def __init__(self, parent, title, action_text, *, local=None, export=None):
+        super().__init__(parent)
+        self._checks = {}
+        body = QVBoxLayout(self)
+        body.setContentsMargins(24, 20, 24, 18)
+        body.setSpacing(8)
+
+        hint = QLabel(
+            "Tick what goes into the file." if export is None else
+            "This is what the file holds. Untick anything you want to keep "
+            "as it is on this PC.", objectName="Muted")
+        hint.setWordWrap(True)
+        body.addWidget(hint)
+
+        self._select_all = QCheckBox("Select All")
+        self._select_all.toggled.connect(self._toggle_all)
+        body.addWidget(self._select_all)
+
+        for group in data_transfer.GROUPS:
+            cats = [c for c in data_transfer.CATEGORIES if c.group == group
+                    and (export is None or c.key in export.keys)]
+            if not cats:
+                continue
+            body.addSpacing(6)
+            body.addWidget(QLabel(group, objectName="SectionTitle"))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(18)
+            grid.setVerticalSpacing(6)
+            for column in range(self.COLUMNS):
+                grid.setColumnMinimumWidth(column, 170)
+            for index, cat in enumerate(cats):
+                if export is None:
+                    count, size = local.get(cat.key, (0, 0))
+                    empty = not count and not size
+                else:
+                    count, size = export.count(cat.key), 0
+                    empty = count == 0
+                if count is not None:
+                    text = f"{cat.label} ({count})"
+                elif size:
+                    text = f"{cat.label} ({_size_text(size)})"
+                else:
+                    text = cat.label
+                # `&&`: a single ampersand is a mnemonic to Qt and is
+                # swallowed ("Watch  Read History" - the Clear Data list
+                # paid for this first).
+                cb = QCheckBox(text.replace("&", "&&"))
+                if cat.hint:
+                    cb.setToolTip(cat.hint)
+                if export is None and empty:
+                    cb.setEnabled(False)
+                    cb.setToolTip("Nothing of this kind is saved on this PC.")
+                else:
+                    cb.setChecked((cat.default if export is None else True)
+                                  and not empty)
+                cb.toggled.connect(self._sync)
+                grid.addWidget(cb, index // self.COLUMNS, index % self.COLUMNS)
+                self._checks[cat.key] = cb
+            body.addLayout(grid)
+
+        # Import only: how the ticked kinds meet what is saved here. The
+        # owner's ask, 7 December 2026: "make the user choose the merge or
+        # replace!". Two of the app's own tick boxes, exclusive: no
+        # QRadioButton is styled anywhere in this app, and an unstyled one
+        # is the platform's white circle on this ground (ui.md's
+        # accent-color note is the same lesson on the web side). Merge
+        # starts chosen because it cannot lose anything.
+        self._merge = self._replace = None
+        if export is not None:
+            body.addSpacing(6)
+            body.addWidget(QLabel("How", objectName="SectionTitle"))
+            self._mode_group = QButtonGroup(self)
+            self._mode_group.setExclusive(True)
+            for attr, text, detail in (
+                    ("_merge", "Merge",
+                     "Adds what this PC doesn't have yet. Nothing saved here "
+                     "is changed or removed."),
+                    ("_replace", "Replace",
+                     "The ticked kinds on this PC become exactly what the "
+                     "file holds. Anything of those kinds that is only on "
+                     "this PC is removed.")):
+                cb = QCheckBox(text)
+                self._mode_group.addButton(cb)
+                body.addWidget(cb)
+                note = QLabel(detail, objectName="Muted")
+                note.setWordWrap(True)
+                note.setContentsMargins(28, 0, 0, 4)
+                body.addWidget(note)
+                setattr(self, attr, cb)
+            self._merge.setChecked(True)
+
+        body.addSpacing(10)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addStretch()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        use_hover_cursor(cancel)
+        row.addWidget(cancel)
+        self._action = QPushButton(action_text, objectName="Accent")
+        self._action.clicked.connect(self.accept)
+        use_hover_cursor(self._action)
+        row.addWidget(self._action)
+        body.addLayout(row)
+        self._action.setDefault(True)
+
+        self.setMinimumWidth(620)
+        frameless_dialog(self, title=title)
+        if getattr(parent, "SMOOTH_BUTTONS", False):
+            smooth_buttons(self)
+        self._sync()
+
+    def mode(self):
+        """data_transfer.MERGE or REPLACE - import only."""
+        if self._replace is not None and self._replace.isChecked():
+            return data_transfer.REPLACE
+        return data_transfer.MERGE
+
+    def chosen(self):
+        """The ticked categories' keys, in table order."""
+        return [key for key, cb in self._checks.items()
+                if cb.isEnabled() and cb.isChecked()]
+
+    def _toggle_all(self, checked):
+        for cb in self._checks.values():
+            if cb.isEnabled():
+                cb.blockSignals(True)
+                cb.setChecked(checked)
+                cb.blockSignals(False)
+        self._sync()
+
+    def _sync(self, *_):
+        live = [cb for cb in self._checks.values() if cb.isEnabled()]
+        self._select_all.blockSignals(True)
+        self._select_all.setChecked(bool(live) and all(cb.isChecked() for cb in live))
+        self._select_all.blockSignals(False)
+        self._action.setEnabled(bool(self.chosen()))
 
 
 class SettingsDialog(QDialog):
@@ -1448,28 +1559,23 @@ class SettingsDialog(QDialog):
         # First on the page, ahead of the two destructive sections: taking
         # a copy is the thing to do *before* clearing something, and
         # restoring is what you look for after clearing the wrong one.
-        form.addWidget(QLabel("Backup", objectName="SectionTitle"))
+        form.addWidget(QLabel("Export & Import", objectName="SectionTitle"))
         backup_hint = QLabel(
-            "Saves everything you have added to one zip file you choose.",
+            "Saves what you choose - your anime, readings, websites and so "
+            "on - to one zip file, to keep or to move to another PC.",
             objectName="Muted",
         )
         backup_hint.setWordWrap(True)
-        # The detail that doesn't fit the two-line hint.
-        backup_hint.setToolTip(
-            "Every entry, site list and setting goes in. Covers and the log "
-            "file don't - they are rebuilt on their own and would make the "
-            "file large. Keep it somewhere else if it is meant to survive "
-            "this PC.")
         form.addWidget(backup_hint)
 
         backup_btn_row = QHBoxLayout()
-        backup_btn = QPushButton("Back Up Data...")
+        backup_btn = QPushButton("Export Data...")
         backup_btn.clicked.connect(self._backup_data)
         backup_btn_row.addWidget(backup_btn)
-        restore_btn = QPushButton("Restore Data...")
+        restore_btn = QPushButton("Import Data...")
         restore_btn.setToolTip(
-            "Replaces what is saved now with the contents of a backup. You "
-            "are asked to confirm first, and a backup that won't read is "
+            "Shows what the file holds and lets you choose what to bring in. "
+            "You are asked to confirm first, and a file that won't read is "
             "refused before anything is changed.")
         restore_btn.clicked.connect(self._restore_data)
         backup_btn_row.addWidget(restore_btn)
@@ -1477,7 +1583,8 @@ class SettingsDialog(QDialog):
         form.addLayout(backup_btn_row)
 
         restore_hint = QLabel(
-            "Restoring replaces what is saved now with the backup's contents.",
+            "Importing lets you merge the file into what is saved here, or "
+            "replace only the kinds you tick - never anything else.",
             objectName="Muted",
         )
         restore_hint.setWordWrap(True)
@@ -1519,92 +1626,115 @@ class SettingsDialog(QDialog):
         return page
 
     def _backup_data(self):
-        """Zip every saved data file to a location the user picks.
+        """Export: the categories ticked on the options page, to a zip the
+        user picks (data_transfer.write_export), written off the UI thread.
 
-        Not threaded, unlike the launcher import next door: the whole of
-        DATA_DIR's JSON measured about 23KB on the owner's install, so the
-        zip is written well inside a frame and a background thread would
-        only add a way for the result to arrive after this dialog is
-        gone."""
-        files = sorted(p for p in storage.DATA_DIR.glob(_BACKUP_GLOB) if p.is_file())
-        if not files:
-            inform(self, "Back Up Data",
-                   "There is nothing saved to back up yet.")
+        Threaded because of what it measured on his data, 7 December
+        2026: the default ticks write 15 files, 86KB, in 125ms, but with
+        "Caches & Everything Else" it is the whole data folder - 1,530
+        files, 73MB of JSON into a 12MB zip - in 2.9s and 3.2s over two
+        runs, which on this thread is a frozen window (rule 7). The old
+        Back Up Data zipped all of it, every time, here."""
+        try:
+            local = data_transfer.describe_local()
+        except Exception:
+            logs.exception("Could not read the data folder for an export")
+            local = {}
+        dialog = _TransferDialog(self, "Export Data", "Export...", local=local)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        keys = dialog.chosen()
 
-        suggested = str(Path.home() / f"Atomic Backup {datetime.now():%Y-%m-%d}.zip")
+        suggested = str(Path.home() / f"Atomic Export {datetime.now():%Y-%m-%d}.zip")
         path, _selected_filter = QFileDialog.getSaveFileName(
-            self, "Back Up Data", suggested, "Zip archive (*.zip)")
+            self, "Export Data", suggested, "Zip archive (*.zip)")
         if not path:
             return
 
-        try:
-            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-                for data_file in files:
-                    # arcname is the bare filename on purpose: a restore
-                    # matches members against DATA_DIR by name, and a
-                    # stored path would put the file somewhere else.
-                    archive.write(data_file, data_file.name)
-        except (OSError, zipfile.BadZipFile):
-            logs.exception(f"Could not write a backup to {path}")
-            # A dialog rather than a toast: a backup the user believes
-            # they have and doesn't is the failure this whole feature is
-            # meant to prevent.
-            inform(self, "Back Up Data",
-                   "Could not write the backup there. Try another folder - a "
-                   "system folder or a full drive will refuse.")
-            return
-
-        show_toast(self, f"Backed Up {len(files)} Files")
+        anchor = self.parent() or self
+        toast = show_toast(anchor, "Exporting...", duration_ms=None)
+        _ExportJob(anchor, toast, path, keys).start()
 
     def _restore_data(self):
-        """Replace saved data with an archive's contents, all of it or
-        none of it.
+        """Import: read the whole file first (data_transfer.read_export),
+        let the user choose among the categories it carries, confirm,
+        then write - all of it or none of it.
 
-        Order is the whole safety here: read and validate every member
-        (_read_backup), then confirm, then write. Each file goes through
-        storage.save, so each one leaves the .bak the rest of the app
-        relies on - a restore is mechanically a batch of saves, and this
-        deliberately doesn't grow its own overwrite handling beside it."""
+        A slice of a shared file replaces only its own kind
+        (data_transfer.plan_import), so importing an anime-only file
+        leaves this machine's series and films where they are. Each file
+        goes through storage.save, so each one leaves the .bak the rest
+        of the app relies on."""
         path, _selected_filter = QFileDialog.getOpenFileName(
-            self, "Restore Data", str(Path.home()), "Zip archive (*.zip)")
+            self, "Import Data", str(Path.home()), "Zip archive (*.zip)")
         if not path:
             return
 
         try:
-            restored = _read_backup(Path(path))
-        except _BackupError as exc:
-            inform(self, "Restore Data", str(exc))
+            export = data_transfer.read_export(Path(path))
+        except data_transfer.TransferError as exc:
+            inform(self, "Import Data", str(exc))
+            return
+        if not export.keys:
+            inform(self, "Import Data",
+                   "There is nothing in this file Atomic can import. "
+                   "Nothing was changed.")
             return
 
-        names = ", ".join(sorted(restored))
-        # Defaulting to No, like Uninstall and unlike Clear Data: this one
-        # overwrites files the user did not name, and the accidental
-        # Return keypress must not be the one that does it.
-        if not confirm(
-                self, "Restore Data",
-                f"Replace what is saved now with this backup?\n\n{names}\n\n"
-                f"Everything currently in those files is overwritten. This "
-                f"cannot be undone.",
+        dialog = _TransferDialog(self, "Import Data", "Import...", export=export)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        keys = dialog.chosen()
+        mode = dialog.mode()
+        labels = [data_transfer.BY_KEY[k].label for k in keys]
+
+        if mode == data_transfer.MERGE:
+            # Not a danger question: a merge only adds. It still asks,
+            # because it says how much is about to arrive.
+            added = data_transfer.added_counts(export, keys)
+            lines = "\n".join(
+                f"{label}: {added[k]} new" if added[k] is not None else label
+                for k, label in zip(keys, labels))
+            if not confirm(
+                    self, "Import Data",
+                    f"Add what this PC doesn't have from the file?\n\n"
+                    f"{lines}\n\nNothing saved here is changed or removed.",
+                    yes_text="Merge", no_text="Cancel"):
+                return
+        # Defaulting to No, like Uninstall and unlike Clear Data: a
+        # replace overwrites saved data, and the accidental Return
+        # keypress must not be the one that does it.
+        elif not confirm(
+                self, "Import Data",
+                f"Replace what is saved now with this file's?\n\n"
+                f"{', '.join(labels)}\n\n"
+                f"Only these are replaced - everything else stays as it is. "
+                f"This cannot be undone.",
+                yes_text="Replace", no_text="Cancel",
                 danger=True, default_no=True):
             return
 
-        for name, data in sorted(restored.items()):
+        planned = data_transfer.plan_import(export, keys, mode)
+        for name, data in sorted(planned.items()):
             storage.save(name, data)
+        logs.info(f"import ({mode}): {', '.join(keys)} -> {len(planned)} files")
+        # Every page showing a list redraws (CLAUDE.md rule 13).
+        changes.bump()
 
         main_window = self.parent()
-        # Sidebar and page first - a restored settings.json can change
-        # which sections exist, and a restored tracker.json changes what
+        # Sidebar and page first - an imported settings.json can change
+        # which sections exist, and an imported series.json changes what
         # the page behind this dialog is showing.
         self._apply_section_visibility()
         # Anchored to the main window, not to this dialog: the dialog is
         # closing on the next line and its toast would go with it.
-        show_toast(main_window or self, f"Restored {len(restored)} Files")
-        # Closing is part of restoring, not something after it. Every
-        # control in this dialog was built from the settings.json that has
-        # just been replaced, so leaving it open means the next toggle
-        # writes a pre-restore value straight back over what was restored.
-        # The dialog is rebuilt from saved state on every open anyway.
+        verb = "Merged" if mode == data_transfer.MERGE else "Replaced"
+        show_toast(main_window or self, f"{verb} {len(keys)} "
+                   f"{'Category' if len(keys) == 1 else 'Categories'}")
+        # Closing is part of importing. Every control in this dialog was
+        # built from the settings.json that may just have been replaced,
+        # so leaving it open means the next toggle writes a pre-import
+        # value straight back. The dialog is rebuilt on every open anyway.
         self.accept()
 
     def _build_uninstall_page(self):

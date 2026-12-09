@@ -30,6 +30,79 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.36": [
+        "Export Data (Settings > Data) now shows a page of tick boxes - "
+        "Anime, Series, Movies, Manga, Manhwa, Manhua, Novels, Games, "
+        "Apps, Websites, History, Resume Positions, Settings and more - "
+        "so a file can carry only what you want to move.",
+        "Import Data shows what the file holds and lets you choose: "
+        "Merge adds what this PC doesn't have and changes nothing saved "
+        "here; Replace makes the ticked kinds exactly what the file "
+        "holds and leaves everything else alone.",
+    ],
+    "3.35": [
+        "IMDb ratings now show on every season, including shows IMDb "
+        "files differently - My Hero Academia, Naruto, Naruto "
+        "Shippuden, One Piece and Demon Slayer had them on their first "
+        "season or two only.",
+        "IMDb ratings now refresh daily, like the TMDB ones: a new "
+        "episode gets its rating the day IMDb has one, and an open "
+        "episode list updates itself when fresh ratings arrive.",
+    ],
+    "3.34": [
+        "Every episode in the episode list and in the player's episode "
+        "panel now shows its IMDb rating beside the TMDB one, IMDb on "
+        "the left. The ratings come from IMDb itself and refresh weekly; "
+        "the first time, they appear about twenty seconds after the "
+        "list opens.",
+        "Cards are no longer smaller on 2K and 4K screens: posters take "
+        "the same share of the screen as on a 1080p monitor, with "
+        "sharper covers to match.",
+    ],
+    "3.33": [
+        "Cards keep the same size on every screen: on a smaller or "
+        "scaled display, such as a laptop at 125% or 150%, posters "
+        "and their titles take the same share of the screen as on a "
+        "1080p monitor at 100%, so more fit on each row.",
+    ],
+    "3.32": [
+        "Fan re-edits of a show (\"Chronologically Lost\", recuts, "
+        "supercuts) are no longer offered as an episode's source - Lost "
+        "season 2 was playing a story-order re-edit instead of the "
+        "episode.",
+        "Sources broadcast as 1080i TV recordings get their own group "
+        "below 720p, so they are no longer picked as if they were "
+        "1080p.",
+        "A source that failed during a connection drop is tried normally "
+        "again once it has played, instead of staying at the back of "
+        "the list for a day.",
+        "The player's statistics show what size the picture is drawn at "
+        "when that differs from the video's own size.",
+    ],
+    "3.31": [
+        "App, game and website icons stay sharp when you hover them and "
+        "when the pointer leaves - on Home, in the reader and in the "
+        "video player, at any display scale.",
+        "Home's apps and websites slide a little to the right on hover, "
+        "as they do in the reader, and no longer flicker back when the "
+        "pointer rests near a tile's edge.",
+        "In the reader, the Apps, Websites and Games tabs show their "
+        "icons at once instead of loading them again every time.",
+    ],
+    "3.30": [
+        "The reading music closes when you leave a chapter with the back "
+        "button or the mouse's back button - it used to keep playing.",
+        "Azora search works, and Azora covers show their real art "
+        "everywhere, including titles you already saved.",
+        "Azora titles list every chapter, and chapters the site sells are "
+        "marked LOCKED - opening one says so instead of showing the cover "
+        "as a page.",
+        "TeamX is removed: the site now blocks the app. Titles you saved "
+        "from it read their chapters from your other sites.",
+        "When a title's own site doesn't answer, its chapters are borrowed "
+        "from another site only briefly, and its own site is asked again "
+        "soon after.",
+    ],
     "3.29": [
         "F11 switches in and out of full screen in one clean step - no more "
         "flash of the old Windows title bar or a jumping top bar - and "

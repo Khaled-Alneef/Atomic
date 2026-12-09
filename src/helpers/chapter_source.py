@@ -473,6 +473,110 @@ def _mangadar_pages(chapter, deadline) -> tuple:
     return [], "locked" if data.get("locked") or data.get("is_premium") else "empty"
 
 
+# **Azora's chapters are its page data, not its links.** The owner, 30
+# November 2026: "some new chapters are locked, so show them as locked also
+# in the app!!!! (from Azora)". Azora's series page prints 26 chapter links
+# and carries *every* chapter as a server-rendered record -
+# `{id:146724,slug:"chapter-54",number:54,title:"",chapterStatus:"PUBLIC",
+# ...,createdAt:"2026-11-30T20:11:31.277Z",...,price:50,isLockedByCoins:!0,
+# ...,isLocked:!0,...}`, where `!0` is true and `!1` false. Measured that
+# night: Swordmaster's Youngest Son 26 links against 223 records, "My
+# Husband and I Cannot Live in the Same World" 7 records isLocked:!0
+# (chapter 54 at 50 coins). So the list is read off the records when they
+# hold more than the links do, with each record's own date, and a locked
+# record marks its row. The flag rides on the chapter row: the details page
+# draws a LOCKED badge (details._fill_chapter_rows), the reader's jump list
+# says it (backend._chapter_row), and an open that finds no pages says
+# "locked" rather than "empty" (chapter_pages). A site that prints no such
+# records leaves every row as it was.
+_CHAPTER_RECORD_RE = re.compile(
+    r'slug:"(chapter-[^"\\]{1,80})",number:(\d+(?:\.\d+)?),')
+_RECORD_LOCKED_RE = re.compile(r',isLocked:!([01])')
+_RECORD_CREATED_RE = re.compile(r',createdAt:"([^"]{1,40})"')
+
+
+def _chapter_records(body) -> dict:
+    """number -> (slug, createdAt, locked) for every chapter record in a
+    page's data. Each record's fields are read up to the next record, so a
+    flag can never be taken from a neighbour."""
+    found = {}
+    if not body or "isLocked:" not in body:
+        return found
+    starts = list(_CHAPTER_RECORD_RE.finditer(body))
+    for i, match in enumerate(starts):
+        end = starts[i + 1].start() if i + 1 < len(starts) else len(body)
+        span = body[match.end():min(end, match.end() + 3000)]
+        try:
+            number = float(match.group(2))
+        except ValueError:
+            continue
+        locked = _RECORD_LOCKED_RE.search(span)
+        created = _RECORD_CREATED_RE.search(span)
+        if number in found and not locked:
+            continue            # a thinner repeat (a "latest" card) of one seen
+        found[number] = (match.group(1),
+                         created.group(1) if created else "",
+                         bool(locked and locked.group(1) == "0"))
+    return found
+
+
+def _own_lock(body, page_url):
+    """True/False from the chapter page's own record (see _chapter_records),
+    or None when the page prints none for its own slug."""
+    slug = urllib.parse.urlsplit(str(page_url or "")).path.rstrip("/").rsplit("/", 1)[-1]
+    if not slug.startswith("chapter-") or not body or "isLocked:" not in body:
+        return None
+    for match in _CHAPTER_RECORD_RE.finditer(body):
+        if match.group(1) != slug:
+            continue
+        nxt = body.find('slug:"chapter-', match.end())
+        span = body[match.end():(nxt if nxt != -1 else len(body))][:3000]
+        locked = _RECORD_LOCKED_RE.search(span)
+        if locked:
+            return locked.group(1) == "0"
+    return None
+
+
+def _built_before_records(chapters) -> bool:
+    """A list of a site that prints chapter records, stored by a build that
+    read only its links: no row has a date, since only the records carry
+    one. Azora's were 26 rows with no locks (30 November 2026)."""
+    rows = [c for c in chapters or [] if isinstance(c, dict)]
+    return bool(rows) and all(
+        "azorafly.com" in str(c.get("url") or "") and not c.get("published")
+        for c in rows)
+
+
+def _mark_locked(chapters, body, series_url="", entry_type=None) -> list:
+    records = _chapter_records(body)
+    if not records:
+        return chapters
+    if series_url and len(records) > len(chapters or []):
+        base = series_url.rstrip("/")
+        built = []
+        for number, (slug, created, locked) in records.items():
+            row = {"id": f"{base}/{slug}",
+                   "number": int(number) if number.is_integer() else number,
+                   "title": "", "lang": "ar",
+                   "source": urllib.parse.urlsplit(series_url).netloc,
+                   "url": f"{base}/{slug}", "group": "",
+                   "published": created,
+                   "direction": "rtl" if entry_type in _RTL_TYPES else "ltr"}
+            if locked:
+                row["locked"] = True
+            built.append(row)
+        built.sort(key=_sort_key, reverse=True)
+        return built
+    for chapter in chapters or []:
+        try:
+            record = records.get(float(chapter.get("number")))
+        except (TypeError, ValueError):
+            continue
+        if record and record[2]:
+            chapter["locked"] = True
+    return chapters
+
+
 def _site_chapters(entry, deadline, on_partial=None) -> list:
     series_url = (entry or {}).get("url") or ""
     if not series_url.startswith("http"):
@@ -502,6 +606,7 @@ def _site_chapters(entry, deadline, on_partial=None) -> list:
     except Exception:
         body = ""
     chapters = _chapters_from_html(body, series_url, entry_type) if body else []
+    chapters = _mark_locked(chapters, body, series_url, entry_type)
     if chapters:
         # **The first page is handed over before the rest are fetched.**
         # A full list is six more page fetches at a time up to
@@ -524,8 +629,9 @@ def _site_chapters(entry, deadline, on_partial=None) -> list:
         # The rest of a paginated list - see _page_urls. Only asked for
         # once the first page actually parsed as chapters, so a dead or
         # unrecognised page costs no extra requests.
-        chapters = _merged(chapters, _more_pages(body, series_url, entry_type,
-                                                 deadline))
+        chapters = _mark_locked(
+            _merged(chapters, _more_pages(body, series_url, entry_type,
+                                          deadline)), body)
     # **Few is as wrong as none.** Madara serves a couple of chapter
     # links in the page itself and the rest only from its ajax endpoint,
     # so returning early on a non-empty list gave 3asq a one-chapter
@@ -712,6 +818,18 @@ def _mangadex_id(title: str, timeout: float):
 CACHE_FILE = "reader_cache.json"
 CACHE_TTL_S = 6 * 3600
 
+# **A list borrowed from another site is current for ten minutes, not six
+# hours.** The owner, 30 November 2026: "why the Swordmaster's Youngest Son
+# I am watching using TeamX is opening from Mangadar". TeamX (olympustaff)
+# put a Cloudflare "Just a moment..." challenge in front of every page that
+# evening (403 to any client that is not a browser running its script,
+# measured), _site_chapters answered nothing, _other_site_chapters read the
+# title off MangaDar - and that list was stored under his entry exactly as
+# TeamX's own would have been, so every open for six hours read MangaDar
+# without asking TeamX at all. Borrowed lists are marked, kept briefly, and
+# the entry's own site is asked again after that.
+FALLBACK_TTL_S = 10 * 60
+
 # The parsed cache file, held in memory for the life of the process.
 #
 # It is the only thing that writes this file, so a copy in hand cannot
@@ -772,8 +890,16 @@ def _cached(key):
     import time
     store = _load_store()
     row = store.get(key)
-    if not row or time.time() - (row.get("at") or 0) > CACHE_TTL_S:
+    ttl = FALLBACK_TTL_S if row and row.get("fallback") else CACHE_TTL_S
+    if not row or time.time() - (row.get("at") or 0) > ttl:
         return None
+    chapters = row.get("chapters") or []
+    # A list read off a retired site (manga_sites.RETIRED_HOSTS) points
+    # every chapter at pages the app no longer fetches: not current.
+    if chapters and manga_sites.is_retired((chapters[0] or {}).get("url")):
+        return None
+    if _built_before_records(chapters):
+        return None     # read again: the whole list, with its locks
     return row.get("chapters")
 
 
@@ -784,11 +910,13 @@ def _cached(key):
 _store_lock = threading.Lock()
 
 
-def _store(key, chapters):
+def _store(key, chapters, fallback=False):
     import time
     with _store_lock:
         store = _load_store()
         store[key] = {"at": time.time(), "chapters": chapters}
+        if fallback:
+            store[key]["fallback"] = True
         # Bounded: this is a convenience cache, not a library.
         if len(store) > 40:
             for stale in sorted(store, key=lambda k: store[k].get("at", 0))[:len(store) - 40]:
@@ -831,7 +959,10 @@ def stale_chapters(entry):
     row = _load_store().get(key)
     if not row:
         return None
-    return row.get("chapters") or None
+    chapters = row.get("chapters") or []
+    if chapters and manga_sites.is_retired((chapters[0] or {}).get("url")):
+        return None         # a retired site's list - see _cached
+    return chapters or None
 
 
 def latest_number(entry):
@@ -896,22 +1027,36 @@ def list_chapters(entry, *, deadline=None, refresh=False,
             _store(key, chapters)
         return chapters
     chapters = []
-    try:
-        chapters = _site_chapters(entry, deadline, on_partial)
-    except Exception:
-        chapters = []
+    fallback = None
+    # A title saved from a site the app no longer asks (TeamX, see
+    # manga_sites.RETIRED_HOSTS) is read off the other sites from the
+    # start, and that list is its own now - kept the full CACHE_TTL_S,
+    # since there is no site of its own left to come back to.
+    retired = manga_sites.is_retired((entry or {}).get("url"))
+    if not retired:
+        try:
+            chapters = _site_chapters(entry, deadline, on_partial)
+        except Exception:
+            chapters = []
     if not chapters:
         try:
             chapters = _other_site_chapters(entry, deadline)
         except Exception:
             chapters = []
+        fallback = "another site" if chapters and not retired else None
     if not chapters:
         try:
             chapters = _mangadex_chapters(entry, deadline)
         except Exception:
             chapters = []
+        fallback = "MangaDex" if chapters else None
+    if fallback:
+        own = urllib.parse.urlparse(str((entry or {}).get("url") or "")).netloc
+        source = (chapters[0] or {}).get("source") or fallback
+        logs.info(f"chapter list: {own or 'its own site'} answered nothing; "
+                  f"read off {source} for {FALLBACK_TTL_S // 60} min")
     if chapters and key:
-        _store(key, chapters)
+        _store(key, chapters, fallback=bool(fallback))
     return chapters
 
 
@@ -1161,6 +1306,20 @@ def chapter_pages(chapter, deadline=None) -> dict:
         return {"pages": [], "headers": {}, "direction": direction,
                 "reason": "unreachable"}
     pages = _image_urls(body, url)
+    # **A locked chapter's page is the site's furniture, so it opens to no
+    # pages.** Measured 30 November 2026 on Azora, "My Husband and I Cannot
+    # Live in the Same World": locked 54 printed three images (the logo
+    # through a WordPress proxy, the series cover twice) and locked 48 four
+    # (the same, plus the chapter's own thumbnail under /upload/chapter/
+    # featured/) - and the owner's reader drew the 720x1030 series cover as
+    # a one-page chapter. Every Azora chapter page carries its own record
+    # (`slug:"chapter-54",number:54,...,isLocked:!0`; free 47 reads !1), so
+    # the page itself decides, which also opens a chapter unlocked since
+    # its list was read. The list's flag (_mark_locked) is the fallback for
+    # a page that prints no record.
+    own = _own_lock(body, url)
+    if own is True or (own is None and chapter.get("locked")):
+        pages = []
     # **Why there are no pages, when there are none.** Measured 6
     # September 2026 on Lava Scans: a paid chapter (the "30" in its row
     # is the coin price) and the site's "latest chapter" placeholder row
@@ -1171,7 +1330,8 @@ def chapter_pages(chapter, deadline=None) -> dict:
     reason = ""
     if not pages:
         low = body.lower()
-        reason = "locked" if any(m in low for m in _PAID_MARKERS) else "empty"
+        reason = ("locked" if chapter.get("locked")
+                  or any(m in low for m in _PAID_MARKERS) else "empty")
     return {"pages": pages, "headers": _headers(url),
             "direction": direction, "reason": reason}
 

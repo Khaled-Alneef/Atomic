@@ -2602,11 +2602,14 @@ class _WorkBridge(QObject):
     # What the title *is*, from the same record: {genres, country}. The
     # audio default reads it - see _on_meta_facts.
     meta_facts = Signal(object)
-    # TMDB's per-episode ratings for one season, when Cinemeta had
-    # none of its own. Keyed by (imdb id, season) rather than by a run:
-    # a rating belongs to the season, and the panel can be flipped to
-    # another one while the fetch is in the air.
+    # TMDB's per-episode ratings for one season. Keyed by (imdb id,
+    # season) rather than by a run: a rating belongs to the season, and
+    # the panel can be flipped to another one while the fetch is in the
+    # air.
     ratings_ready = Signal(object, object)  # (imdb, season), {number: score}
+    # The IMDb ratings index finished its first build (helpers/
+    # imdb_ratings): refill the panel so the IMDb numbers appear.
+    imdb_index_ready = Signal()
     # A torrent stream only becomes playable once the streaming server
     # has been handed its trackers, which takes a round trip (and may
     # start the server first). That cannot happen on the UI thread.
@@ -3102,6 +3105,27 @@ TILE_REST_NAME = "#cfcfcf"
 TILE_HOVER_GROUND = round(255 * 0.04)
 TILE_SHIFT_PX = 6
 TILE_MOTION_MS = 350
+# The hovered icon's growth, each side, as a share of its width: 110% in
+# all, as app.css .tile has it.
+TILE_GROW_SIDE = 0.05
+
+
+def _tile_icon_px(ratio):
+    """(rest, hovered) icon sides in **device** pixels at `ratio`.
+
+    The owner, 1 December 2026: "why does the apps and sites images blur
+    while hovering??". The hover drew the 28px tile at 110% - 35 device
+    pixels stretched to 38.5 on his 125% panel - and a stretched picture
+    is a soft one: measured offscreen (scratch h_tileblur.py, gradient
+    energy against a single LANCZOS resample to the drawn size), 1.00 at
+    rest and **0.61 hovered** at 1.25, 0.74 at 1.0, 0.56 at 1.5. Turning
+    the 6px slide off left it at 0.614, so the growth was the whole of it
+    here (QPainter already lands the slide on whole pixels). So the hover
+    has a picture of its own, cut at a whole number of device pixels and
+    grown by the same number on each side so its corner lands on the grid
+    too, and drawn 1:1 once the motion settles."""
+    rest = max(1, round(LAUNCH_ICON_PX * ratio))
+    return rest, rest + 2 * round(rest * TILE_GROW_SIDE)
 
 
 def _tile_motion(owner, on_step):
@@ -3265,10 +3289,13 @@ class _LaunchTile(QWidget):
     PAD_X = 8
     GAP = 10
 
-    def __init__(self, name, icon, note="", parent=None):
+    def __init__(self, name, icon, note="", parent=None, hover_icon=None):
         super().__init__(parent)
         self._name = name
         self._icon = icon
+        # Cut at the hovered size (_tile_icon_px), so the grown icon is
+        # drawn from its own pixels instead of the rest one stretched.
+        self._hover_icon = hover_icon
         self._note = note
         self._t = 0.0
         self.setFixedHeight(self.HEIGHT)
@@ -3309,14 +3336,35 @@ class _LaunchTile(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         height = self.height()
-        painter.translate(TILE_SHIFT_PX * t, 0)
-        # The icon, grown about its own centre.
-        side = self.ICON * (1 + 0.1 * t)
-        centre = QPointF(1 + self.PAD_X + self.ICON / 2, height / 2)
-        if self._icon is not None and not self._icon.isNull():
+        ratio = self.devicePixelRatioF() or 1.0
+        painter.translate(round(TILE_SHIFT_PX * t * ratio) / ratio, 0)
+        # The icon, grown about its own centre - on the device grid. Its
+        # box is worked out in device pixels and rounded, so at rest and
+        # once hovered the pixmap is a 1:1 blit; only the frames of the
+        # motion between are resampled (_tile_icon_px).
+        rest, grown = _tile_icon_px(ratio)
+        # **Either picture 1:1, never one scaled into the other** - "there is
+        # still blur when the hover finishes!", then "the blur is still
+        # there when removing the cursor from it!!!" (the owner, the same
+        # day). A side of rest + (grown - rest) * t resampled every frame of
+        # the curve's long tail; stepped a device pixel a side, the step
+        # between (37 of 35 -> 39 at 125%) was still neither picture, 0.64
+        # sharp for four frames each way (scratch h_qtframes.py). Two
+        # device pixels a side need no frames between, so the swap is at
+        # the curve's middle, as app.css swaps the web tile's.
+        hovered = (t >= 0.5 and self._hover_icon is not None
+                   and not self._hover_icon.isNull())
+        side = grown if hovered else rest
+        if not hovered and t > 0 and (self._hover_icon is None
+                                       or self._hover_icon.isNull()):
+            side = rest + 2 * round((grown - rest) // 2 * t)
+        left = round((1 + self.PAD_X) * ratio + (rest - side) / 2)
+        top = round((height * ratio - side) / 2)
+        icon = self._hover_icon if hovered else self._icon
+        if icon is not None and not icon.isNull():
             painter.drawPixmap(
-                QRectF(centre.x() - side / 2, centre.y() - side / 2, side, side),
-                self._icon, QRectF(self._icon.rect()))
+                QRectF(left / ratio, top / ratio, side / ratio, side / ratio),
+                icon, QRectF(icon.rect()))
         left = 1 + self.PAD_X + self.ICON + self.GAP
         right = self.width() - 1 - self.PAD_X
         if self._note:
@@ -4169,6 +4217,7 @@ class PlayerPage(GlassPage):
         self._work.meta_ready.connect(self._on_meta)
         self._work.meta_facts.connect(self._on_meta_facts)
         self._work.ratings_ready.connect(self._on_episode_ratings)
+        self._work.imdb_index_ready.connect(self._on_imdb_index_ready)
         self._work.stream_prepared.connect(self._on_stream_prepared)
         self._work.failed.connect(self._on_failed)
         # Its own slot, not _on_failed: a note is a *step* of the
@@ -5337,7 +5386,7 @@ class PlayerPage(GlassPage):
         # reason _watched_mark is: this rebuilds on every episode change
         # and every keystroke in the search box, and a season can run to
         # thirty rows.
-        self._rating_map, self._rating_label = self._season_ratings(
+        self._imdb_scores, self._tmdb_scores = self._season_ratings(
             season, list(by_number.values()))
         count = max(self._season_episode_count(season),
                     max(by_number) if by_number else 0)
@@ -5444,35 +5493,52 @@ class PlayerPage(GlassPage):
                 range(1, self._season_episode_count(season) + 1)]
 
     def _season_ratings(self, season, rows):
-        """({number: score}, label) for the season the panel is showing.
+        """({number: IMDb score}, {number: TMDB score}) for the season
+        the panel is showing - the title page's answer
+        (details.DetailsPage._season_ratings has why both, and why IMDb's
+        come from IMDb's datasets and not Cinemeta's `rating`).
 
-        The title page prints this same column, and this is deliberately
-        the same answer: one source for a whole list, Cinemeta's (IMDb's
-        numbers) when it rated most of the season and TMDB's otherwise -
-        the two scales differ by 0.4-0.6, so a column carrying some of
-        each would compare unlike things. The share test itself is
-        ratings.cinemeta_scores, shared with details._season_ratings.
+        Never opens a socket: the IMDb index is a file stat and one
+        indexed read per series, `cached_episode_ratings` reads the TMDB
+        disk index the details page usually filled a moment ago, and a
+        miss asks the network on a worker - once per (series, season) for
+        the life of the page, not once per refill. This runs on every
+        episode change and every keystroke in the panel's search box."""
+        try:
+            from helpers import imdb_ratings
+        except Exception:                               # pragma: no cover
+            return {}, {}
+        imdb = self._entry_imdb_id()
+        if not imdb:
+            return {}, {}
+        # Every refill, with one callable per page - see details: a page
+        # open past the daily refresh is redrawn with the new numbers.
+        redraw = getattr(self, "_imdb_redraw", None)
+        if redraw is None:
+            work = self._work
+            from windows.details import _emit_quietly
+            redraw = self._imdb_redraw = (
+                lambda: _emit_quietly(work.imdb_index_ready))
+        imdb_ratings.ensure(redraw)
+        imdb_map = imdb_ratings.season_ratings(imdb, season,
+                                               self._meta_videos or [],
+                                               on_ready=redraw)
+        return imdb_map, self._tmdb_season_ratings(imdb, season)
 
-        Never opens a socket: `cached_episode_ratings` reads the disk
-        index the details page usually filled a moment ago, and a miss
-        asks the network on a worker - once per (series, season) for the
-        life of the page, not once per refill. This runs on every episode
-        change and every keystroke in the panel's search box."""
+    def _on_imdb_index_ready(self):
+        if not self._closing:
+            self._fill_episode_bar()
+
+    def _tmdb_season_ratings(self, imdb, season):
+        """TMDB's ratings for one season: the cached answer at once, and
+        a background fetch when that missed or has gone stale."""
         try:
             from helpers import ratings
         except Exception:                               # pragma: no cover
-            return {}, "IMDb"
-        cine, enough = ratings.cinemeta_scores(rows)
-        if enough:
-            return cine, "IMDb"
-
-        imdb = self._entry_imdb_id()
-        if not imdb:
-            return cine, "IMDb"
-
+            return {}
         key = (imdb, int(season))
         if self._tmdb_ratings_key == key and self._tmdb_ratings:
-            return dict(self._tmdb_ratings), "TMDB"
+            return dict(self._tmdb_ratings)
         tmdb = {}
         try:
             tmdb = ratings.cached_episode_ratings(
@@ -5490,13 +5556,12 @@ class PlayerPage(GlassPage):
                 self._tmdb_ratings_asked.add(key)
                 self._spawn(self._ratings_worker, key,
                             list(self._meta_videos or []))
-            return dict(tmdb), "TMDB"
+            return dict(tmdb)
         if key not in self._tmdb_ratings_asked:
             self._tmdb_ratings_asked.add(key)
             self._spawn(self._ratings_worker, key, list(self._meta_videos or []))
-        # Nothing yet - print whatever Cinemeta did have, and let the
-        # fetch fill the rest in when it lands.
-        return cine, "IMDb"
+        # Nothing yet - the fetch fills the column in when it lands.
+        return {}
 
     def _entry_imdb_id(self):
         try:
@@ -5528,8 +5593,8 @@ class PlayerPage(GlassPage):
     def _on_episode_ratings(self, key, mapping):
         """A season's ratings landed: keep them, and redraw the panel
         only if it is still showing that season. An empty answer changes
-        nothing - whatever Cinemeta had is already drawn, and asking
-        again is what the next open is for."""
+        nothing - the IMDb column and any earlier answer are already
+        drawn, and asking again is what the next open is for."""
         if self._closing or not mapping:
             return
         if key == self._tmdb_ratings_key and dict(mapping) == self._tmdb_ratings:
@@ -5643,15 +5708,14 @@ class PlayerPage(GlassPage):
             # white with the hover, as the launcher's names do.
             card.light(label, title_style)
         column.addWidget(label)
-        # The episode's own rating, beside the date - the same line the
-        # title page's list carries (details._fill_episode_rows), and the
-        # owner's ask of 10 September 2026 for this panel. An unrated
-        # episode shows nothing rather than a zero, and the label names
-        # whose number it is: Cinemeta's are IMDb's, the fallback is
-        # TMDB's own scale.
-        from windows.details import _episode_rating
-        stars = _episode_rating(getattr(self, "_rating_map", {}).get(number),
-                                getattr(self, "_rating_label", "IMDb"))
+        # The episode's own ratings, beside the date - the same line the
+        # title page's list carries (details._fill_episode_rows): IMDb's
+        # left of TMDB's (the owner's ask, 5 December 2026), each named,
+        # and one with no number left out rather than printed as zero.
+        from windows.details import episode_ratings_text
+        stars = episode_ratings_text(
+            (getattr(self, "_imdb_scores", None) or {}).get(number),
+            (getattr(self, "_tmdb_scores", None) or {}).get(number))
         meta_line = date_text or stars
         if date_text and stars:
             meta_line = f"{date_text}   ·   {stars}"
@@ -10234,6 +10298,20 @@ class PlayerPage(GlassPage):
                     corners.release()
                 except RuntimeError:
                     pass
+            # The statistics panel's poll is a QTimer wired to a nested
+            # `refresh` closure - the shape rules/ui.md, "A self-running
+            # Qt object never calls a lambda", traced to python313
+            # +0x6955b: between this deleteLater and the delete, a
+            # collection can free the closure and the timer's next tick
+            # calls it. Stopped here, while it is alive (4 December 2026,
+            # found reading the panel; the fault was not reproduced on
+            # this panel itself).
+            stats_timer = getattr(panel, "stats_timer", None)
+            if stats_timer is not None:
+                try:
+                    stats_timer.stop()
+                except RuntimeError:
+                    pass
             panel.deleteLater()
         self.setFocus()
 
@@ -11482,6 +11560,17 @@ class PlayerPage(GlassPage):
             return f"even ({round(ratio)}/frame)"
         return f"UNEVEN ({ratio:.2f}/frame)"
 
+    def _mpv_surface(self):
+        """(width, height) of the surface mpv draws into, in device
+        pixels, or None. `osd-dimensions` is a node map - read by
+        subscript, which the out-of-process proxy answers whole."""
+        try:
+            dims = self.handle["osd-dimensions"]
+            surface = (int(dims["w"]), int(dims["h"]))
+        except Exception:
+            return None
+        return surface if surface[0] > 0 and surface[1] > 0 else None
+
     def _mpv_choice(self, name, default="N/A"):
         """A property this binding hands back as an option *description*
         rather than a value.
@@ -11545,9 +11634,24 @@ class PlayerPage(GlassPage):
         # the label was wrong.
         display = self._mpv_number("estimated-display-fps")
         vsync = self._mpv_number("vsync-ratio")
+        resolution = (f"{int(width)}x{int(height)}"
+                      if width and height else "-")
+        # **The file's size, and what it is drawn on when that differs**
+        # - 4 December 2026, his friend's "showing the video on 1916 x
+        # 1080 not 1920" on a 24-inch 1920x1080 panel. This row is mpv's
+        # `width`/`height`: the decoded size of the release itself, which
+        # no window or display scale can move (measured the same night on
+        # a 1920x1080 panel at 125%: mpv's own window 1920x1080 in full
+        # screen, the same as the client area windowed). Some web
+        # releases are cut to 1916 wide, and the row read as if the app
+        # were drawing short. `osd-dimensions` is mpv's surface in device
+        # pixels, so naming it beside the file says which number is
+        # which.
+        surface = self._mpv_surface()
+        if resolution != "-" and surface and surface != (int(width), int(height)):
+            resolution += f" · shown on {surface[0]}x{surface[1]}"
         return {
-            "resolution": (f"{int(width)}x{int(height)}"
-                           if width and height else "-"),
+            "resolution": resolution,
             "fps": f"{fps:.2f}" if fps else "-",
             "display": f"{display:.0f} Hz" if display else "-",
             # Rounded, because mpv hands this over as a raw double and
@@ -11899,7 +12003,13 @@ class PlayerPage(GlassPage):
                         if found), None)
             icon = images.thumbnail_or_avatar(
                 art, label, (LAUNCH_ICON_PX, LAUNCH_ICON_PX))
-            tile = _LaunchTile(label, icon, note)
+            # The hovered picture, cut at its own size (_tile_icon_px):
+            # its device side over the ratio is the logical size that
+            # images.tile_size rounds back to exactly that many pixels.
+            hover_side = _tile_icon_px(images.device_ratio())[1] / images.device_ratio()
+            hover_icon = images.thumbnail_or_avatar(
+                art, label, (hover_side, hover_side))
+            tile = _LaunchTile(label, icon, note, hover_icon=hover_icon)
             if missing:
                 tile.setToolTip("No longer on disk:\n" + "\n".join(missing))
             if tab == "games":

@@ -245,10 +245,12 @@ class _Signals(QObject):
     # by title - run, the imdb id ("" = nothing matched well
     # enough). See DetailsPage._on_resolved_id.
     resolved_id = Signal(int, str)
-    # A season's episode ratings from TMDB, when Cinemeta had none -
-    # run, (imdb_id, season) key, {episode_number: score}. See
-    # DetailsPage._on_episode_ratings.
+    # A season's episode ratings from TMDB - run, (imdb_id, season) key,
+    # {episode_number: score}. See DetailsPage._on_episode_ratings.
     episode_ratings = Signal(int, object, object)
+    # The IMDb ratings index finished its first build (helpers/
+    # imdb_ratings): redraw the list so the IMDb column fills in.
+    imdb_index_ready = Signal()
     # A just-saved entry's downloaded cover: entry id, data file, the
     # cover URL it came from ("" when the entry already knew it), local
     # path. Crossed back so the storage write happens on the UI thread
@@ -381,11 +383,10 @@ def _meta_worker(signals, run, imdb_id, content_type, drawn=False):
 def _episode_ratings_worker(signals, run, imdb_id, season, videos):
     """TMDB's per-episode ratings for one season, off the UI thread.
 
-    Never raises - lookup_pool workers die silently. Cinemeta carries a
-    real per-episode rating for some series and the string "0" for every
-    episode of others (Attack on Titan, House of the Dragon), and TMDB
-    is the second source for exactly those. Cached on disk per series by
-    ratings.py, so a season already fetched costs no request."""
+    Never raises - lookup_pool workers die silently. Printed right of
+    IMDb's number on every row (DetailsPage._season_ratings). Cached on
+    disk per series by ratings.py, so a season already fetched costs no
+    request."""
     mapping = {}
     try:
         from helpers import ratings
@@ -869,6 +870,26 @@ def _episode_rating(value, source="IMDb") -> str:
     return f"{source} {score:g}"
 
 
+def episode_ratings_text(imdb_score, tmdb_score) -> str:
+    """"IMDb 8.2   ·   TMDB 8.5" for one episode, IMDb on the left (the
+    owner's ask, 5 December 2026), either one left out when it has no
+    number. One implementation for the title page's list and the
+    player's episode panel, so the two print the same line."""
+    parts = [_episode_rating(imdb_score, "IMDb"),
+             _episode_rating(tmdb_score, "TMDB")]
+    return "   ·   ".join(part for part in parts if part)
+
+
+def _emit_quietly(signal):
+    """Emit from another thread, for a page that may have gone: a
+    deleted signal source raises RuntimeError, which is no one's
+    problem."""
+    try:
+        signal.emit()
+    except RuntimeError:
+        pass
+
+
 def _pretty_date(value) -> str:
     """`Jul 25, 2026` out of an ISO stamp, or the raw text if it will not
     parse - a wrong-looking date is more honest than a hidden one."""
@@ -940,8 +961,11 @@ def _badge(text, kind) -> QLabel:
     # white slabs down a long chapter list. It is an outline, the way
     # the redesign's other states are; UPCOMING keeps its green, which
     # means something.
+    # LOCKED is an outline in DANGER: a chapter the site sells, which the
+    # app cannot open (chapter_source._mark_locked).
     colours = {"watched": (theme.TEXT_MUTED, "transparent", CHIP_EDGE),
-               "upcoming": (theme.ON_ACCENT, theme.SUCCESS, theme.SUCCESS)}
+               "upcoming": (theme.ON_ACCENT, theme.SUCCESS, theme.SUCCESS),
+               "locked": (theme.DANGER, "transparent", theme.DANGER)}
     fg, bg, border = colours[kind]
     label = QLabel(text)
     label.setStyleSheet(
@@ -1532,6 +1556,7 @@ class DetailsPage(GlassPage):
         self._signals.site_resolved.connect(self._on_site_resolved)
         self._signals.resolved_id.connect(self._on_resolved_id)
         self._signals.episode_ratings.connect(self._on_episode_ratings)
+        self._signals.imdb_index_ready.connect(self._on_imdb_index_ready)
 
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -3183,32 +3208,58 @@ class DetailsPage(GlassPage):
         self._expect_list()
 
     def _season_ratings(self, season, rows):
-        """(( {number: score}, label ) for this season's rows.
+        """({number: IMDb score}, {number: TMDB score}) for this season.
 
-        **One source for the whole season, never mixed within a list.**
-        Cinemeta's numbers are IMDb's; TMDB's differ by 0.4-0.6, so a
-        list carrying some of each would compare unlike things. Cinemeta
-        wins the season when it actually rated most of it; otherwise
-        TMDB, fetched once in the background and remembered. TMDB coming
-        back empty (Bleach: Thousand-Year Blood War has its own sparse
-        TMDB entity) falls back to whatever Cinemeta did have, so a
-        season is never left blank when a real rating exists somewhere."""
-        from helpers import ratings
-        # The share test itself lives in ratings.cinemeta_scores, because
-        # the player's episode panel prints the same column and a second
-        # copy of it here is how the two would drift.
-        cine, enough = ratings.cinemeta_scores(rows)
-        if enough:
-            return cine, "IMDb"
+        **Both, side by side, IMDb on the left** - the owner's ask of 5
+        December 2026, replacing one source per season (Cinemeta's when
+        it rated most of the season, TMDB's otherwise). Each column is
+        labelled with its own name on every row, so two scales on one
+        line are two named numbers, not one mixed column.
+
+        IMDb's numbers come from IMDb's datasets (helpers/imdb_ratings),
+        never from Cinemeta's `rating` any more: measured that day,
+        Cinemeta agreed with IMDb's current number on 0 of Breaking Bad's
+        62 rated episodes (pilot 7.7 against 9.1) and rates no anime.
+        TMDB's are fetched once in the background and remembered."""
+        from helpers import imdb_ratings
 
         imdb = (self.entry.get("imdb_id")
                 or (self._meta or {}).get("imdb_id") or "").strip()
         if not imdb:
-            return cine, "IMDb"
+            return {}, {}
 
+        # No socket here: a file stat and, per series, one indexed read.
+        # With no index, or a day-old one, a build is started and the
+        # list is redrawn when it lands (_on_imdb_index_ready) - asked on
+        # every draw, so a page left open past the daily refresh gets
+        # the new numbers too. One callable per page: `ensure` keeps a
+        # callable once, so the keystrokes that redraw this list queue
+        # one redraw, not one each.
+        redraw = getattr(self, "_imdb_redraw", None)
+        if redraw is None:
+            signals = self._signals
+            redraw = self._imdb_redraw = (
+                lambda: _emit_quietly(signals.imdb_index_ready))
+        imdb_ratings.ensure(redraw)
+        # `redraw` again: a season IMDb files as one long one (One Piece)
+        # is placed by TVmaze's order, built on a worker the first time.
+        imdb_map = imdb_ratings.season_ratings(imdb, season, self._videos,
+                                               on_ready=redraw)
+        return imdb_map, self._tmdb_season_ratings(imdb, season)
+
+    def _on_imdb_index_ready(self):
+        if self._closed or self._source_pick is not None or self._is_reading:
+            return
+        self._fill_episode_rows()
+
+    def _tmdb_season_ratings(self, imdb, season):
+        """TMDB's ratings for one season: what is cached at once, and a
+        background fetch (once per series and season per page) when that
+        missed or has gone stale."""
+        from helpers import ratings
         key = (imdb, season)
         if self._tmdb_ratings_key == key and self._tmdb_ratings:
-            return dict(self._tmdb_ratings), "TMDB"
+            return dict(self._tmdb_ratings)
 
         # An instant answer off the disk cache (no socket), then the
         # network in the background if that missed. Asked once per
@@ -3232,14 +3283,13 @@ class DetailsPage(GlassPage):
                 lookup_pool.submit_watched(
                     _episode_ratings_worker, self._signals, self._run, imdb,
                     season, list(self._videos))
-            return dict(tmdb), "TMDB"
+            return dict(tmdb)
         if key not in self._tmdb_ratings_asked:
             self._tmdb_ratings_asked.add(key)
             lookup_pool.submit_watched(_episode_ratings_worker, self._signals,
                                self._run, imdb, season, list(self._videos))
-        # Nothing yet - show Cinemeta's if it had any, and let the
-        # fetch fill the rest in when it lands.
-        return cine, "IMDb"
+        # Nothing yet - the fetch fills the column in when it lands.
+        return {}
 
     def _on_episode_ratings(self, run, key, mapping):
         """A season's TMDB ratings arrived: keep them and redraw the
@@ -3248,7 +3298,7 @@ class DetailsPage(GlassPage):
         if run != self._run or self._closed:
             return
         if not mapping:
-            return          # TMDB had nothing; the Cinemeta draw stands
+            return          # TMDB had nothing; the draw stands
         if key == self._tmdb_ratings_key and dict(mapping) == self._tmdb_ratings:
             return          # a refresh of a hit that changed nothing
         self._tmdb_ratings = dict(mapping)
@@ -3272,7 +3322,7 @@ class DetailsPage(GlassPage):
                 None, lambda: self._start_episode(None, None)))
             self._panel_note.setVisible(False)
             return
-        rating_map, rating_label = self._season_ratings(season, rows)
+        imdb_scores, tmdb_scores = self._season_ratings(season, rows)
         shown = 0
         builders = []
         for video in rows:
@@ -3314,16 +3364,13 @@ class DetailsPage(GlassPage):
             # READ on the chapter rows.
             badge = ("upcoming", "UPCOMING") if upcoming else (
                 ("watched", "DONE") if watched else None)
-            # The episode's own rating, beside the date. Cinemeta
-            # carries it per video already - measured 59/59 on House of
-            # the Dragon and 373/373 on Bleach - so this is free: no
-            # request, no second source that could disagree with the
-            # list it is printed on. "0" is Cinemeta's way of saying
-            # unrated (every behind-the-scenes row carries it), and an
-            # unrated episode shows nothing rather than a zero.
+            # The episode's own ratings beside the date, IMDb's left of
+            # TMDB's (the owner's ask, 5 December 2026); either one that
+            # is missing is left out rather than printed as a zero.
             meta_line = _pretty_date(video.get("firstAired")
                                      or video.get("released"))
-            stars = _episode_rating(rating_map.get(number), rating_label)
+            stars = episode_ratings_text(imdb_scores.get(number),
+                                         tmdb_scores.get(number))
             if stars:
                 meta_line = f"{meta_line}   ·   {stars}" if meta_line else stars
             builders.append(
@@ -3373,9 +3420,14 @@ class DetailsPage(GlassPage):
             # No per-chapter score and no per-chapter control - see the
             # episode rows for the ask that moved both to the title.
             meta = chapter_published(chapter)
+            # A chapter the site sells says so (chapter_source._mark_locked);
+            # DONE wins on one already read.
+            badge = (("watched", "DONE") if read
+                     else ("locked", "LOCKED") if chapter.get("locked")
+                     else None)
             builders.append(
                 lambda t=title, d=meta,
-                b=(("watched", "DONE") if read else None),
+                b=badge,
                 n=number: self._row_card(
                     t, d, b,
                     lambda n=n: self._read(n),
