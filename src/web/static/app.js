@@ -483,6 +483,34 @@ function hostMessage(ev) {
     } finally { forwardedWheel = false; }
   }
   if (m.rail) setRail(m.rail);
+  /* The outgoing half, in this document: the host shows the next page
+     underneath and lets this one go once SWEEP_OUT_MS has passed
+     (main._show_page). On the compositor, so the Qt thread loading the
+     next page cannot make it stutter - measured, the Qt-painted picture
+     it replaces got 21-24 frames in its run while the next page loaded,
+     with 5-18px steps. */
+  if (m.sweepout) {
+    if (!REDUCED_MOTION) {
+      page.style.setProperty('--sweepout', (m.sweepout > 0 ? -1 : 1) *
+                             Math.round(Math.min(innerWidth * 0.06, 140)) + 'px');
+      page.classList.remove('pagein', 'sweepin', 'sweeppre');
+      void page.offsetWidth;
+      page.classList.add('sweepout');
+    }
+  }
+  if (m.sweepnow) {
+    if (drawnRoute !== null) sweepWhenSeen(m.sweepnow);
+    else sweepHint = { dir: m.sweepnow > 0 ? 1 : -1, at: performance.now() };
+  }
+  if (m.sweep) {
+    // Landed after the draw it was meant for: sweep that draw now.
+    if (lastArriveAt && performance.now() - lastArriveAt < 250) {
+      lastArriveAt = 0;
+      sweepNow(m.sweep);
+    } else {
+      sweepHint = { dir: m.sweep > 0 ? 1 : -1, at: performance.now() };
+    }
+  }
   // Escape, while the reader's Apps & Websites menu is down
   // (web_reader._escape_pressed).
   if (m.launcher === 'close' && launcherClose) launcherClose();
@@ -1743,16 +1771,132 @@ let drawnRoute = null;
 let drawQuiet = false;
 let drawArrive = false;
 
+/* **Pages sweep in the dock's direction** - the owner, 10 December 2026:
+   "make the pages them selves also sweep on changing". The host says which
+   way (+1: the new page is to the right on the dock, so it comes in from
+   the right). Two paths:
+   - a section change on the same page (Movies -> Anime): `m.sweep`, sent
+     before the route draws, so it is usually waiting as a hint; one that
+     lands just after the draw it was meant for sweeps that draw.
+   - a page the host has just built: `m.sweepnow`, sent the moment the
+     host *shows* it (main._show_page's landed). Not earlier, and that is
+     measured: the page is kept hidden under the old page's fade, so a
+     sweep started with its first draw ran unseen - filmed on the source
+     tree, the cards were in place on the first visible frame. If nothing
+     has drawn yet, the hint sweeps the first draw instead.
+   A hint is good for SWEEP_HINT_MS, so a stale one never sweeps a later,
+   unrelated draw. */
+const SWEEP_HINT_MS = 1500;
+/* How long a page the host has just shown is held at the sweep's start
+   before it runs. Filmed on the source tree, 10 December 2026: the shown
+   page's first frame on screen came 167ms after the old page's fade
+   landed, while the document already called itself visible and had run
+   its animation frames 5ms in - so no signal in here marks the moment,
+   and a sweep started on one had spent most of itself unseen (rows 16px
+   from home at their first visible frame, of a 115px run). */
+const SWEEP_SEEN_DELAY_MS = 170;
+let sweepHint = null;
+let lastArriveAt = 0;
+
+function sweepNow(dir) {
+  if (REDUCED_MOTION) return;
+  page.classList.remove('pagein', 'sweepin');
+  page.style.setProperty('--sweep', (dir > 0 ? 1 : -1) * Math.round(Math.min(innerWidth * 0.06, 140)) + 'px');
+  void page.offsetWidth;                   // restart the one-shot animation
+  page.classList.add('sweepin');
+}
+
+/* **Started on the first frames that are actually seen.** The host shows a
+   built page the moment the old one's fade lands, and filmed on the source
+   tree the page's first visible frame came 220ms after that - Chromium
+   producing a frame for a window that has just been shown. A sweep started
+   on the message had spent most of its 420ms in that gap and arrived ~12px
+   from home. So the content is held at the sweep's start (`sweeppre`)
+   and the run begins after the document is visible and has had two
+   animation frames, which Chromium does not run for a window it is not
+   showing. The wait is logged, so his log says what it cost. */
+/* The page is shown under the old page's fade (main._show_page) and draws
+   behind it, built with `sweepready` in its URL (web_pages.ready_from): its
+   draws are held at the sweep's start until `sweepnow`, which then runs at
+   once - the page is already on screen, so there is no first-frame wait to
+   cover (SWEEP_SEEN_DELAY_MS is for a page that was not readied). */
+let sweepHeld = 0;
+(function () {
+  // A page built to be shown under the old page's fade (web_pages.ready_from).
+  const m = /[?&]sweepready=(-?1)/.exec(location.search);
+  if (m && !REDUCED_MOTION_EARLY()) {
+    sweepHeld = +m[1];
+  }
+})();
+function REDUCED_MOTION_EARLY() {
+  return matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+function sweepWhenSeen(dir) {
+  if (REDUCED_MOTION) return;
+  const asked = performance.now();
+  if (sweepHeld) {
+    sweepHeld = 0;
+    requestAnimationFrame(function () {
+      page.classList.remove('sweeppre');
+      sweepNow(dir);
+      tellHost({ action: 'diag', what: 'sweep in', waited: Math.round(performance.now() - asked),
+                 visible: document.visibilityState, readied: true });
+    });
+    return;
+  }
+  page.style.setProperty('--sweep', (dir > 0 ? 1 : -1) * Math.round(Math.min(innerWidth * 0.06, 140)) + 'px');
+  page.classList.remove('pagein', 'sweepin');
+  page.classList.add('sweeppre');
+  const go2 = function () {
+    setTimeout(function () {
+      requestAnimationFrame(function () {
+        page.classList.remove('sweeppre');
+        sweepNow(dir);
+        tellHost({ action: 'diag', what: 'sweep in', waited: Math.round(performance.now() - asked),
+                   visible: document.visibilityState });
+      });
+    }, SWEEP_SEEN_DELAY_MS);
+  };
+  if (document.visibilityState === 'hidden') {
+    const seen = function () {
+      if (document.visibilityState === 'hidden') return;
+      document.removeEventListener('visibilitychange', seen);
+      go2();
+    };
+    document.addEventListener('visibilitychange', seen);
+  } else {
+    go2();
+  }
+}
+
+function takeSweep() {
+  const hint = sweepHint;
+  sweepHint = null;
+  return (hint && performance.now() - hint.at < SWEEP_HINT_MS) ? hint.dir : 0;
+}
+
 function beginDraw(route, quiet) {
   drawQuiet = !!quiet;
   drawArrive = !quiet && route !== drawnRoute;
   // A page drawn into the same document over another (a search, a tab
-  // inside a page) cross-fades in; the very first draw is the shell's
-  // own page transition and is left to it.
-  if (drawArrive && drawnRoute !== null) {
-    page.classList.remove('pagein');
+  // inside a page) cross-fades in - or sweeps, when the host said which
+  // way (above). The very first draw of a page the host has just built
+  // sweeps too when it carries a hint; without one it is left to the
+  // shell's own transition.
+  const dir = drawArrive ? takeSweep() : 0;
+  if (sweepHeld && drawArrive) {
+    // Readied under the fade: the first draw stays at the sweep's start.
+    page.style.setProperty('--sweep', sweepHeld * Math.round(Math.min(innerWidth * 0.06, 140)) + 'px');
+    page.classList.remove('pagein', 'sweepin');
+    page.classList.add('sweeppre');
+  } else if (dir) {
+    sweepNow(dir);
+    lastArriveAt = 0;
+  } else if (drawArrive && drawnRoute !== null) {
+    page.classList.remove('pagein', 'sweepin');
     void page.offsetWidth;                 // restart the one-shot animation
     page.classList.add('pagein');
+    lastArriveAt = performance.now();
   }
   drawnRoute = route;
   Promise.resolve().then(function () { drawQuiet = false; drawArrive = false; });
@@ -3608,7 +3752,9 @@ async function go(route, opts) {
   try {
     const sided = ['saved', 'history', 'schedule'].indexOf(route) >= 0;
     data = await (await fetch('/api/' + route +
-                              (sided ? '?tab=' + sideTab : ''))).json();
+                              (sided ? '?tab=' + sideTab : '') +
+                              (route === 'saved' && savedSub[sideTab]
+                                ? '&sub=' + encodeURIComponent(savedSub[sideTab]) : ''))).json();
   } catch (err) {
     page.appendChild(el('div', 'empty', 'could not load'));
     return;
@@ -3883,6 +4029,13 @@ async function go(route, opts) {
     return;
   }
 
+  if (data.kind === 'saved') {
+    savedListInto(page, data);
+    applyFilter(page);
+    sayRender(route, performance.now() - routeAt, (data.rows || []).length);
+    return;
+  }
+
   page.dataset.cardstyle = data.cardstyle || '';
   sectionsInto(page, data.sections || []);
   refreshGenres(page);
@@ -4025,9 +4178,14 @@ function moreInto(parent, data) {
   }
   const bar = el('div', 'mtabs sheettabs');
   parent.appendChild(bar);
-  if (data.collection) {
-    sectionsInto(parent, [{ title: 'Part of a Collection', style: 'collections',
-                            key: 'collection', rows: [data.collection] }]);
+  /* Every collection the film is in - its own series, then the franchises
+     (the owner, 10 December 2026: "it is ok for one movie to be on several
+     collections like Spiderman"). */
+  const colls = data.collections || (data.collection ? [data.collection] : []);
+  if (colls.length) {
+    sectionsInto(parent, [{ title: colls.length === 1 ? 'Part of a Collection'
+                                   : 'Part of ' + colls.length + ' Collections',
+                            style: 'collections', key: 'collection', rows: colls }]);
   }
   const grid = el('div', 'grid sheetgrid');
   parent.appendChild(grid);
@@ -5173,6 +5331,268 @@ function scheduleInto(parent, data) {
    object for both meant leaving a page mid-selection carried the picks
    onto the other. Both are cleared by go(). */
 let savedState = { selecting: false, picked: new Set() };
+
+/* ---- Saved as numbered lists (10 December 2026) -------------------
+   The owner: "change the whole saved page design I want it to be like the
+   collection page as a list and numbered, I want you to make it draggable
+   to re-sort and always when added to list make it on the bottom of the
+   list, and add on the Watch tab on the saved page more inside tabs on the
+   mid like the collection and movies tabs on the movies page".
+
+   One list per inner tab (server SAVED_SUBTABS), drawn in the collection
+   page's row (.cfilm), in the file's own order - a save appends, so a new
+   title is the bottom row. A drag moves the row live under the pointer and
+   the drop writes the move (server _saved_move: storage.move_entry, or
+   film_collections.move_saved), then renumbers in place: nothing is
+   redrawn, so the list does not jump. The Filter's status ticks and Select
+   work on these rows as they did on the cards (data-pid, data-ptitle,
+   data-pstatus, .spick). */
+let savedSub = { watch: '', read: '' };
+let savedHomeOpen = false;
+const HOME_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none"' +
+  ' stroke="currentColor" stroke-width="1.9" stroke-linecap="round"' +
+  ' stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/>' +
+  '<path d="M5 10.5V20h14v-9.5"/><path d="M9.5 20v-6h5v6"/></svg>';
+
+/* **Show on Home, per tab, by status** - the owner, 10 December 2026: "add
+   a check box to show at home page the options should be same as the right
+   click list, and when let us say the Watching is checked it means that
+   anything on the movies or anime or Manga or whatever page the user is on
+   should be showed on home page". One tick per status of this tab (the
+   right-click menu's list); each tick writes at once (server
+   _home_statuses_set) and Home follows through helpers.changes. */
+function savedHomePanel(data) {
+  const panel = el('div', 'homepick');
+  panel.appendChild(el('span', 'hlabel', 'Show on Home:'));
+  const on = new Set(data.homestatuses || data.statuses || []);
+  (data.statuses || []).forEach(function (status) {
+    const label = el('label', 'htick');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = on.has(status);
+    box.addEventListener('change', function () {
+      if (box.checked) on.add(status); else on.delete(status);
+      const keep = (data.statuses || []).filter(function (x) { return on.has(x); });
+      fetch('/api/home_statuses?sub=' + encodeURIComponent(data.sub) +
+            '&statuses=' + encodeURIComponent(keep.join('|')));
+    });
+    label.appendChild(box);
+    label.appendChild(el('span', null, status));
+    panel.appendChild(label);
+  });
+  return panel;
+}
+
+function savedSubTabs(data) {
+  const bar = el('div', 'mtabs subtabs');
+  (data.subtabs || []).forEach(function (t) {
+    const pill = el('button', 'pill2' + (t.key === data.sub ? ' on' : ''), t.label);
+    pill.addEventListener('click', function () {
+      if (t.key === data.sub) return;
+      savedSub[data.tab] = t.key;
+      go('saved');
+    });
+    bar.appendChild(pill);
+  });
+  return bar;
+}
+
+function savedListInto(parent, data) {
+  savedSub[data.tab] = data.sub;
+  /* The inner tabs sit on the Filter button's line - the owner, 10
+     December 2026: "make the tabs lower (on the filter button level)". */
+  const bar = parent.querySelector('.filterrow');
+  if (bar && (data.subtabs || []).length) {
+    bar.classList.add('withsub');
+    bar.appendChild(savedSubTabs(data));
+    const pick = bar.querySelector('.selbtn');
+    const homeBtn = el('button', 'pill2 homebtn' + (savedHomeOpen ? ' on' : ''));
+    // The sidebar's own Home house (rail_anim "home"), not the ⌂ glyph -
+    // the owner, 10 December 2026: "change the home icon on the Show on
+    // Home button!".
+    homeBtn.innerHTML = HOME_SVG;
+    homeBtn.appendChild(el('span', null, 'Show on Home'));
+    homeBtn.title = "Which of this tab's statuses Home shows";
+    const panel = savedHomePanel(data);
+    panel.hidden = !savedHomeOpen;
+    homeBtn.addEventListener('click', function () {
+      savedHomeOpen = !savedHomeOpen;
+      homeBtn.classList.toggle('on', savedHomeOpen);
+      panel.hidden = !savedHomeOpen;
+    });
+    bar.insertBefore(homeBtn, pick || null);
+    bar.parentNode.insertBefore(panel, bar.nextSibling);
+  }
+  const list = el('div', 'cfilms slist');
+  const rows = data.rows || [];
+  if (!rows.length) {
+    parent.appendChild(el('div', 'empty', 'Nothing saved here yet.'));
+    return;
+  }
+  rows.forEach(function (row) { list.appendChild(savedRow(row, data, list)); });
+  parent.appendChild(list);
+}
+
+function savedRenumber(list) {
+  let i = 0;
+  list.querySelectorAll('.srow').forEach(function (r) {
+    i += 1;
+    const n = r.querySelector('.n');
+    if (n) n.textContent = (i < 10 ? '0' : '') + i;
+  });
+}
+
+function savedRow(row, data, list) {
+  const coll = row.kind === 'collection';
+  const item = reveal(el('div', 'cfilm srow'), 'arrive');
+  item.dataset.pid = row.id || '';
+  item.dataset.ptitle = (row.title || '').trim().toLowerCase();
+  item.dataset.psite = '1';
+  if (row.status) item.dataset.pstatus = row.status;
+  /* **Left of the number is the handle, and a click there opens nothing**
+     - the owner, 10 December 2026: "increase the hitbox of the drag button
+     and any click left of the number should not enter the ep/ch list at
+     all". The grip is iPhone's three dashes, and its zone is the row's
+     whole height from the edge to the number. */
+  const left = el('div', 'sleft');
+  const grip = el('span', 'sgrip', '');
+  left.title = 'Drag to move';
+  left.appendChild(grip);
+  left.appendChild(el('span', 'n', row.no || ''));
+  item.appendChild(left);
+  // The cover sits in a holder that draws the line down to the next
+  // row's cover (app.css .scov::after) - his "a line between each cover
+  // image on each row connected to the next row".
+  const cov = el('span', 'scov');
+  const img = el('img');
+  img.width = 46; img.height = 68;
+  img.alt = '';
+  lazyArt(img, row.cover || '', 46);
+  if (!coll) askForCover(img, row);
+  cov.appendChild(img);
+  item.appendChild(cov);
+  const words = el('div', 'fw');
+  words.appendChild(el('div', 'ft', row.title || ''));
+  let sub;
+  if (coll) {
+    sub = [row.meta, row.progress ? (row.next ? 'Film ' + row.next.no + ' next' : '') : '',
+           row.progress ? row.progress.watched + ' of ' + row.progress.total + ' watched' : '']
+      .filter(Boolean).join('  ·  ');
+  } else {
+    // The row's meta already leads with the number when it has one
+    // (server _row), so it is said once: "Ch 311", not "Ch 311 · Ch 311".
+    sub = (row.meta && row.progress && row.meta.indexOf(row.progress) >= 0)
+      ? row.meta : [row.progress, row.meta].filter(Boolean).join('  ·  ');
+  }
+  words.appendChild(el('div', 'fs', sub));
+  item.appendChild(words);
+  const right = el('div', 'fr');
+  if (row.status) right.appendChild(el('span', 'flabel', row.status));
+  const canPlay = coll ? !!row.next : !!row.resume;
+  if (canPlay && !savedState.selecting) {
+    const go2 = el('button', 'pill2 ftick', '▶  Continue');
+    go2.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (coll) playFilm(row.next);
+      else tellHost({ action: 'open', mode: 'continue', kind: row.kind || 'title',
+                      id: row.id || '', title: row.title || '',
+                      type: row.type || '', url: row.url || '' });
+    });
+    right.appendChild(go2);
+  }
+  item.appendChild(right);
+
+  if (savedState.selecting) {
+    const picked = savedState.picked.has(row.id);
+    item.classList.add('picking');
+    if (picked) item.classList.add('picked');
+    const mark = el('div', 'spick' + (picked ? ' on' : ''));
+    left.insertBefore(mark, left.firstChild);
+    grip.remove();
+    left.title = '';
+    item.addEventListener('click', function () {
+      const on = savedState.picked.has(row.id);
+      if (on) savedState.picked.delete(row.id);
+      else savedState.picked.add(row.id);
+      item.classList.toggle('picked', !on);
+      mark.classList.toggle('on', !on);
+      if (page && page._savedSync) page._savedSync();
+    });
+    return item;
+  }
+
+  left.addEventListener('click', function (e) { e.stopPropagation(); });
+  item.addEventListener('click', function () {
+    if (coll) { openCollection(row.id); return; }
+    tellHost({ action: 'open', kind: row.kind || 'title',
+               id: row.id || '', title: row.title || '',
+               type: row.type || '', url: row.url || '',
+               poster: row.art || row.cover || '', imdb: row.imdb || '' });
+  });
+  if (!coll) {
+    item.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      tellHost({ action: 'saved', do: 'menu', id: row.id || '',
+                 title: row.title || '', status: row.status || '',
+                 x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+  }
+
+  /* The drag. The row follows the pointer through the list (upper half of
+     a row: before it, lower half: after it), and the drop sends where it
+     landed as storage's "onto" - the id that held that place before the
+     drag, which move_in_list turns back into exactly this position. */
+  item.draggable = true;
+  item.addEventListener('dragstart', function (e) {
+    e.dataTransfer.setData('text/plain', row.id || '');
+    e.dataTransfer.effectAllowed = 'move';
+    list._dragFrom = Array.prototype.map.call(list.querySelectorAll('.srow'),
+                                              function (r) { return r.dataset.pid; });
+    list._dragging = item;
+    setTimeout(function () { item.classList.add('dragging'); }, 0);
+  });
+  item.addEventListener('dragover', function (e) {
+    const moving = list._dragging;
+    if (!moving || moving === item) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const box = item.getBoundingClientRect();
+    const after = e.clientY > box.top + box.height / 2;
+    const at = after ? item.nextSibling : item;
+    if (at !== moving && moving.nextSibling !== at) {
+      list.insertBefore(moving, at);
+      // The numbers follow the slot as it moves, so the dashed frame reads
+      // the place it will take (measured mid-drag: it still said 01 at the
+      // fourth row until the drop).
+      savedRenumber(list);
+    }
+  });
+  item.addEventListener('drop', function (e) { e.preventDefault(); });
+  item.addEventListener('dragend', function () {
+    item.classList.remove('dragging');
+    const before = list._dragFrom || [];
+    list._dragging = null;
+    list._dragFrom = null;
+    const now = Array.prototype.map.call(list.querySelectorAll('.srow'),
+                                         function (r) { return r.dataset.pid; });
+    const at = now.indexOf(row.id);
+    const from = before.indexOf(row.id);
+    if (at < 0 || from < 0 || at === from) return;
+    savedRenumber(list);
+    fetch('/api/saved_move?tab=' + encodeURIComponent(data.tab) +
+          '&sub=' + encodeURIComponent(data.sub) +
+          '&moved=' + encodeURIComponent(row.id) +
+          '&target=' + encodeURIComponent(before[at]))
+      .then(function (r) { return r.json(); })
+      .then(function (answer) {
+        tellHost({ action: 'diag', what: 'saved moved', sub: data.sub,
+                   from: from + 1, to: at + 1, ok: !!(answer && answer.ok) });
+        if (!answer || !answer.ok) go(currentRoute(), { quiet: true });
+      })
+      .catch(function () { go(currentRoute(), { quiet: true }); });
+  });
+  return item;
+}
 let shelfState = { sort: '', selecting: false, picked: new Set() };
 
 /* **A sort he picks is kept.** The owner, 8 October 2026: "the order I
@@ -5968,6 +6388,34 @@ function savedSelectInto(parent, data) {
   strip.appendChild(all);
   const bin = el('button', 'binbtn', '');            // Delete
   bin.title = 'Remove the picked titles from Saved';
+  /* **Change Status for everything picked** - the owner, 10 December
+     2026: "when selected add change status to make it watching or to be
+     watched or whatever". The side's statuses, the right-click menu's
+     list; not on Collections, whose status is read off its films. */
+  if (data.kind === 'saved' && data.sub !== 'collections') {
+    const change = el('select', 'statusbox');
+    change.appendChild(el('option', null, 'Change Status'));
+    change.options[0].value = '';
+    (data.statuses || []).forEach(function (st) {
+      const opt = el('option', null, st);
+      opt.value = st;
+      change.appendChild(opt);
+    });
+    change.addEventListener('change', function () {
+      const status = change.value;
+      const ids = Array.from(savedState.picked);
+      if (!status || !ids.length) { change.value = ''; return; }
+      fetch('/api/saved_status?tab=' + encodeURIComponent(data.tab || 'watch') +
+            '&status=' + encodeURIComponent(status) +
+            '&ids=' + encodeURIComponent(ids.join('|')))
+        .then(function () {
+          savedState.selecting = false;
+          savedState.picked.clear();
+          go(currentRoute(), { quiet: true });
+        });
+    });
+    strip.appendChild(change);
+  }
   bin.disabled = n === 0;
   bin.addEventListener('click', function () {
     // Qt owns the question and the write - it is several entries out of

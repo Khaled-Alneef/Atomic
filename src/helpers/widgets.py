@@ -3168,8 +3168,37 @@ class PageFade(QWidget):
     page eases from 74 to 17 over ~250ms, ground, and the new page rises
     in from ~430ms and is whole by ~900ms."""
 
-    def __init__(self, parent, picture, duration_ms, on_done=None):
+    # How far the old page sweeps as it fades, as a share of the width -
+    # the outgoing half of the page sweep (the owner, 10 December 2026:
+    # "make the pages them selves also sweep on changing"). The incoming
+    # half is the new document's own (app.js sweepNow).
+    SWEEP_SHARE = 0.08
+    # **The fade hands over at 85%, not at the ground.** The page coming in
+    # is already drawn under this window (main._show_page), so waiting for
+    # the old picture's last 15% only showed near-black: filmed on a clock
+    # shared with the sampler, the new content started 58-117ms after the
+    # old page had reached the ground. Landing here, the old page's last
+    # trace and the new page's sweep meet.
+    HANDOVER_AT = 0.85
+
+    def __init__(self, parent, picture, duration_ms, on_done=None, sweep=0):
         super().__init__(parent)
+        # +1: the new page is to the right, so the old one leaves to the left.
+        self._sweep = 1 if sweep > 0 else (-1 if sweep < 0 else 0)
+        # **A native window of its own, so the new page can be shown under
+        # it** (main._show_page). Measured 10 December 2026 on a clock
+        # shared with the screen sampler: with the new page kept hidden
+        # until the fade landed, its first frame on screen came ~210ms after
+        # - every page change sat on bare ground that long, then slid in,
+        # which was his "laggy". A web page is a native window and paints
+        # over anything non-native, so only a native fade can stay on top
+        # of a page that is already shown and drawing behind it.
+        #
+        # Making this native makes the window's central widget native too
+        # (WA_DontCreateNativeAncestors did not stop it - measured), and a
+        # web view placed before that sits 48px low from then on; so main
+        # makes one before the first page is built (_warm_page_fade).
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -3186,6 +3215,18 @@ class PageFade(QWidget):
         # the first third and lets it go through the middle.
         self._tween = SmoothTween(self, self._apply, duration_ms,
                                   on_done=self._finish, curve=ease_in_out_sine)
+        # **Stepped on the display's refresh, not a timer** - the owner, 10
+        # December 2026: "the animation is lagging not smoothly going".
+        # Filmed per frame on the tween's QTimer, the outgoing page's steps
+        # ran 14, 11, 5, 12, 5, 6, 6, 9, 17, 6, 17, 7px with frames 7-20ms
+        # apart - positions computed when the timer fired, shown whenever
+        # the next refresh came. The scrolling made the same move for the
+        # same reason (_Momentum: half the judder). The tween stays as the
+        # fallback where the vblank clock is not available.
+        self._duration_ms = float(max(1, int(duration_ms)))
+        self._ticker = None
+        self._t0 = 0.0
+        self._handed = False
 
     @staticmethod
     def capture(widget):
@@ -3226,11 +3267,43 @@ class PageFade(QWidget):
             self._on_done = on_done
         if not self.isVisible():
             self.cover()
+        ticker = _vblank_ticker_for_use()
+        if ticker is not None:
+            self._ticker = ticker
+            self._t0 = vblank_now()
+            ticker.tick.connect(self._vtick)
+            ticker.acquire()
+            return
         self._tween.start(0.0, 1.0)
+
+    def _vtick(self):
+        """One refresh: the position for the instant this frame is drawn
+        for (vblank_now), so equal time gives equal travel."""
+        if self._ticker is None:
+            return
+        fraction = min(1.0, max(0.0, (vblank_now() - self._t0) * 1000.0 / self._duration_ms))
+        self._apply(ease_in_out_sine(fraction))
+        if fraction >= 1.0 and self._ticker is not None:
+            self._stop_clock()
+            self._finish()
+
+    def _stop_clock(self):
+        self._tween.stop()
+        ticker, self._ticker = self._ticker, None
+        if ticker is not None:
+            try:
+                ticker.tick.disconnect(self._vtick)
+            except Exception:
+                pass
+            ticker.release()
 
     def _apply(self, fraction):
         self._amount = float(fraction)
         self.update()
+        if self._amount >= self.HANDOVER_AT and not self._handed:
+            self._handed = True
+            self._stop_clock()
+            self._finish()
 
     def _finish(self):
         done, self._on_done = self._on_done, None
@@ -3244,14 +3317,20 @@ class PageFade(QWidget):
             done()
 
     def stop(self):
-        self._tween.stop()
+        self._stop_clock()
         self._finish()
 
     def paintEvent(self, event):
         started = time.perf_counter()
         painter = QPainter(self)
         if self._picture is not None and not self._picture.isNull():
-            painter.drawPixmap(self.rect(), self._picture)
+            shift = -self._sweep * self._amount * self.width() * self.SWEEP_SHARE
+            if shift:
+                painter.fillRect(self.rect(), self._ground)
+                painter.drawPixmap(self.rect().translated(int(round(shift)), 0),
+                                   self._picture)
+            else:
+                painter.drawPixmap(self.rect(), self._picture)
             veil = QColor(self._ground)
             veil.setAlphaF(max(0.0, min(1.0, self._amount)))
             painter.fillRect(self.rect(), veil)

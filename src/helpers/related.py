@@ -381,19 +381,20 @@ def similar_reading(entry, skip=()):
     return out
 
 
-def collection_of(entry):
-    """(collection row, films) for a film in one, or (None, [])."""
+def collections_of(entry):
+    """Every collection a film is in, its own series first and then the
+    franchises (Spider-Man: Homecoming is in three) - [] for anything else.
+    A film no known collection holds is sent to TMDB behind the answer."""
     if _kind(entry) not in ("movie", "movies"):
-        return None, []
+        return []
     imdb = str(entry.get("imdb_id") or "")
     try:
         from . import film_collections as fc
-        cid = fc._film_index().get(imdb)
-        if not cid:
+        rows = [fc.get(r["id"]) for r in fc.collections_of(imdb)]
+        rows = [r for r in rows if r and r.get("parts")]
+        if not rows:
             fc._learn_some([imdb])
-            return None, []
-        row = fc.get(cid)
-        return row, list((row or {}).get("parts") or [])
+        return rows
     except Exception:
-        logs.exception("Could not find the title's collection")
-        return None, []
+        logs.exception("Could not find the title's collections")
+        return []

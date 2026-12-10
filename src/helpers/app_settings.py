@@ -106,6 +106,75 @@ def set_hide_sections_from_discover(enabled: bool):
 
 
 
+def get_home_statuses() -> dict:
+    """Which statuses of each Saved tab Home shows - the owner, 10 December
+    2026: "add a check box to show at home page the options should be same
+    as the right click list, and when let us say the Watching is checked it
+    means that anything on the movies or anime or Manga or whatever page
+    the user is on should be showed on home page". Saved tab key (movies,
+    series, anime, collections, manga, ...) -> the statuses ticked. A tab
+    not in here shows everything, which is what Home did before this."""
+    value = _load().get("home_statuses")
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def set_home_statuses(tab: str, statuses):
+    data = _load()
+    mine = data.get("home_statuses")
+    mine = dict(mine) if isinstance(mine, dict) else {}
+    mine[str(tab)] = [str(s) for s in statuses]
+    data["home_statuses"] = mine
+    storage.save(SETTINGS_FILE, data)
+
+
+def get_dock_nav() -> bool:
+    """The pages in a dock along the window's bottom (helpers/bottom_dock)
+    instead of the sidebar - the owner, 10 December 2026: "I want to change
+    the whole sidebar to make it at the bottom like the task bar". On by
+    default because he asked for the change; Preferences can put the
+    sidebar back, which is still built either way."""
+    return bool(_load().get("dock_nav", True))
+
+
+def set_dock_nav(enabled: bool):
+    data = _load()
+    data["dock_nav"] = bool(enabled)
+    storage.save(SETTINGS_FILE, data)
+
+
+SIDEBAR_SECTION_KEYS = ("saved", "schedule", "history")
+
+
+def get_sidebar_sections() -> list:
+    """Which of Saved, Schedule and History sit at the foot of the sidebar,
+    above Downloads, instead of beside the search field - each on its own.
+
+    The owner, 10 December 2026, first: "add on the settings an option on
+    Preferences to move the upper buttons (Saved, schedule, history) to the
+    sidebar on the bottom!", and the same evening: "separate the saved
+    history and schedule to be shown individually on the sidebar or not!".
+    The first build's single switch (`sections_in_sidebar`, all three) is
+    read as all three if it is still in the file. None by default: the bar
+    is where they have been since 26 August 2026."""
+    data = _load()
+    keys = data.get("sidebar_sections")
+    if isinstance(keys, list):
+        return [k for k in SIDEBAR_SECTION_KEYS if k in keys]
+    return list(SIDEBAR_SECTION_KEYS) if data.get("sections_in_sidebar") else []
+
+
+def set_sidebar_section(key: str, in_sidebar: bool):
+    data = _load()
+    keys = set(get_sidebar_sections())
+    if in_sidebar:
+        keys.add(str(key))
+    else:
+        keys.discard(str(key))
+    data["sidebar_sections"] = [k for k in SIDEBAR_SECTION_KEYS if k in keys]
+    data.pop("sections_in_sidebar", None)
+    storage.save(SETTINGS_FILE, data)
+
+
 def get_fullscreen_on_startup() -> bool:
     """Whether an Atomic started by Windows' own startup entry opens full
     screen instead of maximized.

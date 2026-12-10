@@ -1314,3 +1314,185 @@ other watchings"): the film he stopped in, or the next once it is watched
 (`film_collections.current_films`), as a transient Movie entry placed by the
 History row of the film he touched last (`_placed_as`), and Continue plays it
 (`hero.film`). Left to the saved entry when the film is also saved.
+
+## Saved is numbered lists in his own order (10 December 2026)
+
+His ask: Saved "like the collection page as a list and numbered ...
+draggable to re-sort and always when added to list make it on the bottom",
+with inner tabs Movies / Series / Anime / Collections and Manga / Manhwa /
+Manhua / Novels centred on the Watch | Read line (`server.SAVED_SUBTABS`;
+"Other" appears only when a reading entry has that type, so nothing falls
+off the page). The order **is the file's**: `save_to_library` appends, a drop
+is `storage.move_entry` (`/api/saved_move`), a collection's is its key's
+place in collections.json `saved` (`film_collections.move_saved`). Status is a
+word on the row now, not a group; the Filter's status ticks and Select still
+work on the rows. The drag moves the row live and renumbers in place - no
+redraw. Driven in headless Edge over CDP (a real intercepted drag): row 01 to
+04, the order the same after a fresh fetch. **A CDP drag needs a dragEnter
+before its dragOvers**, or nothing on the page moves - the first run read as
+a broken drag and was the test. Not driven on the frozen build: the rig has
+no input that can start an HTML5 drag (rule 14 rules out SendInput).
+
+**His second pass on Saved, the same day.** Rows 20px apart with a 2px line
+from each cover down to the next (`.scov::after`, 41px = both paddings and
+the border); iPhone's three-dash grip; a dead zone `.sleft` from the row's
+edge through the number that never opens the title (it picks the row in
+Select mode); the inner tabs on the Filter row; per-tab **Show on Home**
+status ticks (`app_settings.home_statuses`, unset = every status, read by
+`server._on_home` and Continue Collections); **Change Status** in Select mode
+(`/api/saved_status`, the side's statuses; not on Collections, whose status
+is read off its films); Completed sorted to the bottom of every Saved list
+and of Home's Watching/Reading rows (stable). Preferences' Saved, Schedule
+and History ticks, **one each** (his next word: "separate the saved history
+and schedule to be shown individually"; `app_settings.get_sidebar_sections`,
+the first build's single `sections_in_sidebar` read as all three) put each
+ticked one in a row above Downloads on every bar and take it off the bar
+(`main.apply_sections_placement`, `TitleBar.set_sections_shown(keys)`); the
+holder beside the field keeps at least the bell's width, or the field sat
+43px right of centre (974 against 960 after, on a 1920px window). Photographed
+on the frozen build: Select with Change Status, a click on a grip and a number
+opening nothing, the Preferences tick landing live. Not driven: the Change
+Status dropdown's native popup (harnessed instead), and the HTML5 drag.
+The landing place of a drag is the dragged row itself, wearing a dashed
+outline with its contents at 22% (his "a hover frame like a cutted boarders
+to the place dragging to"); an outline, so nothing shifts when the drag
+starts, and the numbers renumber live as it moves. Photographed mid-drag in
+headless Edge - and a CDP drag needs **several** dragOvers per position, or
+the frame never leaves the first row (one per position measured no move).
+
+## The pages are a dock along the bottom (10 December 2026)
+
+His ask: *"change the whole sidebar to make it at the bottom like the task
+bar, and when hovered the buttons show the name under it and make the icon
+have the same animations"*. `helpers/bottom_dock` is a 74px strip under the
+body in the window's own layout (never over a page: a WebView2 page paints
+over any non-native sibling), with every sidebar row in nav_config's blocks
+and his order, thin rules between blocks, then whichever of Saved /
+Schedule / History Preferences moves down, Downloads (with its count) and
+Settings (with the update dot). Icons are rail_anim's at the sidebar's
+340ms ramp and the gear's 1000ms turn; on hover the icon lifts 8px, a tile
+washes in and the name fades in under it; the page on screen is white with
+a short bar under it. Preferences, "Show the pages in a bar at the bottom"
+(`app_settings.get_dock_nav`, on by default) puts the sidebar back - it is
+still built, only hidden (rule 11 says removing it is his call).
+**The rig cannot hover it**: a posted WM_MOUSEMOVE did not make Qt enter the
+button (testing.md: a hover reads his real pointer), so the hover states
+were rendered from the real paint code with `grab()` on the Windows platform
+(the offscreen platform has no fonts and drew the names as boxes), and the
+dock itself, a press and the lit icon were photographed on the frozen build.
+**A hover check in paintEvent must fire once, never per frame** (his report
+the same evening: the names "get stuck after the hover and may be super
+slow to fade"). The dock's first build called `_leave()` from every paint
+while the pointer was outside, and `_leave` restarts the fade from where it
+stands while the fade's own tick asks for the next paint - so the clock
+never advanced: measured on the real button, frozen at 0.236 for 3s, three
+of three. A `_hovering` flag makes the guard fire once, and a 120ms check of
+the real pointer while hovered (`_watch`) lets go of a Leave that never
+came. After: 0.195-0.197s against LABEL_MS 200, and 0.30s with no Leave
+sent at all. `main._MotionIconButton` restarts its non-snapping (gear)
+unwind the same way on every paint; that is the hidden sidebar's, not
+changed here.
+**The dock's icons move as the rail's did, and the mark sweeps** (his next
+asks: "make the games controller icon move slowly to the back like before,
+also add a sweep animation when changing the page in the icons"). A page
+icon's story is linear both ways at RAIL_HOVER_MS for the distance left and
+eased only when drawn - main._RailMotion's arrangement; SmoothTween's own
+ease-out had made the return fast-then-slow. Games back in 0.355s, holding
+the pose for its first frames; Apps 0.909s (x2.6, as on the rail). The page
+mark is the dock's, under the buttons: leading edge 240ms, trailing 420ms,
+so it stretches across the gap (209px at its widest, Home to Websites) and
+lands on the target at 415ms; the new icon lights over 160ms (RAIL_ACTIVE_MS).
+Rendered mid-sweep from the real paint code (`grab()`, WA_DontShowOnScreen).
+**An animation started by a navigation runs on a frame-capped clock** (his
+report: "still not showing the sweep!"). Filmed on the frozen build with
+sampler.py over the mark's strip during a real dock press: the screen did
+not change for 804-833ms while the page was built, and on a wall clock the
+first frame after it showed the mark half way there and 170px wide - only
+the gathering half was ever seen. The mark's own ticker now advances at most
+MARK_STEP_S (20ms) per tick, so a stall pauses it, and both edges ease in
+and out (300/480ms) - on ease-out the leading edge had covered 58% in its
+first four frames. After, the same press: the mark leaves Home, stretches
+to 387px and lands on Games over 64 distinct frames (30 before). The page
+build's 0.8s stall itself is unchanged. Anything else that animates on a
+press that also builds a page (SmoothTween is wall-clock) will lose its
+start the same way.
+
+**Pages sweep, and the dock is small until reached for** (his asks: "make
+the pages them selves also sweep on changing, and make the bar goes so small
+when not hovering on it"). A page change is a shared-axis sweep in the dock's
+direction (`main._sweep_between`, nav order): the outgoing page's picture in
+widgets.PageFade slides SWEEP_SHARE (8%) of the width while it fades; the
+incoming document slides in 6% (at most 140px) from the other side. A page
+the host builds gets `sweepnow` when main shows it (`landed`) - not with its
+first draw, which runs while the page is hidden under the fade (filmed: the
+cards were home on the first visible frame) - and holds at the start for
+SWEEP_SEEN_DELAY_MS (170): the shown page's first frame on screen came 167ms
+after the fade landed while the document already said visible and ran rAF
+5ms in, so no in-page signal marks it. A section change on the same page
+(Movies -> Anime, Saved -> Schedule) sends `sweep` before the hash changes.
+Filmed after, frozen build: Saved's rows from x=217 to 58 over ~330ms;
+source: Schedule's headings from the left edge home. **The dock** rests at
+24px (icons 14px, the mark 10x2) in a 24px strip the layout keeps, and is a
+native window over that strip (`WA_NativeWindow`, `WA_DontCreateNativeAncestors`)
+so it can grow to 74px over the page on hover (~150ms), shrinking 120ms
+after the pointer leaves, over 150ms (0.25s in all; it was 0.64s and he
+asked for faster) (a 120ms real-pointer check covers a lost Leave).
+Rig traps: a posted move grows it and its pointer check (his real pointer
+is elsewhere) shrinks it again within ~0.5s, so photograph within 0.25s;
+a posted click does not reach the native dock at all - drive page changes
+from the title bar's buttons. And a launch on a deleted copy starts a
+fresh, empty data folder with the first-run screen: re-copy first.
+**The small-until-hovered dock was taken back out at his word** ("tur it
+back remove the hover thing", the same night): COMPACT_*, the grow/shrink
+tweens, the pointer watch, the native window and main's `_dock_room` are
+gone, and the dock is a strip in the window's layout again - 62px since his next
+word ("decrease its height a bit"; 74 before), the icon's hover lift 7px,
+the hover tile 4px in from top and bottom, the page mark 7px under the icon. The page
+sweep, the icons' hover and their names, and the sweeping mark stay. If a
+dock over the page is ever wanted again, the two facts it cost: it must be a
+native window to lie over a WebView2 page, and the rig can neither hover it
+nor click it once it is.
+
+## A page change overlaps its halves (10 December 2026)
+
+His report: *"the moving between pages seems laggy make it smooth!"*. Measured
+on a clock shared between the app (`page change:` log line, perf_counter
+marks) and sampler.py (which now saves its own `t0`; QueryPerformanceCounter
+is system-wide): covering took ~30ms and building ~35ms - not the lag. The
+lag was **~240ms of bare ground between the old page's fade and the new
+page's first frame** (the new page was hidden until the fade landed and then
+needed ~200ms to present), plus a one-frame ground flash on the first change.
+
+Now: PageFade is a **native window**, the new page is **shown under it** as
+soon as it is built (built with `sweepready` in its URL - `tell` cannot
+reach a document that has not loaded, measured False - so its draws are
+held at the sweep's start), the fade **hands over at 85%** (HANDOVER_AT)
+and `sweepnow` starts the slide at once (3-5ms). Frozen build after: dark
+frames 1-2 (from a ~240ms run), new page rising from 381-405ms (from
+620-635ms), no stall over 30ms on a second change.
+
+**Making PageFade native makes the window's central widget native**,
+WA_DontCreateNativeAncestors or not, and a web view placed before that sits
+48px low for good (read off the window tree: Home's Edge window 144-1018
+over the dock, presses landing on the page). So `main._warm_page_fade`
+makes one before the first page is built. And never `winId()` an alien
+widget to warm it - that creates every ancestor natively too.
+
+**Both halves of a page change run on Chromium's compositor** (his next
+report: "the animation is lagging not smoothly going"). Measured per frame
+(scratchpad motion.py: each frame's x-offset against the first and last by
+profile correlation): the incoming sweep stepped 12, 10, 9, 7, 7 ... at
+8-10ms, but the Qt-painted PageFade picture stepped 5-18px with frames 8-25ms
+apart - the next page loads on the same thread, and the fade got 21-24 frames
+in its run (47-51 before the new page loaded under it). The vblank ticker did
+not fix that. So between two web pages the old page **slides itself out**
+(`sweep_out` -> app.js `sweepout`, 260ms ease-in, main.SWEEP_OUT_MS) above the
+new one, which is built held (`sweepready`) and shown beneath, and the window
+hides the old page when it has run. After, frozen build: out 0,1,1,3,3,4,6,7,
+8,9,11,15...91 at ~8ms, one 17ms ground frame, in 101,83,72,63... at ~8ms.
+PageFade (native, vblank-stepped) remains only for a page that is not a web
+page. **Stacking traps, each measured**: a page's host and Edge window live
+under the page's own native window, so stacking hosts changes nothing; and
+Qt's `stackUnder` does not move native windows at all (its platform half
+only repaints) - `raise_()` on the old page plus SetWindowPos of the new page
+under it is what works.

@@ -130,6 +130,22 @@ def _search(title: str, timeout: int) -> list:
     return [manga for _, manga in scored[:_MAX_CANDIDATES]]
 
 
+def publication_status(title: str, timeout: int = 8):
+    """MangaDex's word on whether a title's publication has ended -
+    "ongoing", "completed", "hiatus" or "cancelled" - for the best strict
+    title match (_search), or None when nothing matches or the request
+    fails. helpers/auto_complete asks it once, when the newest chapter on
+    a saved reading entry's list is marked read. Never raises."""
+    try:
+        found = _search(title, timeout)
+    except Exception:
+        return None
+    if not found:
+        return None
+    status = (found[0].get("attributes") or {}).get("status")
+    return str(status).strip().lower() if status else None
+
+
 def fetch_cover_url(title: str, timeout: int = 8):
     """MangaDex's own cover art for a title, or None.
 

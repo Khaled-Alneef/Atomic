@@ -32,6 +32,20 @@ by hand, and a saved film whose status is Completed counts too. A film
 watched before 9 December 2026 carries none of those - it reads unwatched
 until ticked.
 
+**Franchises are collections too, and a film may sit in several.** The
+owner, 10 December 2026: *"add a larger collections like Marvel and all of
+their movies and the order to watch, it is ok for one movie to be on
+several collections like Spiderman"*. TMDB keeps no such collection (its
+are one series each), and its MCU keyword measured 81 films of which 38 are
+features - so `franchise_seed` is a list written by hand, in watch order
+(make_franchise_seed.py holds the order and says why), with ids
+`f-<key>`. A franchise is never sorted by date and never re-listed from
+TMDB: only its films' own records are asked again (`_refresh_franchise`),
+so an announced film's date, poster and IMDb id stay current. Where a film
+is held by more than one collection, every one of them counts it
+(`_film_collections`) - Spider-Man: Homecoming moves the MCU, Spider-Man
+and Spider-Man (Avengers) at once.
+
 Everything here fails soft: a lookup that cannot finish costs a collection
 in a list, never a page.
 """
@@ -54,6 +68,8 @@ NONE_TTL_S = 30 * 24 * 3600
 # to 500 titles and a first launch must not queue all of them at once.
 LEARN_PER_DRAW = 20
 
+FRANCHISE_PREFIX = "f-"
+
 _lock = threading.RLock()
 _seed_rows = None
 _asked = set()          # collection ids refreshed this session
@@ -62,6 +78,10 @@ _learning = set()       # imdb ids looked up this session
 
 def _now() -> float:
     return time.time()
+
+
+def is_franchise(cid) -> bool:
+    return str(cid or "").startswith(FRANCHISE_PREFIX)
 
 
 def short_name(name) -> str:
@@ -144,6 +164,19 @@ def _seed() -> dict:
                                   "fetched_at": 0}
         except Exception:
             logs.exception("The collection seed could not be read")
+        try:
+            from . import franchise_seed
+            for raw in franchise_seed.ROWS:
+                key, name, order, poster, backdrop, votes, parts = raw
+                cid = FRANCHISE_PREFIX + str(key)
+                rows[cid] = {"id": cid, "name": str(name), "order": str(order),
+                             "franchise": True, "poster": str(poster or ""),
+                             "backdrop": str(backdrop or ""),
+                             "votes": int(votes or 0),
+                             "parts": [_part(p) for p in parts],
+                             "fetched_at": 0}
+        except Exception:
+            logs.exception("The franchise seed could not be read")
         _seed_rows = rows
     return _seed_rows
 
@@ -154,6 +187,8 @@ def _load() -> dict:
         data = {}
     data.setdefault("collections", {})
     data.setdefault("films", {})
+    if not isinstance(data.get("franchise_films"), dict):
+        data["franchise_films"] = {}
     if not isinstance(data.get("saved"), dict):
         data["saved"] = {}
     return data
@@ -171,11 +206,30 @@ def all_rows() -> list:
     this machine has fetched since."""
     with _lock:
         seed = _seed()
+        data = _load()
         rows = dict(seed)
-        for cid, row in _load()["collections"].items():
-            if isinstance(row, dict) and row.get("parts"):
+        for cid, row in data["collections"].items():
+            if (isinstance(row, dict) and row.get("parts")
+                    and not is_franchise(cid)):
                 rows[str(cid)] = _with_genres(row, seed.get(str(cid)))
+        fresh = data["franchise_films"]
+        for cid, row in seed.items():
+            if row.get("franchise"):
+                rows[cid] = _franchise_row(row, fresh)
     return sorted(rows.values(), key=lambda r: -int(r.get("votes") or 0))
+
+
+def _franchise_row(row, fresh) -> dict:
+    """A franchise as shipped, with each film's record as this machine last
+    fetched it laid over it (`_refresh_franchise`). The order and the films
+    are always the seed's: a copy on disk can never re-order a franchise."""
+    if not fresh:
+        return row
+    parts = [dict(p, **fresh[str(p["tmdb"])]) if str(p["tmdb"]) in fresh else p
+             for p in row["parts"]]
+    stamp = max((float(fresh.get(str(p["tmdb"]), {}).get("fetched_at") or 0)
+                 for p in row["parts"]), default=0)
+    return dict(row, parts=parts, fetched_at=stamp)
 
 
 def _with_genres(row, seeded):
@@ -203,28 +257,51 @@ def get(cid):
     if not key:
         return None
     with _lock:
-        row = _load()["collections"].get(key) or _seed().get(key)
+        data = _load()
+        if is_franchise(key):
+            row = _seed().get(key)
+            row = _franchise_row(row, data["franchise_films"]) if row else None
+        else:
+            row = data["collections"].get(key) or _seed().get(key)
     if row is None:
         return None
     if _now() - float(row.get("fetched_at") or 0) > REFRESH_S and key not in _asked:
         _asked.add(key)
-        _queue(_refresh_worker, key)
+        _queue(_refresh_franchise if is_franchise(key) else _refresh_worker, key)
     return row
 
 
-def _film_index() -> dict:
-    """imdb id -> collection id, for every film the known collections hold,
-    plus what `_learn` has answered."""
+def _film_collections() -> dict:
+    """imdb id -> every collection id holding that film: TMDB's own
+    collection first (the series it is part of), then the franchises,
+    biggest first - plus what `_learn` has answered."""
     index = {}
-    for row in all_rows():
+    rows = all_rows()
+    for row in sorted(rows, key=lambda r: bool(r.get("franchise"))):
         for part in row.get("parts") or []:
             if part.get("imdb"):
-                index.setdefault(part["imdb"], str(row["id"]))
+                held = index.setdefault(part["imdb"], [])
+                if str(row["id"]) not in held:
+                    held.append(str(row["id"]))
     with _lock:
         for imdb, answer in _load()["films"].items():
             if isinstance(answer, list) and answer and answer[0]:
-                index.setdefault(imdb, str(answer[0]))
+                held = index.setdefault(imdb, [])
+                if str(answer[0]) not in held:
+                    held.insert(0, str(answer[0]))
     return index
+
+
+def _film_index() -> dict:
+    """imdb id -> the one collection that is the film's own series (TMDB's
+    where there is one), for callers that want a single answer."""
+    return {imdb: cids[0] for imdb, cids in _film_collections().items() if cids}
+
+
+def collections_of(imdb) -> list:
+    """Every known collection holding this film, its own series first."""
+    rows = {str(r["id"]): r for r in all_rows()}
+    return [rows[c] for c in _film_collections().get(str(imdb or ""), []) if c in rows]
 
 
 # ---- his films -------------------------------------------------------
@@ -307,6 +384,26 @@ def set_saved(cid, on) -> bool:
     return True
 
 
+def move_saved(moved, target) -> bool:
+    """Saved's drag for a collection: `moved` takes `target`'s place in the
+    order he keeps them (the `saved` dict's own order, which set_saved
+    appends to - so a new one is always at the bottom). Same "onto" rule
+    as storage.move_in_list."""
+    moved, target = str(moved or ""), str(target or "")
+    with _lock:
+        data = _load()
+        keys = list(data["saved"])
+        if moved not in keys or target not in keys or moved == target:
+            return False
+        down = keys.index(moved) < keys.index(target)
+        keys.remove(moved)
+        keys.insert(keys.index(target) + (1 if down else 0), moved)
+        data["saved"] = {k: data["saved"][k] for k in keys}
+        _save(data)
+    _bump()
+    return True
+
+
 def saved_status(st) -> str:
     """A saved collection's place in Saved's groups, from its films: every
     released film watched is Completed, one watched is Watching, none is
@@ -321,14 +418,16 @@ def continuing() -> list:
     touched last first - Home's row. Films he has opened that no known collection
     holds are sent to TMDB behind the answer (`_learn`)."""
     watched, opened = _film_marks()
-    index = _film_index()
+    index = _film_collections()
     rows = {str(r["id"]): r for r in all_rows()}
     unknown = [i for i in sorted(opened, key=lambda k: opened[k], reverse=True)
                if i not in index]
     _learn_some(unknown)
     keep = saved()
     out = []
-    for cid in ({index[i] for i in list(opened) + list(watched) if i in index}
+    # Every collection a film he touched is in - a film in a franchise and
+    # its own series moves both (the owner, 10 December 2026).
+    for cid in ({c for i in list(opened) + list(watched) for c in index.get(i, ())}
                 | set(keep)):
         row = rows.get(cid)
         if row is None:
@@ -359,9 +458,28 @@ def current_films() -> list:
     watched, opened = _film_marks()
     today = time.strftime("%Y-%m-%d")
     out = []
-    for row, st in continuing():
+    # **A slide per run of films, not per collection holding them.** A film
+    # in its own series and two franchises (Spider-Man: Homecoming) would
+    # otherwise put three slides on the banner for one evening's watching,
+    # and an MCU marathon one for the MCU and one each for Iron Man, Captain
+    # America and Captain Marvel. So the collections are taken furthest-in
+    # first (on a tie the smaller, which is the film's own series), and one
+    # whose touched films an earlier pick already holds adds no slide:
+    # watching the MCU in order shows the MCU's next film; watching only the
+    # Iron Man films shows Iron Man 3.
+    taken, covered = [], set()
+    ranked = sorted(continuing(), key=lambda rs: (-rs[1]["watched"],
+                                                  len(rs[0].get("parts") or ())))
+    for row, st in ranked:
         if not (st["watched"] or st["last"]):
             continue
+        touched = {p.get("imdb") for p in row.get("parts") or ()
+                   if p.get("imdb") in watched or p.get("imdb") in opened}
+        if touched and touched <= covered:
+            continue
+        covered |= touched
+        taken.append((row, st))
+    for row, st in taken:
         parts = row.get("parts") or []
         last = max(parts, key=lambda p: opened.get(p.get("imdb"), ""), default=None)
         if (last is not None and opened.get(last.get("imdb"))
@@ -374,7 +492,12 @@ def current_films() -> list:
             # the slide: a next film he has never opened has no row of its own
             # and would sort behind everything, off the end of the banner.
             out.append((row, film, last or film))
-    return out
+    seen, unique = set(), []
+    for item in out:
+        if item[1]["imdb"] not in seen:
+            seen.add(item[1]["imdb"])
+            unique.append(item)
+    return unique
 
 
 def _epoch(stamp) -> float:
@@ -447,6 +570,8 @@ def _fetch_collection(cid) -> dict:
 
 def _store(row) -> bool:
     """Keep a fetched collection; True when its films changed."""
+    if is_franchise(row.get("id")):
+        return False
     with _lock:
         data = _load()
         key = str(row["id"])
@@ -474,6 +599,50 @@ def _refresh_worker(cid):
         if len(row["parts"]) >= 1 and _store(row):
             logs.info(f"collections: {short_name(row['name'])} now lists "
                       f"{len(row['parts'])} films")
+            _bump()
+    except Exception as error:
+        logs.info(f"collections: refresh of {cid} failed ({type(error).__name__})")
+
+
+def _refresh_franchise(cid):
+    """A franchise opened with an old copy: its films' own records again -
+    only those not out yet or missing an IMDb id or a runtime, which is
+    where a date moves, a poster arrives or an id is filed. Its order and
+    its films stay the seed's (see the module docstring)."""
+    try:
+        row = _seed().get(str(cid))
+        if row is None:
+            return
+        with _lock:
+            fresh = dict(_load()["franchise_films"])
+        today = time.strftime("%Y-%m-%d")
+        changed = 0
+        for part in _franchise_row(row, fresh)["parts"]:
+            if released(part, today) and part.get("imdb") and part.get("runtime"):
+                continue
+            try:
+                film = _get(f"/movie/{int(part['tmdb'])}")
+            except Exception:
+                continue
+            new = {"title": str(film.get("title") or part["title"]),
+                   "date": str(film.get("release_date") or part["date"]),
+                   "poster": str(film.get("poster_path") or part["poster"]),
+                   "imdb": str(film.get("imdb_id") or part["imdb"]),
+                   "runtime": int(film.get("runtime") or part["runtime"] or 0),
+                   "fetched_at": _now()}
+            if any(new[k] != part.get(k) for k in new if k != "fetched_at"):
+                changed += 1
+            fresh[str(part["tmdb"])] = new
+        # Every film stamped, the ones that needed nothing included, so the
+        # franchise reads as fresh for REFRESH_S.
+        for part in row["parts"]:
+            fresh.setdefault(str(part["tmdb"]), {})["fetched_at"] = _now()
+        with _lock:
+            data = _load()
+            data["franchise_films"].update(fresh)
+            _save(data)
+        if changed:
+            logs.info(f"collections: {row['name']} - {changed} film(s) updated")
             _bump()
     except Exception as error:
         logs.info(f"collections: refresh of {cid} failed ({type(error).__name__})")

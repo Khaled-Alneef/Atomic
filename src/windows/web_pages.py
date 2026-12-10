@@ -242,6 +242,28 @@ def start_at(route):
     _START_ROUTE = str(route or "") or None
 
 
+_READY_FROM = 0
+
+
+def ready_from(direction):
+    """Build the next page already held at the sweep's start (app.js reads
+    `sweepready` off its URL): it is shown under the old page's fade before
+    its document has loaded, and `tell` cannot reach a page that has not
+    loaded yet - measured, it answers False. Consumed by the next _WebPage
+    built, like start_at."""
+    global _READY_FROM
+    try:
+        _READY_FROM = 1 if int(direction) > 0 else (-1 if int(direction) < 0 else 0)
+    except (TypeError, ValueError):
+        _READY_FROM = 0
+
+
+def _take_ready_from():
+    global _READY_FROM
+    direction, _READY_FROM = _READY_FROM, 0
+    return direction
+
+
 def _take_start_route():
     global _START_ROUTE
     route, _START_ROUTE = _START_ROUTE, None
@@ -270,6 +292,52 @@ class _WebPage(GlassPage):
     # the view is a native child window that resizes with the widget, so
     # there is nothing to photograph and blit.
     FOLD_LIVE = True
+
+    def sweep_out(self, direction, incoming=None):
+        """Slide this page out on its own compositor (app.js `m.sweepout`),
+        above `incoming`, which loads and draws underneath until the window
+        hides this one. True when the page could be told; False sends main
+        back to letting it go at once.
+
+        **Stacked as pages, not as web views.** Each page is a native
+        window holding its own host and Edge window, so the order that
+        counts is between the two pages - read off the window tree, the
+        old page's host and Edge window sat under 7998610 and the new
+        page's under 4853036. Raising the old host, stacking the new host
+        under it, or Qt's stackUnder on the pages changed nothing visible:
+        filmed, the old page vanished at once and the band sat on bare
+        ground for 280ms."""
+        try:
+            if not direction:
+                return False
+            # Qt's stackUnder does not move native windows (its platform
+            # half only repaints - measured: the old page stayed visible
+            # and placed, form and all, and the screen showed the new one's
+            # ground). raise_() does reach the native window, and the new
+            # page is put directly under this one by Windows itself.
+            self.raise_()
+            if incoming is not None:
+                import ctypes
+                user32 = ctypes.WinDLL("user32")
+                user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                ctypes.c_int, ctypes.c_int,
+                                                ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+                # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+                user32.SetWindowPos(int(incoming.winId()), int(self.winId()),
+                                    0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)
+            return bool(self.view.tell({"sweepout": 1 if int(direction) > 0 else -1}))
+        except Exception:
+            return False
+
+    def sweep_now(self, direction):
+        """Sweep in now that the window has shown this page (app.js
+        `m.sweepnow`) - the incoming half of a page change; widgets.PageFade
+        swept the old page out the other way. Never raises."""
+        try:
+            if direction:
+                self.view.tell({"sweepnow": 1 if int(direction) > 0 else -1})
+        except Exception:
+            pass
 
     def __init__(self, app):
         super().__init__(parent=None)
@@ -300,8 +368,10 @@ class _WebPage(GlassPage):
         # first page skips the animation entirely. The document was
         # complete the whole time; the window showing it was a postage
         # stamp, which is why the page read as blank.
+        ready = _take_ready_from()
         self.view = webview2_host.WebView2Page(
-            url=f"{base_url()}?embed=1#{self.ROUTE}", parent=self)
+            url=(f"{base_url()}?embed=1" + (f"&sweepready={ready}" if ready else "")
+                 + f"#{self.ROUTE}"), parent=self)
         self.view.message.connect(self._from_page)
         # Edge's form reaches under the sidebar (webview2_host `detach`,
         # _fill), so a fold never moves it. Before _ready adopts it.
@@ -1027,21 +1097,30 @@ class _WebPage(GlassPage):
         try:
             from helpers import storage
             from helpers.widgets import confirm, show_toast
+            from helpers import film_collections as fc
             rows = storage.load(name, [])
             going = [r for r in rows
                      if isinstance(r, dict) and str(r.get("id") or "") in ids]
-            if not going:
+            # Saved's Collections tab picks collections, which live in
+            # collections.json's `saved`, not in series.json.
+            colls = [c for c in fc.saved() if c in ids]
+            if not going and not colls:
                 return
-            what = (going[0].get("title") or "this title"
-                    if len(going) == 1 else f"{len(going)} titles")
+            names = [r.get("title") or "this title" for r in going] + [
+                fc.short_name((fc.get(c) or {}).get("name")) or "this collection"
+                for c in colls]
+            what = names[0] if len(names) == 1 else f"{len(names)} titles"
             if not confirm(self.window(), "Remove From Saved",
                            f"Remove {what} from your library? Their progress "
                            "and settings go with them. History is untouched.",
                            yes_text="Remove", danger=True):
                 return
-            storage.save(name, [r for r in rows
-                                if not (isinstance(r, dict)
-                                        and str(r.get("id") or "") in ids)])
+            for cid in colls:
+                fc.set_saved(cid, False)
+            if going:
+                storage.save(name, [r for r in rows
+                                    if not (isinstance(r, dict)
+                                            and str(r.get("id") or "") in ids)])
             show_toast(self.window(), "Removed From Saved")
             self.reload()
         except Exception:
@@ -2028,6 +2107,16 @@ class WebTrackerPage(_WebPage):
             return
         self.ROUTE = route
         self.view.show_url(f"{base_url()}?embed=1#{route}")
+
+    def sweep_from(self, direction):
+        """A section change on this page sweeps in the dock's direction
+        (app.js `m.sweep`). Told before set_active_section navigates, so the
+        hint is usually waiting when the route draws; the page also handles
+        it landing just after."""
+        try:
+            self.view.tell({"sweep": 1 if int(direction) > 0 else -1})
+        except Exception:
+            pass
 
 
 class WebWatchPage(WebTrackerPage):
