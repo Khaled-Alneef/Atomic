@@ -1929,7 +1929,7 @@ class TitleBar(QWidget):
         # row also holds Downloads and Settings (add_utility) a re-add
         # would move the three to its end.
         for button in self.section_buttons.values():
-            button.show()
+            button.setVisible(button.key in self._sections_on_bar())
         self._centre_balance.setVisible(getattr(self, "_nav", None) is None)
         self._centre_buttons.setVisible(True)
         self.search.setMaximumWidth(SEARCH_MAX_WIDTH)
@@ -1977,7 +1977,38 @@ class TitleBar(QWidget):
     def set_active_section(self, key):
         """Light Saved, Schedule or History - or none, for any other
         page. The capsule slides from the one lit before."""
+        if key not in self._sections_on_bar():
+            key = None
         self._section_pill.move_to(key)
+
+    def _sections_on_bar(self) -> set:
+        shown = getattr(self, "_sections_shown", None)
+        return set(self.section_buttons) if shown is None else set(shown)
+
+    def set_sections_shown(self, shown):
+        """Saved / Schedule / History on this bar, or not - Preferences
+        can move them to the foot of the sidebar (main.
+        apply_sections_placement). The holder beside the field is resized
+        to what is left in it and the balance on the other side follows,
+        so the field stays centred either way."""
+        # The keys still on this bar - each of the three can be moved on
+        # its own (app_settings.get_sidebar_sections).
+        self._sections_shown = {k for k in shown if k in self.section_buttons}
+        for key, button in self.section_buttons.items():
+            button.setVisible(key in self._sections_shown)
+        self._section_pill.move_to(None)
+        row = self._centre_buttons_row
+        widgets = [row.itemAt(i).widget() for i in range(row.count())]
+        widgets = [w for w in widgets if w is not None and not w.isHidden()]
+        width = sum(w.width() for w in widgets) + row.spacing() * max(0, len(widgets) - 1)
+        # Never narrower than the bell on the field's other side: with the
+        # three gone and nothing else here, the bell alone pushed the field
+        # 43px right of the window's centre (measured on the frozen build).
+        bell = getattr(self, "bell", None)
+        if bell is not None and not bell.isHidden():
+            width = max(width, bell.width() + self._centre_row.spacing())
+        self._centre_buttons.setFixedWidth(width)
+        self._rebalance()
 
     def set_nav(self, nav):
         """Put the page menu (helpers/top_nav) at the bar's left end -
@@ -2023,6 +2054,8 @@ class TitleBar(QWidget):
         if bell is None:
             return
         bell.setVisible(bool(shown))
+        if getattr(self, "_sections_shown", None) is not None:
+            self.set_sections_shown(self._sections_shown)   # floor: the bell's width
         self._rebalance()
         self.apply_fullscreen_mask()
 

@@ -996,6 +996,42 @@ class SettingsDialog(QDialog):
         discover_hint.setWordWrap(True)
         form.addWidget(discover_hint)
 
+        # The owner, 10 December 2026: "add on the settings an option on
+        # Preferences to move the upper buttons (Saved, schedule, history)
+        # to the sidebar on the bottom!" - main.apply_sections_placement.
+        # Each on its own - his next word the same evening: "separate the
+        # saved history and schedule to be shown individually on the sidebar
+        # or not!" (app_settings.get_sidebar_sections).
+        # The dock or the sidebar - the owner, 10 December 2026: "change the
+        # whole sidebar to make it at the bottom like the task bar"
+        # (helpers/bottom_dock). On by default; this is the way back.
+        form.addSpacing(12)
+        self.dock_check = QCheckBox("Show the pages in a bar at the bottom")
+        self.dock_check.setChecked(app_settings.get_dock_nav())
+        self.dock_check.toggled.connect(self._toggle_dock_nav)
+        form.addWidget(self.dock_check)
+        dock_hint = QLabel("Like the taskbar, instead of the sidebar on the left.",
+                           objectName="Muted")
+        dock_hint.setWordWrap(True)
+        form.addWidget(dock_hint)
+
+        form.addSpacing(12)
+        in_sidebar = set(app_settings.get_sidebar_sections())
+        self.sections_sidebar_checks = {}
+        for key, label in (("saved", "Saved"), ("schedule", "Schedule"),
+                           ("history", "History")):
+            check = QCheckBox(f"Show {label} with the pages")
+            check.setChecked(key in in_sidebar)
+            check.toggled.connect(
+                lambda on, k=key: self._toggle_section_in_sidebar(k, on))
+            form.addWidget(check)
+            self.sections_sidebar_checks[key] = check
+        sections_where = QLabel(
+            "Each one ticked moves from beside the search field to the page "
+            "bar, beside Downloads.", objectName="Muted")
+        sections_where.setWordWrap(True)
+        form.addWidget(sections_where)
+
         form.addSpacing(24)
         add_spoiler_controls(form, self)
 
@@ -1199,6 +1235,19 @@ class SettingsDialog(QDialog):
     def _toggle_hide_from_home(self, enabled):
         app_settings.set_hide_sections_from_home(enabled)
         self._apply_section_visibility()
+
+    def _toggle_dock_nav(self, enabled):
+        app_settings.set_dock_nav(enabled)
+        apply = getattr(self.parent(), "apply_nav_layout", None)
+        if apply is not None:
+            apply()
+
+    def _toggle_section_in_sidebar(self, key, enabled):
+        app_settings.set_sidebar_section(key, enabled)
+        main_window = self.parent()
+        apply = getattr(main_window, "apply_sections_placement", None)
+        if apply is not None:
+            apply()
 
     def _toggle_hide_from_discover(self, enabled):
         app_settings.set_hide_sections_from_discover(enabled)

@@ -30,6 +30,32 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.39": [
+        "The pages are now a bar along the bottom, like the taskbar. "
+        "Each icon plays its animation on hover with the page's name "
+        "under it, and the mark under the page you are on sweeps to the "
+        "next one. Settings > Preferences can put the sidebar back, and "
+        "can move Saved, Schedule and History into the bar one by one.",
+        "Changing pages slides the old page out and the new one in, in "
+        "the direction you moved along the bar - smoothly, and without "
+        "the dark pause there used to be between them.",
+        "Bigger collections on Movies, each in the order to watch it: "
+        "the Marvel Cinematic Universe, Spider-Man, X-Men, Star Wars, "
+        "the Wizarding World, Middle-earth, DC, the MonsterVerse, the "
+        "Conjuring, Fast & Furious, Alien, Rocky & Creed and Despicable "
+        "Me. A film counts in every collection it is in.",
+        "Saved is a numbered list now, with Movies, Series, Anime and "
+        "Collections (Manga, Manhwa, Manhua and Novels on Read) as tabs. "
+        "Drag a row by its handle to reorder; new saves go to the "
+        "bottom and Completed titles stay at the bottom.",
+        "In Saved, Select can change the status of everything picked, "
+        "and Show on Home chooses which statuses of each tab appear on "
+        "Home.",
+        "A saved title is marked Completed by itself when you finish it: "
+        "a film once watched, a show once its last episode is watched "
+        "and it has ended, a manga once its last chapter is read and it "
+        "is complete.",
+    ],
     "3.38": [
         "A collection's page has Save to My List. Saved collections "
         "appear in Saved > Watch under Plan to Watch, Watching or "

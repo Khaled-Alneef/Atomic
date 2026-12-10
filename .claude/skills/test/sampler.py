@@ -55,7 +55,9 @@ while True:
         frames.append(gray); frame_t.append(t)
     prev = gray
 times = np.array(times); changed = np.array(changed)
-np.savez_compressed(out, times=times, changed=changed, frames=np.array(frames), frame_t=np.array(frame_t))
+# t0 is QueryPerformanceCounter time, system-wide on Windows, so an app's own
+# time.perf_counter() stamps line up with these frames (10 December 2026).
+np.savez_compressed(out, times=times, changed=changed, frames=np.array(frames), frame_t=np.array(frame_t), t0=t0)
 d = np.diff(times) * 1000
 print(f"samples {len(times)} over {times[-1]:.1f}s; blit period median {np.median(d):.2f}ms "
       f"p5 {np.percentile(d,5):.2f} p95 {np.percentile(d,95):.2f} -> {1000/np.median(d):.1f}Hz; "

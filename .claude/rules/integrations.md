@@ -1595,6 +1595,24 @@ carry and its rating is vote-weighted (`genres`, `rating`) - TMDB's
 collection answer has every film's `genre_ids` and `vote_average`, so the
 seed carries them and the tab gets the catalogue's own Filter and Sort.
 
+**Franchises are a hand-written seed, and a film may be in several** (10
+December 2026: *"add a larger collections like Marvel and all of their movies
+and the order to watch, it is ok for one movie to be on several collections
+like Spiderman"*). TMDB has no franchise object, and its MCU keyword (180547)
+lists 81 films of which 38 are features - One-Shots, making-ofs, Groot shorts
+and a podcast are the rest; there is no keyword at all for the Wizarding World
+or the Conjuring. So `helpers/franchise_seed` is 15 franchises, 172 places,
+ids `f-<key>`, films and order written in the test skill's
+`make_franchise_seed.py` and every other field fetched (3-9s; it prints each
+resolved title). A franchise is never date-sorted or re-listed; opening an old
+copy re-asks only its unreleased or incomplete films (`_refresh_franchise`,
+0.5s for the MCU), into `franchise_films`, laid over the seed. A film counts
+toward every collection holding it (`_film_collections`); the details sheet
+shows each, and the banner takes one slide per run of films - the
+collection furthest in, a collection whose touched films are already covered
+adds none (MCU marathon: one slide, not four). A franchise name never repeats
+a TMDB collection's short name ("Spider-Man: All Films", not "Spider-Man").
+
 ## What sits under a title, and a search that answers at the fast sources' pace (9 December 2026)
 
 `helpers/related` fills the details page's sheet (server `_more_like`): the
@@ -1630,3 +1648,21 @@ Measured on the frozen build, headless Edge scrolling the real pages: Movies
 control on the code before that day showed Manga 40 -> 48 and Manhwa 58 -> 73
 and then nothing further, exactly as with the fix - that plateau is older
 and separate. `grep -n 'if route == "<name>"' web/server.py` before naming one.
+
+## A finished title marks itself Completed (10 December 2026)
+
+His ask: *"when a watchable or readable is finished make it mark it as
+completed automatically!"*. Every tick goes through `history.set_watched`,
+which hands it to `helpers/auto_complete` on the lookup pool. A film is
+finished when watched; a series or anime when its newest aired episode
+(season 1 up) is ticked **and** Cinemeta's stored meta says Ended (400 of
+his 1,002 metas carry a status: 326 Ended, 74 Continuing) - a show still
+airing is only caught up; manga/manhwa/manhua when the newest chapter on the
+stored list is ticked **and** MangaDex says `completed`
+(`mangadex.publication_status`, the strict title match). Novels are not
+asked (MangaDex would answer for a comic of the same name). Saved entries
+only; never rewrites an existing Completed. Harnessed on a copy with
+MangaDex stubbed: film, B99's last episode (the one before it did nothing),
+Black Clover's newest (Continuing, unchanged), Survival Story ongoing vs
+completed vs not the last chapter, an unsaved title. Not measured live: how
+many of his manhwa MangaDex can match at all.

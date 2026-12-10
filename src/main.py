@@ -108,6 +108,7 @@ if "--imdb-index" in sys.argv:
 from helpers import (app_settings, changes, downloads, frame_pacing, images, layout, logs,
                      notifications,
                      rail_anim, rail_icons, splash, top_nav, window_chrome,
+                     bottom_dock,
                      native_cursor, setup_wizard, startup,
                      storage, theme, updater, whats_new)
 from helpers.nav_config import (nav_position, route_page,
@@ -297,6 +298,10 @@ ADD_ITEMS = [
 # rule 7's second by a wide margin - the new page is on screen under it
 # from the first frame.
 PAGE_FADE_MS = 320
+# The outgoing half of a change between two web pages, run by the old page's
+# own document (app.css `sweepout`, the same 260ms): the window hides the old
+# page once it has run. See _show_page.
+SWEEP_OUT_MS = 260
 # How far the sidebar's mark leans and draws in at the midpoint of a
 # fold. Small on purpose - it is the app's own mark, and a logo that
 # spins reads as a loading spinner.
@@ -2514,10 +2519,21 @@ class MainWindow(QMainWindow):
         if TOP_NAV:
             self.sidebar_holder.hide()
             self._build_bar_utilities()
+        # **The pages along the bottom, like the taskbar** - the owner, 10
+        # December 2026 (helpers/bottom_dock has the why). Its own strip
+        # under the body, so no page can paint over it; the sidebar is
+        # still built and only hidden (Preferences can bring it back, and
+        # removing it is his call, CLAUDE.md rule 11).
+        self.dock = bottom_dock.Dock(central)
+        self.dock.navigate.connect(self.navigate_to)
+        self.dock.section.connect(self.open_section)
+        self.dock.settings.connect(self._open_settings)
+        self.apply_nav_layout(initial=True)
 
         self.container = QWidget()
         body_row.addWidget(self.container, stretch=1)
         root_layout.addWidget(body, stretch=1)
+        root_layout.addWidget(self.dock)
         self._body = body
         # The panel the one search field drops its results into, while
         # one is open. Built on the first keystroke, dropped when it
@@ -2560,6 +2576,16 @@ class MainWindow(QMainWindow):
         self._restore_rect = None
         self._open_maximized = self._restore_window_geometry()
 
+        # **Before the first page, the fade's native window once.** Making
+        # widgets.PageFade native makes the window's central widget native
+        # too, and every web view placed before that moment sat 48px low
+        # afterwards - measured off the window tree, Home's Edge window ran
+        # 144-1018 instead of 96-970, over the dock, and the dock's presses
+        # landed on the page. Done here, before any page exists, it is the
+        # arrangement every page is placed in. It also takes the first page
+        # change's extra cost (cover 84-88ms, then 37-41ms) off the first
+        # change a person makes.
+        self._warm_page_fade()
         self._show_page("home", animate=False)
 
         # **On the two widgets it actually watches, not on the whole
@@ -2696,6 +2722,25 @@ class MainWindow(QMainWindow):
             f" font-size: 8pt; font-weight: 700;")
         dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         dot.hide()
+        # **Saved, Schedule and History, when Preferences puts them here**
+        # - the owner, 10 December 2026: "add on the settings an option on
+        # Preferences to move the upper buttons (Saved, schedule, history)
+        # to the sidebar on the bottom!". Built on every bar and shown
+        # only while app_settings.get_sidebar_sections() names them
+        # (apply_sections_placement); the same rail_anim icons the bar's
+        # buttons draw, in the Downloads row's shape.
+        sections = {}
+        for key, label in window_chrome.SECTION_BUTTONS:
+            button = _MotionIconButton(key, duration_ms=ICON_HOVER_MAX_MS,
+                                       objectName="NavButton")
+            button.setFixedHeight(40)
+            button.setCheckable(True)
+            button.setProperty("section_label", label)
+            use_hover_cursor(button)
+            button.clicked.connect(lambda _c=False, k=key: self.open_section(k))
+            button.hide()
+            layout.addWidget(button)
+            sections[key] = button
         layout.addWidget(downloads)
 
         # Progress where it can be seen without opening the page. A slim
@@ -2762,7 +2807,8 @@ class MainWindow(QMainWindow):
         settings.installEventFilter(self)
 
         pair = {"downloads": downloads, "dot": dot, "bar": bar,
-                "settings": settings, "update_dot": update_dot}
+                "settings": settings, "update_dot": update_dot,
+                "sections": sections}
         self._utility_bars.append(pair)
         if primary:
             self.downloads_btn = downloads
@@ -4088,12 +4134,73 @@ class MainWindow(QMainWindow):
             self._download_count = count
             self._download_tooltip = tooltip
             self._style_downloads_btn()
+            dock = getattr(self, "dock", None)
+            if dock is not None:
+                dock.set_downloads_badge(str(count) if count else "")
 
         interval = DOWNLOAD_POLL_MS if active else DOWNLOAD_IDLE_POLL_MS
         if self._downloads_timer.interval() != interval:
             self._downloads_timer.setInterval(interval)
 
+    def apply_nav_layout(self, initial=False):
+        """The dock or the sidebar, as Preferences says (app_settings.
+        get_dock_nav) - called at build and by the settings switch."""
+        dock = bool(app_settings.get_dock_nav()) and not TOP_NAV
+        self.dock.setVisible(dock)
+        if not TOP_NAV:
+            self.sidebar_holder.setVisible(not dock)
+        self.apply_sections_placement()
+        if not initial:
+            current = self._history[self._history_index]
+            self._sync_nav_highlight(current)
+
+    def apply_sections_placement(self):
+        """Saved, Schedule and History on the window's bar or at the foot
+        of the sidebar, as Preferences says (app_settings.
+        get_sidebar_sections), each of the three on its own. Called at
+        build and by the settings dialog's ticks, so it lands without a
+        restart."""
+        moved = set() if TOP_NAV else set(app_settings.get_sidebar_sections())
+        dock = getattr(self, "dock", None)
+        # Read from the setting, not the dock's visibility: at build the
+        # window is not shown yet and every child reads as hidden.
+        docked = dock is not None and bool(app_settings.get_dock_nav()) and not TOP_NAV
+        for pair in getattr(self, "_utility_bars", ()):
+            for key, button in (pair.get("sections") or {}).items():
+                button.setVisible(key in moved and not docked)
+        if dock is not None:
+            dock.set_sections(moved if docked else ())
+        bar = getattr(self, "title_bar", None)
+        if bar is not None and hasattr(bar, "set_sections_shown"):
+            bar.set_sections_shown([k for k, _l in window_chrome.SECTION_BUTTONS
+                                    if k not in moved])
+        self._style_section_btns()
+        fit = getattr(self, "_fit_rails", None)
+        if fit is not None:
+            try:
+                fit()
+            except Exception:
+                logs.exception("Could not refit the sidebar rows")
+        current = self._history[self._history_index] if getattr(self, "_history", None) else ""
+        if current:
+            self._sync_nav_highlight(current)
+
+    def _style_section_btns(self):
+        """The sidebar's Saved / Schedule / History rows at either width -
+        Settings' own treatment: icon and label open, icon alone folded."""
+        collapsed = self._sidebar_collapsed
+        for pair in getattr(self, "_utility_bars", ()):
+            for button in (pair.get("sections") or {}).values():
+                label = str(button.property("section_label") or "")
+                button.set_collapsed(collapsed)
+                button.setText("" if collapsed else f"        {label}")
+                button.setToolTip(label if collapsed else "")
+                button.setProperty("collapsed", collapsed)
+                button.style().unpolish(button)
+                button.style().polish(button)
+
     def _style_settings_btn(self):
+        self._style_section_btns()
         collapsed = self._sidebar_collapsed
         # Same glyph either way. Expanded used to show the ⚙ emoji, which
         # is a different symbol drawn in its own fixed colors - folding the
@@ -4697,6 +4804,8 @@ class MainWindow(QMainWindow):
             rail.blockSignals(False)
         if getattr(self, "top_nav", None) is not None:
             self.top_nav.rebuild()
+        if getattr(self, "dock", None) is not None:
+            self.dock.rebuild()
         self._sync_nav_highlight(self._history[self._history_index])
 
     def _on_nav_item_clicked(self, item):
@@ -4952,6 +5061,8 @@ class MainWindow(QMainWindow):
         self._pending_update_version = version
         for pair in getattr(self, "_utility_bars", ()):
             pair["update_dot"].show()
+        if getattr(self, "dock", None) is not None:
+            self.dock.set_update_dot(True)
         self._position_update_dot()
         self._style_settings_btn()
         # First time this version is seen: a toast, which is enough to
@@ -5814,6 +5925,18 @@ class MainWindow(QMainWindow):
                 best = (height, bar)
         return best[1] if best else None
 
+    def _warm_page_fade(self):
+        try:
+            # Shown and hidden, the way a real change shows it. 1px, outside
+            # the container's visible area, so nothing is seen.
+            warm = PageFade(self.container, None, PAGE_FADE_MS)
+            warm.setGeometry(-2, -2, 1, 1)
+            warm.show()
+            warm.hide()
+            warm.deleteLater()
+        except Exception:
+            logs.exception("Could not warm the page fade")
+
     def _bind_page_scroll(self):
         """Have the overlaid bar ride Home's scroll, and only Home's.
 
@@ -6455,6 +6578,11 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     # ------------------------------------------------------------------
+    def _sweep_between(self, from_page, to_page):
+        """+1 when `to_page` sits right of `from_page` on the dock (later in
+        the nav order), -1 when left - the way a page change sweeps."""
+        return 1 if nav_position(to_page) > nav_position(from_page) else -1
+
     def _direction_between(self, from_page, to_page):
         """'down' if `to_page` sits further down the sidebar than
         `from_page` (slides up into view, like scrolling down a page),
@@ -6529,6 +6657,11 @@ class MainWindow(QMainWindow):
             self._history.append(route)
             self._history_index += 1
             self._sync_nav_highlight(route)
+            sweep = getattr(self._current_page, "sweep_from", None)
+            if animate and callable(sweep):
+                sweep(self._sweep_between(
+                    getattr(self, "_shown_route", "") or current, route))
+            self._shown_route = route
             self._apply_route_section(self._current_page, route)
             return
         page_name = route
@@ -6617,8 +6750,14 @@ class MainWindow(QMainWindow):
         nav = getattr(self, "top_nav", None)
         if nav is not None:
             nav.set_current(page_name)
+        dock = getattr(self, "dock", None)
+        if dock is not None:
+            dock.set_current(page_name)
+        section_now = route_section(page_name)
         for pair in getattr(self, "_utility_bars", ()):
             pair["downloads"].setChecked(page_name == "downloads")
+            for key, button in (pair.get("sections") or {}).items():
+                button.setChecked(section_now == key)
         pinned = None
         for index in range(self.home_list.count()):
             item = self.home_list.item(index)
@@ -6680,6 +6819,11 @@ class MainWindow(QMainWindow):
         # picture sitting over the incoming one - the fold's own tween
         # carries on, it is only the freeze that has to end here.
         self._settle_fold()
+        # Each step of a page change, timed into the log (`page change:`),
+        # so a "laggy" report can be split by his own log - the owner,
+        # 10 December 2026: "the moving between pages seems laggy".
+        self._change_t0 = time.perf_counter()
+        self._change_marks = {}
         self._sync_nav_highlight(page_name)
 
         old_page = self._current_page
@@ -6705,27 +6849,51 @@ class MainWindow(QMainWindow):
         # whether or not it was wanted, and construction here is
         # synchronous on this thread, so there is no window in which it
         # could be picked up by the wrong page.
+        # The route on screen until now - not the history entry before this
+        # one, which Back and Forward have already stepped past.
+        old_route = getattr(self, "_shown_route", "")
+        self._shown_route = page_name
+        sweep_dir = self._sweep_between(old_route, page_name) \
+            if (animate and old_page is not None and old_route) else 0
         if _WEB_PAGES:
             try:
                 from windows import web_pages as _web
                 _web.start_at(route_section(page_name) and page_name)
+                _web.ready_from(sweep_dir if animate and old_page is not None else 0)
             except Exception:
                 pass
         # The page cross-fade's picture goes up first (widgets.PageFade.
         # cover): building the new page below creates native windows, and
         # that flashed the bare ground for a frame when nothing covered it.
         fade = None
-        if animate and old_page is not None:
+        # **Both halves on the browser's compositor when both pages are web
+        # pages** - the owner, 10 December 2026: "the animation is lagging
+        # not smoothly going". Filmed per frame, the Qt-painted outgoing
+        # picture stepped 5-18px with frames 8-25ms apart (21-24 frames in
+        # its run) because the next page loads on the same thread, while
+        # the incoming sweep, run in Chromium, stepped 12, 10, 9, 7, 7... at
+        # 8-10ms. So the old page slides itself out (sweep_out) above the new
+        # page, which loads and draws underneath, and PageFade is only the
+        # fallback for a page that is not a web page.
+        out_ok = bool(animate and old_page is not None and sweep_dir
+                      and callable(getattr(old_page, "sweep_out", None)))
+        if animate and old_page is not None and not out_ok:
             if self._page_slide is not None:
                 self._page_slide.stop()
                 self._page_slide = None
             picture = PageFade.capture(self.container)
+            self._change_marks["captured"] = time.perf_counter()
             if picture is not None:
-                fade = PageFade(self.container, picture, PAGE_FADE_MS)
+                fade = PageFade(self.container, picture, PAGE_FADE_MS,
+                                sweep=sweep_dir)
                 fade.cover()
+                self._change_marks["covered"] = time.perf_counter()
         logs.memtrace_mark(f"before building {page_name}")
+        built_at = time.perf_counter()
         new_page = PAGES[_page_name(page_name)](self)
         logs.memtrace_mark(f"built {page_name}")
+        self._change_build_ms = (time.perf_counter() - built_at) * 1000.0
+        self._change_cover_ms = (built_at - self._change_t0) * 1000.0
         self._apply_route_section(new_page, page_name)
         new_page.setParent(self.container)
         self._current_page = new_page
@@ -6779,8 +6947,18 @@ class MainWindow(QMainWindow):
         # window went layered, and still the old page was gone by the
         # second frame: the new page's native web host stacked above the
         # fade. Hidden, it loads the same and nothing native is above.
+        # **Shown under the fade, not hidden until it lands** (widgets.
+        # PageFade's note has the measurement). The fade is a native window
+        # raised above it, so the page loads and draws its first frames
+        # behind the old page's picture and is already on screen when the
+        # fade comes down. It is told now to hold its content at the
+        # sweep's start (`sweep_ready`), so nothing is seen at rest first.
         new_page.setGeometry(rect)
-        new_page.hide()
+        if fade is not None:
+            new_page.show()
+            fade.raise_()
+        else:
+            new_page.hide()
         # A new page starts at its top, so the bar starts open.
         try:
             self.title_bar.set_compact(False)
@@ -6789,16 +6967,42 @@ class MainWindow(QMainWindow):
 
         def landed(page=new_page, previous=old_page):
             self._page_slide = None
+            try:
+                logs.info(f"page change: {page_name} cover={self._change_cover_ms:.0f}ms "
+                          f"build={self._change_build_ms:.0f}ms "
+                          f"landed={(time.perf_counter() - self._change_t0) * 1000:.0f}ms "
+                          f"t0={self._change_t0:.4f} marks="
+                          + ",".join(f"{k}:{(v - self._change_t0) * 1000:.0f}"
+                                     for k, v in getattr(self, "_change_marks", {}).items()))
+            except Exception:
+                pass
             if fade is not None:
                 fade.hide()
                 fade.deleteLater()
+            if out_ok:
+                previous.hide()
             page.setGeometry(self.container.rect())
             page.show()
+            # The incoming half of the sweep, now that it can be seen.
+            sweep_in = getattr(page, "sweep_now", None)
+            if sweep_dir and callable(sweep_in):
+                sweep_in(sweep_dir)
             self._bind_page_scroll()
             self._position_fullscreen_bar()
             previous.deleteLater()
             logs.memtrace_mark("previous page scheduled for deletion")
 
+        if out_ok:
+            new_page.setGeometry(rect)
+            new_page.show()
+            if old_page.sweep_out(sweep_dir, incoming=new_page):
+                self._change_marks["sweep_out"] = time.perf_counter()
+                QTimer.singleShot(SWEEP_OUT_MS, landed)
+                return
+            # The old page could not be told: let it go at once.
+            old_page.hide()
+            landed()
+            return
         if fade is None:
             old_page.hide()
             landed()
@@ -6807,6 +7011,7 @@ class MainWindow(QMainWindow):
         # before the new page was even built - see above).
         self._page_slide = fade
         fade.start(on_done=landed)
+        self._change_marks["fade_start"] = time.perf_counter()
         old_page.hide()
         # Painted in the same call as the hide. While the old page's web
         # view was on top, Qt skipped the fade's paint as obscured, so the

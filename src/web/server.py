@@ -1802,6 +1802,9 @@ def _home():
     if hidden:
         watching = [e for e in watching if _home_key(e) not in hidden]
         reading = [e for e in reading if _home_key(e) not in hidden]
+    # Saved's Show on Home ticks, per tab (_on_home).
+    watching = [e for e in watching if _on_home(e)]
+    reading = [e for e in reading if _on_home(e)]
     # A release time that has passed is looked up again behind this
     # draw - see _refresh_stale_schedules.
     _refresh_stale_schedules(watching, "series.json")
@@ -1829,6 +1832,10 @@ def _home():
         return len(recent) + 1
 
     watching.sort(key=_last_opened)
+    # Completed at the end of each row, whatever was opened last (the
+    # owner, 10 December 2026). Stable, so the rest keep their order.
+    watching.sort(key=lambda e: _is_completed(e.get("status")))
+    reading.sort(key=lambda e: _is_completed(e.get("status")))
 
     # **The banner leads on whatever was opened last, watched or read.**
     # The owner, 2 September 2026: "make the banner in the home page
@@ -3037,7 +3044,8 @@ def _collection_card(row, st, progress=False, order=0):
         if len(posters) == 3:
             break
     card = {"id": str(row["id"]), "title": fc.short_name(row.get("name")),
-            "meta": f"{_film_count(st['total'] or len(parts))} · {_years(parts)}".strip(" ·"),
+            "meta": " · ".join(b for b in (_film_count(st['total'] or len(parts)),
+                                          _years(parts), str(row.get("order") or "")) if b),
             "posters": posters, "progress": None, "next": None,
             "genres": fc.genres(row), "rating": fc.rating(row),
             "year": max((int(p["date"][:4]) for p in parts
@@ -3114,7 +3122,7 @@ def _runtime_text(minutes) -> str:
 
 def _collection_page(cid):
     """One collection, listed the way a series' episodes are: numbered in
-    release order, each with its year and runtime and whether it is
+    release order (a franchise in its own watch order), each with its year and runtime and whether it is
     watched, and one button that plays the next."""
     from helpers import film_collections as fc
     row = fc.get(cid)
@@ -3135,7 +3143,10 @@ def _collection_page(cid):
                       "next": i == st["next"],
                       "coming": "" if out else f"Coming {part['date'][:4]}"})
     total = sum(int(p.get("runtime") or 0) for p in parts if fc.released(p, today))
-    bits = [_film_count(st["total"]), _years(parts),
+    # A franchise is in the order to watch it, which is not always the
+    # order it came out in (the MCU opens on 2011's Captain America) - so it
+    # says which. A TMDB collection is in release order and says nothing.
+    bits = [_film_count(st["total"]), _years(parts), str(row.get("order") or ""),
             (_runtime_text(total) + " in all") if total else "",
             f"{st['watched']} of {st['total']} watched" if st["watched"] else ""]
     if st["next"] is None:
@@ -3171,7 +3182,9 @@ def _continue_collections():
     """Home's row: every collection he has started and not finished."""
     try:
         from helpers import film_collections as fc
-        return [_collection_card(row, st, progress=True) for row, st in fc.continuing()]
+        shown = _home_statuses_for("collections", COLLECTION_STATUSES)
+        return [_collection_card(row, st, progress=True) for row, st in fc.continuing()
+                if fc.saved_status(st) in shown]
     except Exception:
         logs.exception("Could not build the collections row")
         return []
@@ -3196,7 +3209,7 @@ def _more_like(title, kind, imdb, url, entry_id=""):
              "imdb_id": str(imdb or "").strip(), "url": str(url or ""),
              "id": str(entry_id or "")}
     saved = _saved_sides()
-    collection, tabs, pending = None, [], False
+    collections, tabs, pending = [], [], False
 
     def cards(rows):
         out = []
@@ -3228,16 +3241,20 @@ def _more_like(title, kind, imdb, url, entry_id=""):
                     {"key": "also", "label": f"Popular {medium}", "rows": cards(popular)}]
         else:
             from helpers import film_collections as fc
-            row, films = related.collection_of(entry)
-            skip = {entry["imdb_id"]} | {p.get("imdb", "") for p in films}
-            if row is not None and films:
-                # **One card, the collection's own** - the owner, 9 December
-                # 2026: "if it is in a collection, then show the collection
-                # as one item like in the home page and movies collections".
-                # It opens the collection's page inside the sheet; its films
-                # are left out of the tabs below.
+            rows = related.collections_of(entry)
+            skip = {entry["imdb_id"]} | {p.get("imdb", "")
+                                         for row in rows for p in row["parts"]}
+            if rows:
+                # **One card per collection, the collection's own** - the
+                # owner, 9 December 2026: "if it is in a collection, then show
+                # the collection as one item like in the home page and movies
+                # collections". A film in its series and in franchises shows
+                # every one (10 December 2026: "it is ok for one movie to be
+                # on several collections"). Each opens the collection's page
+                # inside the sheet; their films are left out of the tabs below.
                 watched, opened = fc.marks()
-                collection = _collection_card(row, fc.state(row, watched, opened))
+                collections = [_collection_card(row, fc.state(row, watched, opened))
+                               for row in rows]
             recs, pending = related.recommendations(entry)
             recs = [e for e in recs if e.get("imdb_id") not in skip]
             skip |= {e.get("imdb_id") for e in recs}
@@ -3248,7 +3265,7 @@ def _more_like(title, kind, imdb, url, entry_id=""):
         logs.exception("Could not build the rows under a title")
     # `sheettabs`, not `tabs`: app.js go() draws Saved/History's own tab row
     # for any answer carrying `tabs`, and drew a second bar here.
-    return {"kind": "more", "collection": collection, "sheettabs": tabs,
+    return {"kind": "more", "collections": collections, "sheettabs": tabs,
             "pending": pending, "note": "", "hero": None}
 
 
@@ -3586,94 +3603,211 @@ SAVED_STATUSES = {
     "watch": ("Watching", "Completed", "On Hold", "Dropped", "Plan to Watch"),
     "read": ("Reading", "Completed", "On Hold", "Dropped", "Plan to Read"),
 }
-# Qt's SECTION_TYPE_PLURAL: a heading names a group, and one film is
-# still filed under "Movies".
-_SECTION_PLURAL = {"Movie": "Movies"}
 
 
-def _saved_collections():
-    """(status, "Collection") -> cards, for every collection on his list,
-    the one saved last first."""
-    out = {}
+# Saved's inner tabs - the owner, 10 December 2026: "add on the Watch tab
+# on the saved page more inside tabs on the mid like the collection and
+# movies tabs on the movies page make it says Movies Series Anime
+# Collections, and also for the read tab make it says Manga Manhwa Manhua
+# Novels". key -> (label, the entry types it holds). "Other" is not one he
+# named: it is drawn only when a reading entry carries that type (or none),
+# so no saved title can fall off the page.
+SAVED_SUBTABS = {
+    "watch": (("movies", "Movies", ("movie", "movies")),
+              ("series", "Series", ("series",)),
+              ("anime", "Anime", ("anime",)),
+              ("collections", "Collections", ())),
+    "read": (("manga", "Manga", ("manga",)),
+             ("manhwa", "Manhwa", ("manhwa",)),
+             ("manhua", "Manhua", ("manhua",)),
+             ("novels", "Novels", ("novel", "novels")),
+             ("other", "Other", ("other", ""))),
+}
+
+
+def _saved(side="watch", sub=""):
+    """Saved, one numbered list per inner tab, in his own order.
+
+    The owner, 10 December 2026: *"change the whole saved page design I
+    want it to be like the collection page as a list and numbered, I want
+    you to make it draggable to re-sort and always when added to list make
+    it on the bottom of the list"*. So the order is the file's own -
+    details.save_to_library appends, which is the bottom - and a drag is
+    storage.move_entry on that file (`_saved_move`). A collection's place
+    is its key's place in collections.json's `saved`, which set_saved
+    appends to the same way. Status is no longer a grouping: it is a word
+    on the row, and the Filter's status ticks still narrow the list.
+
+    The grouped version this replaces, for the record of why statuses are
+    all offered: the owner, 4 September 2026, "re-add like the Qt the other
+    than Watching / Reading like on hold and so on in the saved!" - the
+    filter offers every status of the side, used or not (`statuses`).
+    """
+    side = side if side in ("watch", "read") else "watch"
+    tabs = SAVED_SUBTABS[side]
+    entries = _side_rows(side)
+
+    def kind_of(entry):
+        return str(entry.get("type") or "").strip().lower()
+
+    counts = {key: sum(1 for e in entries if kind_of(e) in kinds)
+              for key, _label, kinds in tabs if kinds}
+    colls = _saved_collection_rows() if side == "watch" else []
+    if side == "watch":
+        counts["collections"] = len(colls)
+    shown = [(k, label) for k, label, _kinds in tabs
+             if k != "other" or counts.get("other")]
+    keys = [k for k, _label in shown]
+    if sub not in keys:
+        sub = next((k for k in keys if counts.get(k)), keys[0])
+    if sub == "collections":
+        rows = colls
+    else:
+        kinds = next(kinds for k, _label, kinds in tabs if k == sub)
+        rows = [_status_card(e) for e in entries if kind_of(e) in kinds]
+    # **Completed always at the bottom** - the owner, 10 December 2026:
+    # "anything completed should be always on the bottom of the list". A
+    # stable split: his order above, his order below.
+    rows = ([r for r in rows if not _is_completed(r.get("status"))]
+            + [r for r in rows if _is_completed(r.get("status"))])
+    statuses = (list(COLLECTION_STATUSES) if sub == "collections"
+                else list(SAVED_STATUSES[side]))
+    for i, row in enumerate(rows):
+        row["no"] = f"{i + 1:02d}"
+    label = dict(shown)[sub]
+    n = len(rows)
+    return {"kind": "saved", "hero": None, "title": "Saved",
+            "tabs": TABS, "tab": side, "cardstyle": "status",
+            "subtabs": [{"key": k, "label": lab, "count": counts.get(k, 0)}
+                        for k, lab in shown],
+            "sub": sub, "statuses": statuses,
+            "homestatuses": _home_statuses_for(sub, statuses),
+            "rows": rows,
+            "note": (f"{n} saved in {label}" if n else f"nothing saved in {label} yet")}
+
+
+# What a saved collection's status can be: film_collections.saved_status
+# reads it off the films, so it cannot be set by hand, only shown.
+COLLECTION_STATUSES = ("Watching", "Plan to Watch", "Completed")
+
+
+def _is_completed(status) -> bool:
+    return str(status or "").strip().lower() == "completed"
+
+
+def _home_statuses_for(sub, statuses) -> list:
+    """The statuses of one Saved tab that Home shows - every one, until he
+    unticks some (app_settings.get_home_statuses)."""
+    try:
+        from helpers import app_settings
+        mine = app_settings.get_home_statuses().get(sub)
+    except Exception:
+        mine = None
+    if mine is None:
+        return list(statuses)
+    return [s for s in statuses if s in mine]
+
+
+# An entry's type -> its Saved tab, for Home's per-tab status ticks.
+_SAVED_TAB_OF = {kind: key for side in SAVED_SUBTABS.values()
+                 for key, _label, kinds in side for kind in kinds}
+
+
+def _on_home(entry) -> bool:
+    """Whether Home shows this saved entry: its status is ticked under
+    Show on Home on its Saved tab (an entry with no status reads as the
+    side's first, as Saved draws it)."""
+    kind = str(entry.get("type") or "").strip().lower()
+    sub = _SAVED_TAB_OF.get(kind, "")
+    side = "read" if kind in READING_KINDS or not kind else "watch"
+    statuses = SAVED_STATUSES[side]
+    status = str(entry.get("status") or "").strip() or statuses[0]
+    if status not in statuses:
+        return True
+    return status in _home_statuses_for(sub, statuses)
+
+
+def _saved_status_set(side, ids, status):
+    """Select mode's Change Status: one status onto every picked entry, each
+    through storage.update_entry, then one changes.bump for the lot (rule
+    13). The statuses are the side's own - the right-click menu's list."""
+    side = side if side in ("watch", "read") else "watch"
+    if status not in SAVED_STATUSES[side]:
+        return {"ok": False, "changed": 0}
+    from helpers import storage
+    name = "tracker.json" if side == "read" else "series.json"
+    stamp = storage.now_iso()
+    changed = sum(1 for i in ids if i and storage.update_entry(
+        name, i, {"status": status, "updated_at": stamp}))
+    if changed:
+        try:
+            from helpers import changes
+            changes.bump()
+        except Exception:
+            pass
+    return {"ok": bool(changed), "changed": changed}
+
+
+def _home_statuses_set(sub, statuses):
+    from helpers import app_settings
+    keys = {k for side in SAVED_SUBTABS.values() for k, _l, _kinds in side}
+    if sub not in keys:
+        return {"ok": False}
+    app_settings.set_home_statuses(sub, statuses)
+    try:
+        from helpers import changes
+        changes.bump()
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+def _saved_collection_rows():
+    """His saved collections as list rows, in the order he keeps them."""
+    out = []
     try:
         from helpers import film_collections as fc
         keep = fc.saved()
         if not keep:
             return out
         watched, opened = fc.marks()
-        for cid in sorted(keep, key=lambda k: keep[k], reverse=True):
+        for cid in keep:
             row = fc.get(cid)
             if row is None:
                 continue
             st = fc.state(row, watched, opened)
-            status = fc.saved_status(st)
             card = _collection_card(row, st, progress=bool(st["watched"]))
-            card["status"] = status
-            out.setdefault((status, "Collection"), []).append(card)
+            card["status"] = fc.saved_status(st)
+            card["kind"] = "collection"
+            card["cover"] = (card.get("posters") or [""])[0]
+            out.append(card)
     except Exception:
         logs.exception("Saved collections could not be drawn")
     return out
 
 
-def _saved(side="watch"):
-    """The library, grouped by status and then by medium.
-
-    **In the statuses' own order, not alphabetical** - the owner, 4
-    September 2026: "re-add like the Qt the other than Watching /
-    Reading like on hold and so on in the saved!". Sorting the groups
-    put Completed above Watching, and the filter pills above them were
-    built from whatever statuses happened to be in the file - every one
-    of his entries is Watching or Reading, so On Hold, Dropped, Completed
-    and Plan to Watch were nowhere on the page at all.
-
-    tracker._sections_by_status is the rule this restores: the known
-    statuses first, in their own order, anything unexpected after them,
-    and a section drawn only when it holds something. What is new beside
-    it is `statuses` - the full list, so the filter can offer a status
-    that has nothing in it yet.
-    """
-    side = side if side in ("watch", "read") else "watch"
-    entries = _side_rows(side)
-    known = SAVED_STATUSES[side]
-    groups = {}
-    for entry in entries:
-        status = str(entry.get("status") or "").strip() or known[0]
-        medium = str(entry.get("type") or "").strip() or "Other"
-        groups.setdefault((status, medium), []).append(entry)
-
-    def rank(pair):
-        status, medium = pair
-        try:
-            return (known.index(status), medium)
-        except ValueError:
-            return (len(known), f"{status} {medium}")
-
-    # Saved collections join the Watch side's groups under the status their
-    # films give them (film_collections.saved_status), as collection cards
-    # with their progress - the owner, 9 December 2026: "where is the Save
-    # To My List button in the collection page??????".
-    colls = _saved_collections() if side == "watch" else {}
-    for key in colls:
-        groups.setdefault(key, [])
-
-    sections = []
-    for key in sorted(groups, key=rank):
-        status, medium = key
-        if medium == "Collection":
-            rows = colls[key]
-            sections.append({"title": f"{status}  ·  Collections  ({len(rows)})",
-                             "style": "collections", "rows": rows})
-            continue
-        rows = groups[key]
-        name = _SECTION_PLURAL.get(medium, medium)
-        sections.append({
-            "title": f"{status}  ·  {name}  ({len(rows)})",
-            "rows": [_status_card(e) for e in rows]})
-    total = sum(len(x["rows"]) for x in sections)
-    return {"kind": "rows", "hero": None, "title": "Saved",
-            "tabs": TABS, "tab": side, "cardstyle": "status",
-            "statuses": list(known), "sections": sections,
-            "note": f"{total} saved" if total else "nothing saved yet"}
+def _saved_move(side, sub, moved, target):
+    """A drop on Saved's list: `moved` takes `target`'s place (storage.
+    move_in_list's "onto"), in the file the list is read from. Bumps
+    helpers.changes at the write, so Home and any open page follow (rule
+    13)."""
+    moved, target = str(moved or ""), str(target or "")
+    if not moved or not target or moved == target:
+        return {"ok": False}
+    if side == "watch" and sub == "collections":
+        from helpers import film_collections as fc
+        ok = fc.move_saved(moved, target)
+    else:
+        from helpers import storage
+        name = "tracker.json" if side == "read" else "series.json"
+        ok = storage.move_entry(name, moved, target)
+        if ok:
+            try:
+                from helpers import changes
+                changes.bump()
+            except Exception:
+                pass
+    return {"ok": bool(ok)}
 
 
 def _history_when(stamp):
@@ -4771,7 +4905,17 @@ def answer(route, query=None):
     if route == "novelgenre":
         return _novel_genre(one("site"), one("url"), one("name"))
     if route == "saved":
-        return _saved(one("tab", "watch"))
+        return _saved(one("tab", "watch"), one("sub"))
+    if route == "saved_status":
+        return _saved_status_set(one("tab", "watch"),
+                                 [i for i in one("ids").split("|") if i],
+                                 one("status"))
+    if route == "home_statuses":
+        return _home_statuses_set(one("sub"),
+                                  [s for s in one("statuses").split("|") if s])
+    if route == "saved_move":
+        return _saved_move(one("tab", "watch"), one("sub"), one("moved"),
+                           one("target"))
     if route == "history":
         return _history_page(one("tab", "watch"))
     if route == "schedule":

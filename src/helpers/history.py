@@ -207,7 +207,16 @@ def set_watched(entry, marks, watched: bool = True) -> bool:
             row["updated_at"] = storage.now_iso()
             _save(rows)
             _bump()
-            return True
+        # A tick can finish a title: helpers/auto_complete decides, behind
+        # this, and marks a saved one Completed (the owner, 10 December
+        # 2026). Outside the lock - it reads this file again.
+        if watched:
+            try:
+                from . import auto_complete
+                auto_complete.note_marks(entry, sorted(set(marks)))
+            except Exception:
+                pass
+        return True
     except Exception:
         return False
 

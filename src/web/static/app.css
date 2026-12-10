@@ -1838,6 +1838,24 @@ header h1, .paneltitle {
    cross-fade; the Qt pages' own transition is the shell's. */
 @keyframes pagein { from { opacity: 0; } to { opacity: 1; } }
 #page.pagein { animation: pagein .45s var(--ease-out) both; }
+/* The sweep (app.js sweepNow): the page comes in from the side the dock
+   moved toward, 6% of the window (at most 140px) out, fading up as it
+   travels - the incoming half of the page change; widgets.PageFade sweeps
+   the outgoing half the other way. */
+@keyframes sweepin {
+  from { opacity: 0; transform: translateX(var(--sweep, 60px)); }
+  to { opacity: 1; transform: none; }
+}
+#page.sweepin { animation: sweepin .42s var(--ease-out) both; }
+#page.sweeppre { opacity: 0; transform: translateX(var(--sweep, 60px)); }
+/* The outgoing half (app.js `m.sweepout`): the old page leaves the other
+   way, fading, and stays gone until the host hides it. The host waits
+   main.SWEEP_OUT_MS, which is this duration. */
+@keyframes sweepout {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(var(--sweepout, -60px)); }
+}
+#page.sweepout { animation: sweepout .26s cubic-bezier(.4, 0, 1, 1) both; }
 
 
 /* **A select's arrow, drawn and placed.** The owner, 1 October 2026,
@@ -2007,6 +2025,88 @@ header.chero .pback { position: relative; }
              flex: none; }
 .cfilm .flabel { color: var(--muted); font-size: 12px; }
 .cfilm .ftick { padding: 5px 14px; font-size: 12px; }
+
+/* Saved as numbered lists (app.js savedListInto, 10 December 2026): the
+   collection page's row with room between rows, a line joining each cover
+   to the next, iPhone's three-dash grip in a dead zone that never opens
+   the title, and the inner tabs centred on the Filter button's line. */
+.filterrow.withsub { position: relative; }
+/* Centred on the row's content box: the row has 10px of padding under
+   it, so 50% of the whole box sat the pills 5-6px below the Filter
+   button (measured on the source run's screenshot). */
+.filterrow .mtabs.subtabs { top: calc(50% - 5px); transform: translate(-50%, -50%); }
+.homepick[hidden] { display: none; }
+.filterrow .homebtn { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.filterrow .homebtn svg { flex: none; }
+.filterrow .homebtn + .selbtn { margin-left: 0; }
+.homepick {
+  display: flex; align-items: center; justify-content: flex-end; gap: 16px;
+  padding: 2px 42px 8px; font-size: 12.5px; color: var(--muted);
+}
+.homepick .hlabel { color: var(--dim); }
+.homepick .htick { display: inline-flex; align-items: center; gap: 7px;
+                   cursor: pointer; color: var(--text); }
+.homepick .htick input {
+  appearance: none; width: 16px; height: 16px; margin: 0; cursor: pointer;
+  border: 1.5px solid var(--muted); border-radius: 4px; position: relative;
+  background-color: transparent;
+}
+.homepick .htick input:checked { background-color: var(--accent); border-color: var(--accent); }
+.homepick .htick input:checked::after {
+  content: ''; position: absolute; left: 4px; top: 0; width: 4px; height: 9px;
+  border: solid var(--ink); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.selbar .statusbox {
+  margin-left: auto; padding: 5px 10px; font: inherit; font-size: 12.5px;
+  background: var(--surface); color: var(--text); cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--radius-ctl);
+}
+.slist { padding-top: 14px; }
+.srow { cursor: pointer; padding: 20px 14px; }
+.srow .sleft {
+  align-self: stretch; display: flex; align-items: center; gap: 14px;
+  margin: -20px 0 -20px -14px; padding: 0 4px 0 16px; cursor: grab;
+}
+.srow .sgrip {
+  width: 18px; height: 12px; flex: none; opacity: .4; transition: opacity .2s ease;
+  background:
+    linear-gradient(var(--text), var(--text)) top / 100% 2px no-repeat,
+    linear-gradient(var(--text), var(--text)) center / 100% 2px no-repeat,
+    linear-gradient(var(--text), var(--text)) bottom / 100% 2px no-repeat;
+}
+.srow .sleft:hover .sgrip, .srow:hover .sgrip { opacity: .85; }
+.srow .scov { position: relative; flex: none; display: flex; }
+.srow:not(:last-child) .scov::after {
+  content: ''; position: absolute; left: 50%; top: 100%; width: 2px;
+  height: 41px; transform: translateX(-50%); background: var(--border);
+  pointer-events: none;
+}
+/* **The landing place wears a dashed frame** - the owner, 10 December
+   2026: "add a hover frame like a cutted boarders to the place dragging
+   to". The dragged row itself moves through the list under the pointer
+   (app.js savedRow's dragover), so it is the slot: its contents fade and a
+   dashed outline is drawn inside its own box - an outline, not a border, so
+   nothing in the list shifts by a pixel when the drag starts. The picture
+   under the pointer is Chromium's drag image, taken at dragstart before
+   this class lands (the setTimeout), so it shows the row as it was. */
+.srow.dragging {
+  background: var(--surface); border-radius: 10px;
+  outline: 1.5px dashed var(--muted); outline-offset: -3px;
+}
+.srow.dragging > * { opacity: .22; }
+.srow.dragging .scov::after { display: none; }
+.srow .flabel { min-width: 84px; text-align: right; }
+.srow.picking, .srow.picking .sleft { cursor: default; }
+.srow.picked { background: var(--surface); }
+.srow .spick {
+  width: 18px; height: 18px; flex: none; border-radius: 5px;
+  border: 1.5px solid var(--muted); position: relative;
+}
+.srow .spick.on { background: var(--accent); border-color: var(--accent); }
+.srow .spick.on::after {
+  content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px;
+  border: solid var(--ink); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
 
 /* The grip at the head of the sheet under a title's page (app.js
    sheetHead, windows/details._MoreSheet): the one thing on it that says
