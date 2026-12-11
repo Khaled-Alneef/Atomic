@@ -5904,6 +5904,9 @@ def open_reader(window, entry, data_file="tracker.json", resume=True,
         shown = (f"Ch {float(chapter_number):g}"
                  if chapter_number is not None else None)
         history.touch(entry, progress=shown)
+        # Off Plan to Read on a chapter opened - auto_complete.note_started.
+        from helpers import auto_complete
+        auto_complete.note_started(entry)
         if chapter_number is not None:
             history.set_watched(entry, history.chapter_key(chapter_number), True)
     except Exception:

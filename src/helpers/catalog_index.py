@@ -141,6 +141,13 @@ def rows_for(kind: str, genre: str, limit: int = 200) -> list:
         bucket = _load().get(kind) or {}
         found = [row for row in reversed(list(bucket.values()))
                  if anime_genres.wanted_row(row, wanted)]
+    # The anime bucket holds what Cinemeta's genre=Anime catalogue answered,
+    # The Simpsons included; helpers/anime_kind sorts it (11 December 2026).
+    try:
+        from . import anime_kind
+        found = anime_kind.fit(found, kind)
+    except Exception:
+        pass
     return found[:limit]
 
 

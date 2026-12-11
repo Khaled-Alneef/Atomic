@@ -7525,8 +7525,8 @@ def _exit_without_teardown(code):
     except Exception:
         pass
     try:
-        from helpers import catalog_index, reading_index
-        for flush in (catalog_index.flush, reading_index.flush):
+        from helpers import anime_kind, catalog_index, reading_index
+        for flush in (catalog_index.flush, reading_index.flush, anime_kind.flush):
             try:
                 flush()
             except Exception:

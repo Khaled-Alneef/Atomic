@@ -2089,6 +2089,22 @@ header.chero .pback { position: relative; }
    nothing in the list shifts by a pixel when the drag starts. The picture
    under the pointer is Chromium's drag image, taken at dragstart before
    this class lands (the setTimeout), so it shows the row as it was. */
+/* The bold, named line before each status group on Saved (app.js
+   savedListInto). The row above one draws no cover line down into it. */
+.sgroup {
+  display: flex; align-items: center; gap: 16px; margin: 26px 0 6px;
+}
+.sgroup:first-child { margin-top: 4px; }
+.sgroup span {
+  font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+  letter-spacing: .16em; text-transform: uppercase; color: var(--text);
+  white-space: nowrap;
+}
+.sgroup::after {
+  content: ''; flex: 1; height: 3px; border-radius: 2px; background: var(--text);
+}
+.sgroup + .srow { border-top-color: transparent; }
+.srow:has(+ .sgroup) .scov::after { display: none; }
 .srow.dragging {
   background: var(--surface); border-radius: 10px;
   outline: 1.5px dashed var(--muted); outline-offset: -3px;

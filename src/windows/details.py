@@ -1914,6 +1914,14 @@ class DetailsPage(GlassPage):
     def __init__(self, entry, parent=None):
         super().__init__(parent=parent)
         self.entry = dict(entry or {})
+        # The page is the title's kind, not the row's it was opened from
+        # (helpers/anime_kind; the owner, 11 December 2026: "be more accurate
+        # of distinguishing between anime and series").
+        try:
+            from helpers import anime_kind
+            self.entry["type"] = anime_kind.kind_of(self.entry)
+        except Exception:
+            pass
         self._run = 0
         self._closed = False
         # Whether this open has already warmed its episode's sources -
@@ -6401,6 +6409,30 @@ def _note_change():
         pass
 
 
+def _started_in_history(entry) -> bool:
+    """Whether History says this title was played or read: a record with a
+    mark, a position or an open, for the same work - a record that names a
+    different IMDb id, or a film where this is a show (or the other way
+    round), is another work of the same name (server._find's rule, 2
+    October 2026). Never raises."""
+    try:
+        record = history.get(entry) or {}
+        if not record:
+            return False
+        mine, theirs = str(entry.get("imdb_id") or ""), str(record.get("imdb_id") or "")
+        if mine and theirs and mine != theirs:
+            return False
+        film = {"movie", "movies"}
+        a = str(entry.get("type") or "").strip().lower()
+        b = str(record.get("type") or "").strip().lower()
+        if a and b and ((a in film) != (b in film)):
+            return False
+        return bool(record.get("watched") or record.get("progress")
+                    or record.get("last_opened"))
+    except Exception:
+        return False
+
+
 def _seed_progress_from_history(entry, reading):
     """Copy History's position onto a fresh entry, when it has one and
     the entry does not. Never raises."""
@@ -6439,6 +6471,16 @@ def save_to_library(entry):
         return ""
     try:
         from windows.tracker import _progress_data_file
+        # **An anime is saved as Anime, whatever row it was picked from.**
+        # The owner, 11 December 2026: "when I save an anime it is coming as
+        # series!!!!!". A card carries its row's type, and his Haikyuu!! was
+        # opened from the search's Series row (type=Series in his log), so
+        # the save filed it under Series. A film stays a film: the Anime
+        # page is series-shaped. Both ways, by helpers/anime_kind's one rule
+        # (the same day: "why is Castelvania a series and not an anime?").
+        if str(entry.get("type") or "").strip() in ("Series", "Anime", ""):
+            from helpers import stremio as _stremio
+            entry["type"] = "Anime" if _stremio.is_anime_work(entry) else "Series"
         data_file = _progress_data_file(entry)
         stamp = storage.now_iso()
         entry["id"] = str(uuid.uuid4())
@@ -6446,7 +6488,35 @@ def save_to_library(entry):
         # DetailsPage._is_reading is computed from, so the status a
         # banner save writes is the status the page would have written.
         reading = entry.get("type") in MANGA_TYPES
-        entry.setdefault("status", "Reading" if reading else "Watching")
+        # **A save is Plan to Watch / Plan to Read until he plays it.** The
+        # owner, 11 December 2026: "when something added to list it should
+        # be always on Plan to Watch mode, until the user start watching it
+        # by playing any ep or ch". Set, not defaulted: a page re-saving a
+        # title it removed still carries the old status on its dict.
+        # auto_complete.note_started moves it on when the player or the
+        # reader opens it.
+        # **And a title already started is saved as started** - the owner,
+        # the same day: "make sure when I add a watchable or readable that I
+        # already started watching or reading it should be as Watching /
+        # Reading mode!". History is the record of that: a row is written
+        # only when the player or a reader opens the title or an episode or
+        # chapter is marked (history.touch / set_watched) - a details page
+        # visit writes none.
+        started = _started_in_history(entry)
+        entry["status"] = (("Reading" if reading else "Watching") if started
+                           else ("Plan to Read" if reading else "Plan to Watch"))
+        # **A film already watched is saved Completed** - the owner, the
+        # same day: "when something is completed all then saved it should
+        # be tracked as completed not Plan to watch". A film's watched mark
+        # (history.FILM_KEY, written at 80%) is the whole answer, so it is
+        # read here; a show needs its episode list and whether it has ended,
+        # which may mean a request, so that check runs behind the save
+        # (auto_complete.note_marks, below). Readings are never completed by
+        # themselves (his word of the same morning).
+        if (started and not reading
+                and str(entry.get("type") or "").strip().lower() in ("movie", "movies")
+                and history.FILM_KEY in (history.get(entry).get("watched") or ())):
+            entry["status"] = "Completed"
         entry["added_at"] = stamp
         entry["updated_at"] = stamp
         # **What History already knows about this title is the entry's
@@ -6474,6 +6544,18 @@ def save_to_library(entry):
     # there looking unsaved forever.
     history.link_entry(entry)
     _note_change()
+    # A show finished before it was saved: auto_complete's own check, on the
+    # lookup pool, with every mark History holds - the same test as a tick
+    # (the last aired episode watched, the show ended, nothing more dated).
+    if entry.get("status") in ("Watching",) and \
+            str(entry.get("type") or "") in ("Anime", "Series"):
+        try:
+            from helpers import auto_complete
+            marks = sorted(history.get(entry).get("watched") or ())
+            if marks:
+                auto_complete.note_marks(dict(entry), marks)
+        except Exception:
+            logs.exception("could not queue the finished check for a new save")
     return data_file
 
 

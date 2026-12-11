@@ -750,6 +750,18 @@ def looks_anime(meta) -> bool:
     genres = {str(g).strip().lower() for g in (meta.get("genres") or meta.get("genre") or [])}
     if "animation" not in genres and "anime" not in genres:
         return False
+    # **Japan alone was too narrow** (11 December 2026, the owner: "why is
+    # Castelvania a series and not an anime?"): Castlevania is animated and
+    # American, Link Click Chinese, Lookism Korean, and AniList or TMDB
+    # files every one of them as anime. helpers/anime_kind is the one rule
+    # for every page; Japan is still its first test.
+    try:
+        from . import anime_kind
+        found = anime_kind.verdict(meta, meta=meta)
+        if found is not None:
+            return found
+    except Exception:
+        pass
     country = str(meta.get("country") or "").lower()
     return "japan" in country
 
@@ -772,6 +784,27 @@ def is_anime_entry(entry) -> bool:
         if str(data.get("type") or "").strip().lower() == "anime":
             return True
         return bool(looks_anime(data))
+    except Exception:
+        return False
+
+
+def is_anime_work(entry) -> bool:
+    """helpers/anime_kind's verdict for this title (shipped, learned, or
+    read off the meta on disk), falling back to is_anime_entry while it is
+    not known - and queueing it to be learned.
+
+    For a save: a card carries the type of the row it was drawn in, and a
+    Series row can hold an anime - the owner, 11 December 2026: "when I save
+    an anime it is coming as series!!!!!". Never raises, never asks the
+    network."""
+    try:
+        data = entry if isinstance(entry, dict) else {}
+        from . import anime_kind
+        found = anime_kind.verdict(data)
+        if found is None:
+            anime_kind.learn([data])
+            return is_anime_entry(data)
+        return found
     except Exception:
         return False
 

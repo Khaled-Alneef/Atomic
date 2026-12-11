@@ -11,22 +11,33 @@ lookup pool, never on the thread that ticked.
 
 **What "finished" means, per kind, and why it is no looser:**
 
-- **A film**: it is watched. That is the whole of a film.
+- **A film**: it is watched - the player ticks a film at 80% of its
+  runtime (player_watch_threshold_patch.FILM_WATCHED_FRACTION; the owner,
+  11 December 2026: "when a movie is 80% watched make it marked as
+  complete"). That is the whole of a film.
 - **A series or an anime**: the newest aired episode (season 1 up; season
   0 is specials) is ticked *and* Cinemeta files the show as **Ended**. A
   show still airing is never finished, only caught up - marking it
   Completed would bury it at the bottom of his lists while new episodes
   arrive. Read from the meta already on disk (`stremio.cached_meta`):
   measured on his data, 400 of the 1,002 stored series metas carry a
-  status, 326 Ended and 74 Continuing. No status, no verdict.
-- **Manga, manhwa, manhua**: the newest chapter on the stored list is
-  ticked *and* MangaDex says the publication is `completed`. The sites he
-  reads from print no status at all, and MangaDex's title match is the
-  strict one the schedule already trusts (0.85, `mangadex._search`). Not
-  found, or anything but completed, and nothing changes.
-- **Novels are not asked**: MangaDex holds comics, and would answer for a
-  manga of the same name (the reason novels are not asked for genres
-  either - integrations.md, "The banner names the latest chapter").
+  status, 326 Ended and 74 Continuing (11 December 2026: all 1,002, 716
+  Ended, 284 Continuing, 2 Upcoming). No status, no verdict. And no
+  episode dated after today may be on the list - "if there are no more
+  episodes coming", his words. A meta that says otherwise and is older
+  than stremio.EPISODE_LIST_REFRESH_S is fetched again before the answer
+  is no, since a show can end after its list was written.
+- **Readings are never completed by themselves.** The owner, 11 December
+  2026: "do not do it for manga and reading stuff, because it is hard to
+  know if there is more chapters coming or not". The first version asked
+  MangaDex's publication status at the newest chapter; it is gone at his
+  word, and `mangadex.publication_status` has no caller now.
+
+**And a save starts at Plan to Watch / Plan to Read** (the same day: "when
+something added to list it should be always on Plan to Watch mode, until the
+user start watching it by playing any ep or ch"). details.save_to_library
+writes it; `note_started` - the player opening, a reader opening a chapter -
+moves a Plan to row on to Watching or Reading, and touches no other status.
 
 Only a saved entry has a status, so an unsaved title is left alone, and an
 entry already Completed is not written again. The write is storage.
@@ -87,8 +98,6 @@ def _check(entry, marks):
             why = _film_finished(marks)
         elif kind in ("series", "anime"):
             why = _show_finished(row, entry)
-        elif kind in ("manga", "manhwa", "manhua"):
-            why = _reading_finished(row, marks)
         if why:
             _complete(name, row, why)
     except Exception:
@@ -100,53 +109,57 @@ def _film_finished(marks) -> str:
     return "the film is watched" if history.FILM_KEY in marks else ""
 
 
-def _show_finished(row, entry) -> str:
-    from . import history, stremio
-    imdb = str(row.get("imdb_id") or entry.get("imdb_id") or "")
-    if not imdb.startswith("tt"):
-        return ""
-    meta = stremio.cached_meta(imdb) or {}
-    if str(meta.get("status") or "").strip().lower() != "ended":
-        return ""
+def _last_aired(meta):
+    """(the newest aired (season, episode) of season 1 up or None, whether
+    any episode is dated after today)."""
     today = time.strftime("%Y-%m-%d")
-    last = None
-    for video in meta.get("videos") or []:
+    last, coming = None, False
+    for video in (meta or {}).get("videos") or []:
         try:
             season = int(video.get("season") or 0)
             episode = int(video.get("episode") or video.get("number") or 0)
         except (TypeError, ValueError):
             continue
+        if season < 1 or episode < 1:
+            continue
         aired = str(video.get("released") or video.get("firstAired") or "")[:10]
-        if season < 1 or episode < 1 or (aired and aired > today):
+        if aired and aired > today:
+            coming = True
             continue
         if last is None or (season, episode) > last:
             last = (season, episode)
-    if last is None:
+    return last, coming
+
+
+def _show_finished(row, entry) -> str:
+    from . import history, stremio
+    imdb = str(row.get("imdb_id") or entry.get("imdb_id") or "")
+    if not imdb.startswith("tt"):
         return ""
+    meta = stremio.cached_meta(imdb) or stremio.fetch_meta_cached(imdb, "series") or {}
     watched = history.watched_keys(entry) | history.watched_keys(row)
-    if history.episode_key(*last) not in watched:
-        return ""
-    return f"S{last[0]:02d}E{last[1]:02d} is the last episode and the show has ended"
 
+    def verdict(meta):
+        last, coming = _last_aired(meta)
+        if last is None or history.episode_key(*last) not in watched:
+            return None, last
+        ended = str(meta.get("status") or "").strip().lower() == "ended"
+        return (ended and not coming), last
 
-def _reading_finished(row, marks) -> str:
-    from . import chapter_source, mangadex
-    read = []
-    for mark in marks:
-        if str(mark).startswith("c"):
-            try:
-                read.append(float(str(mark)[1:]))
-            except ValueError:
-                continue
-    if not read:
+    done, last = verdict(meta)
+    if done is None:
         return ""
-    latest = chapter_source.latest_number(row)
-    if latest is None or max(read) < latest:
-        return ""
-    status = mangadex.publication_status(str(row.get("title") or ""))
-    if status != "completed":
-        return ""
-    return f"chapter {max(read):g} is the last and MangaDex lists it completed"
+    if not done:
+        # Caught up on a list that may be stale: ask Cinemeta once more.
+        age = stremio.meta_age_s(imdb, "series")
+        if age is None or age < stremio.EPISODE_LIST_REFRESH_S:
+            return ""
+        stremio.refresh_meta(imdb, "series")
+        done, last = verdict(stremio.cached_meta(imdb) or {})
+        if not done:
+            return ""
+    return (f"S{last[0]:02d}E{last[1]:02d} is the last episode, the show has "
+            f"ended and nothing more is dated")
 
 
 def _complete(name, row, why):
@@ -155,3 +168,40 @@ def _complete(name, row, why):
                                                "updated_at": storage.now_iso()}):
         logs.info(f"auto-completed: {row.get('title')!r} - {why}")
         changes.bump()
+
+
+# The status a play moves a saved title on from, and to.
+STARTED = {"plan to watch": "Watching", "plan to read": "Reading"}
+
+
+def note_started(entry):
+    """The player opened this title, or a reader opened one of its
+    chapters: a saved row still at Plan to Watch / Plan to Read moves to
+    Watching / Reading. No other status is touched - a Completed title
+    played again stays Completed, an On Hold one stays where he put it.
+    On a thread of its own (a file read and one write, off the UI thread
+    the player opens on), so it is not queued behind the lookup pool's
+    backfill. Never raises."""
+    try:
+        import threading
+        threading.Thread(target=_start, args=(dict(entry or {}),),
+                         name="atomic-started", daemon=True).start()
+    except Exception:
+        logs.exception("Could not queue the started-title check")
+
+
+def _start(entry):
+    try:
+        from . import changes, storage
+        name, row = _saved_row(entry)
+        if row is None or not row.get("id"):
+            return
+        status = STARTED.get(str(row.get("status") or "").strip().lower())
+        if not status:
+            return
+        if storage.update_entry(name, row["id"], {"status": status,
+                                                   "updated_at": storage.now_iso()}):
+            logs.info(f"started: {row.get('title')!r} - {row.get('status')} -> {status}")
+            changes.bump()
+    except Exception:
+        logs.exception("The started-title check failed")

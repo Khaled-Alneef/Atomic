@@ -959,7 +959,13 @@ def take_live_undo():
     undo - an expired, spent or withdrawn offer never comes back."""
     global _live_undo_toast
     toast, _live_undo_toast = _live_undo_toast, None
-    if toast is None or not toast.isVisible() or toast._spent:
+    # A toast that has run out deletes itself, and this reference outlives
+    # it: his log, 11 December 2026, Ctrl+Z on Saved after a Remove's offer
+    # had gone - "wrapped C/C++ object of type UndoToast has been deleted".
+    try:
+        if toast is None or not toast.isVisible() or toast._spent:
+            return None
+    except RuntimeError:
         return None
     return toast
 

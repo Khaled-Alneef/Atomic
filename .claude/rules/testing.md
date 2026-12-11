@@ -530,3 +530,15 @@ thread. main._exit_without_teardown has the whole story; after it, 6 of 6
 frozen closes (4 with the player open) exited with code 0 in 0.1-0.2s, no
 helper process left behind. When a fix ends a process early, check what it
 spawned (mpv's child, Edge's processes) is gone too.
+
+## When one of his windows covers the test monitor (11 December 2026)
+
+`rig.py` refuses a click whose point is not the test window, rightly. To go on
+without touching his window: PrintWindow (`PW_RENDERFULLCONTENT`) the test
+window for the picture, and post the click to the deepest child of the test
+window at that point via `ChildWindowFromPointEx(..., CWP_SKIPINVISIBLE)` only
+- with `CWP_SKIPTRANSPARENT` as well the walk stops at the WinForms host and
+never reaches `Chrome_RenderWidgetHostHWND`, so web clicks land nowhere and a
+default tab reads as a click that worked. PrintWindow does not capture the
+player's layered bars. A screenshot of the screen there is of his window:
+delete it.

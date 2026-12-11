@@ -89,9 +89,12 @@ VIDEO_TYPES = ("Anime", "Series", "Movie")
 SECTION_TYPE_PLURAL = {"Movie": "Movies"}
 
 # Status wording differs by content type: you "watch" Anime/Series/Movie
-# but "read" Manga/Manhwa/Manhua.
-_WATCHING_STATUSES = ["Watching", "Completed", "On Hold", "Dropped", "Plan to Watch"]
-_READING_STATUSES = ["Reading", "Completed", "On Hold", "Dropped", "Plan to Read"]
+# but "read" Manga/Manhwa/Manhua. **In this order everywhere** - the owner,
+# 11 December 2026: "always sort the Saved like this 1- Watching 2- Plan to
+# Watch 3- On Hold 4- Dropped 5- Completed ... make the list when right click
+# on watch or read like this sort also" (web_pages._saved_menu reads these).
+_WATCHING_STATUSES = ["Watching", "Plan to Watch", "On Hold", "Dropped", "Completed"]
+_READING_STATUSES = ["Reading", "Plan to Read", "On Hold", "Dropped", "Completed"]
 STATUSES_BY_TYPE = {
     **{t: list(_WATCHING_STATUSES) for t in VIDEO_TYPES},
     **{t: _READING_STATUSES for t in MANGA_TYPES},

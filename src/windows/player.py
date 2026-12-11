@@ -269,6 +269,21 @@ _ENGINE_URL_HASH = re.compile(r"127\.0\.0\.1:\d+/([0-9a-fA-F]{40})/")
 # would mean most finished episodes never got marked.
 WATCHED_FRACTION = 0.85
 
+# **A thin letterbox is filled, a wide one is kept.** The owner, 11 December
+# 2026, full screen on Whalefall: "why in Fullscreen mode in the player there
+# is black on the bottom like the low bar is cutted???????", and after it was
+# explained as the film's own letterbox, "the black on the bottom of the
+# player while FS is still there". Measured: the file is 1920x1040 (1924x1040
+# after its pixel shape, 1.85:1), which on his 2560x1440 panel leaves a 28px
+# band under the picture - thinner than the 120px lower bar, so the bar's
+# controls sit on the picture and its bottom margin on black, which reads as
+# a bar cut short. On a 1920x1080 test window: 22 black rows with panscan 0,
+# none with panscan 1 (scratch h_panscan.py). Filling costs the picture's
+# sides 1.9% each at 1.85:1 and 3.1% at 1.90:1; past LETTERBOX_FILL_MAX (a
+# 2.39:1 film would lose a quarter) the bands stay, and there the whole bar
+# sits on black and does not look cut.
+LETTERBOX_FILL_MAX = 1.07
+
 # Whether opening an episode ticks it watched by itself. False in this
 # app - helpers/player_watch_threshold_patch sets it at startup, and the
 # mark is written only once the playhead passes WATCHED_FRACTION.
@@ -4079,6 +4094,10 @@ class PlayerPage(GlassPage):
         self._muted = False
         self._speed = 1.0
         self._marked_watched = False
+        # See LETTERBOX_FILL_MAX / _fit_letterbox. None, not 0: the mpv
+        # process is pre-started and reused, so the last film's panscan may
+        # still be set, and the first check must write it either way.
+        self._panscan = None
         # One embedded-Arabic auto-select per episode - see
         # _auto_select_arabic_track.
         self._arabic_track_done = False
@@ -6034,7 +6053,8 @@ class PlayerPage(GlassPage):
         self._mark_open("mpv core")
         for name in ("time-pos", "duration", "pause", "demuxer-cache-time",
                      "track-list", "volume", "mute", "speed", "core-idle",
-                     "paused-for-cache", "cache-buffering-state", "path"):
+                     "paused-for-cache", "cache-buffering-state", "path",
+                     "video-out-params", "osd-dimensions"):
             self.handle.observe_property(name, self._mpv_property)
         self.handle.register_event_callback(self._mpv_event)
         # **Whatever this episode was left set to, before any of the
@@ -9515,6 +9535,10 @@ class PlayerPage(GlassPage):
     def _on_property(self, name, value):
         if self._closing:
             return
+        if name in ("video-out-params", "osd-dimensions"):
+            # A new picture size or a new surface (full screen, a resize).
+            self._fit_letterbox()
+            return
         if name == "time-pos" and value is not None:
             if not self._file_ready:
                 # A position from the file being *left*, not the one
@@ -11559,6 +11583,31 @@ class PlayerPage(GlassPage):
         if abs(ratio - round(ratio)) <= self.CADENCE_TOLERANCE:
             return f"even ({round(ratio)}/frame)"
         return f"UNEVEN ({ratio:.2f}/frame)"
+
+    def _fit_letterbox(self):
+        """Fill the surface when the picture leaves only a thin band above
+        and below it (LETTERBOX_FILL_MAX), keep the bands otherwise. Never
+        raises."""
+        try:
+            params = self.handle["video-out-params"] or {}
+            width, height = float(params.get("dw") or 0), float(params.get("dh") or 0)
+            surface = self._mpv_surface()
+            if not surface or width <= 0 or height <= 0:
+                return
+            picture_h = surface[0] * height / width
+            zoom = surface[1] / picture_h if picture_h < surface[1] else 1.0
+            want = 1.0 if 1.0 < zoom <= LETTERBOX_FILL_MAX else 0.0
+            if want == self._panscan:
+                return
+            self.handle["panscan"] = want
+            self._panscan = want
+            crop = (1 - 1 / zoom) * 50
+            logs.info(f"letterbox: picture {width:.0f}x{height:.0f} on "
+                      f"{surface[0]}x{surface[1]} - "
+                      + (f"filled, {crop:.1f}% off each side" if want
+                         else "bands kept"))
+        except Exception:
+            pass
 
     def _mpv_surface(self):
         """(width, height) of the surface mpv draws into, in device
@@ -14699,6 +14748,10 @@ def open_player(window, entry, season=None, episode=None, streams=None):
         shown = (format_episode_progress(int(season or 0), int(episode))
                  if episode else None)
         history.touch(entry, progress=shown)
+        # Playing is what moves a saved title off Plan to Watch (the
+        # owner, 11 December 2026) - helpers/auto_complete.note_started.
+        from helpers import auto_complete
+        auto_complete.note_started(entry)
         # The tick, only for an episode actually named - a film has no
         # episode to tick and is remembered by the touch above.
         #
