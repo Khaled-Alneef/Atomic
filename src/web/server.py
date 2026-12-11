@@ -3210,7 +3210,7 @@ def _continue_collections():
         from helpers import film_collections as fc
         shown = _home_statuses_for("collections", COLLECTION_STATUSES)
         return [_collection_card(row, st, progress=True) for row, st in fc.continuing()
-                if fc.saved_status(st) in shown]
+                if fc.saved_status(st, row["id"]) in shown]
     except Exception:
         logs.exception("Could not build the collections row")
         return []
@@ -3728,9 +3728,9 @@ def _saved(side="watch", sub=""):
             "note": (f"{n} saved in {label}" if n else f"nothing saved in {label} yet")}
 
 
-# What a saved collection's status can be: film_collections.saved_status
-# reads it off the films, so it cannot be set by hand, only shown.
-COLLECTION_STATUSES = ("Watching", "Plan to Watch", "Completed")
+# What a saved collection's status can be: read off its films until he sets
+# one by hand (film_collections.saved_status, 12 December 2026).
+COLLECTION_STATUSES = SAVED_STATUSES["watch"]
 
 
 def _status_rank(status, statuses) -> int:
@@ -3777,10 +3777,15 @@ def _on_home(entry) -> bool:
     return status in _home_statuses_for(sub, statuses)
 
 
-def _saved_status_set(side, ids, status):
+def _saved_status_set(side, ids, status, sub=""):
     """Select mode's Change Status: one status onto every picked entry, each
     through storage.update_entry, then one changes.bump for the lot (rule
-    13). The statuses are the side's own - the right-click menu's list."""
+    13). The statuses are the side's own - the right-click menu's list.
+    The Collections tab's picks are collections.json's (film_collections)."""
+    if sub == "collections":
+        from helpers import film_collections as fc
+        changed = fc.set_status(ids, status)
+        return {"ok": bool(changed), "changed": changed}
     side = side if side in ("watch", "read") else "watch"
     if status not in SAVED_STATUSES[side]:
         return {"ok": False, "changed": 0}
@@ -3827,7 +3832,7 @@ def _saved_collection_rows():
                 continue
             st = fc.state(row, watched, opened)
             card = _collection_card(row, st, progress=bool(st["watched"]))
-            card["status"] = fc.saved_status(st)
+            card["status"] = fc.saved_status(st, cid)
             card["kind"] = "collection"
             card["cover"] = (card.get("posters") or [""])[0]
             out.append(card)
@@ -4967,7 +4972,7 @@ def answer(route, query=None):
     if route == "saved_status":
         return _saved_status_set(one("tab", "watch"),
                                  [i for i in one("ids").split("|") if i],
-                                 one("status"))
+                                 one("status"), one("sub"))
     if route == "home_statuses":
         return _home_statuses_set(one("sub"),
                                   [s for s in one("statuses").split("|") if s])

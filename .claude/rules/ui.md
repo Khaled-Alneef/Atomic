@@ -1340,8 +1340,8 @@ edge through the number that never opens the title (it picks the row in
 Select mode); the inner tabs on the Filter row; per-tab **Show on Home**
 status ticks (`app_settings.home_statuses`, unset = every status, read by
 `server._on_home` and Continue Collections); **Change Status** in Select mode
-(`/api/saved_status`, the side's statuses; not on Collections, whose status
-is read off its films); Completed sorted to the bottom of every Saved list
+(`/api/saved_status`, the side's statuses; on Collections too since 12
+December 2026, stored by `film_collections.set_status` - see integrations.md); Completed sorted to the bottom of every Saved list
 and of Home's Watching/Reading rows (stable). Preferences' Saved, Schedule
 and History ticks, **one each** (his next word: "separate the saved history
 and schedule to be shown individually"; `app_settings.get_sidebar_sections`,

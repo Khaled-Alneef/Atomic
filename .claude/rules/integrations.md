@@ -1588,8 +1588,11 @@ before that day carry none of these and read unwatched until ticked.
 
 **Progress is Home's alone, and Home needs a film watched** (his picture the
 same day: Home's row full of "0 of 3 watched" for collections he had only
-opened a film of). `continuing()` takes a collection only once a film of it
-is watched; the Collections tab, Discover's row and the search show no
+opened a film of). **Superseded 12 December 2026: Home is saved collections
+only** - *"why is the hobbit collection is on my home page? it is not even
+saved!"*, after watching An Unexpected Journey put The Hobbit beside the
+Middle-earth franchise he had saved. `continuing()` (Home's row and the
+banner's `current_films`) walks `saved()` alone. The Collections tab, Discover's row and the search show no
 progress at all. A collection's genres are those at least half its films
 carry and its rating is vote-weighted (`genres`, `rating`) - TMDB's
 collection answer has every film's `genre_ids` and `vote_average`, so the
@@ -1706,3 +1709,23 @@ it first; people's cast rows ask it by title. `artwork.tmdb_id` answers
 `(None, None)`, a truthy tuple, for a title TMDB does not hold - check the
 parts. A row neither Cinemeta nor TMDB knows (Haikyû!! Riku Tai Kû) stays
 where its catalogue put it.
+
+## A collection's next film is past the furthest watched, and its status can be his (12 December 2026)
+
+His report: *"why is the home banner showing the 1st on the collection, I did
+not even watch it, I skipped it on purpose!!!!"*. Middle-earth in story order
+opens on The War of the Rohirrim; he started at film 2, and `state()`'s "next"
+was the first unwatched released film, so film 1 for ever - on the banner, the
+Home card, Saved and the collection page, which all read `state()`. "Next" is
+now the first unwatched released film **after the furthest watched**; with
+nothing watched, film 1. Past the last released film reads Completed whatever
+was skipped. Measured on his data: Middle-earth next Rohirrim -> The
+Desolation of Smaug; synthetic {F1} -> F2, {F3} of four -> Completed.
+
+A saved collection's status was read off its films and could not be set.
+`film_collections.set_status` stores one beside `saved` (`status`), for Select
+mode's Change Status (`/api/saved_status?sub=collections`) and the row's
+right-click menu (`web_pages._collection_menu`: the five statuses and a red
+Remove, `unsave`/`resave` keeping its place for the undo). `saved_status`
+honours it and moves it only as a title's moves: Plan to Watch -> Watching
+once a film is watched, Watching/Plan to Watch -> Completed past the last.
