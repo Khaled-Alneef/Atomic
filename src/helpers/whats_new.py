@@ -30,6 +30,11 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.42": [
+        "The filter on the Saved page works again: picking a status or "
+        "typing a name hides everything else, and a group with nothing "
+        "left in it goes too.",
+    ],
     "3.41": [
         "Right-click a saved collection to change its status or remove it, "
         "and Select mode's Change Status works on Collections too - with "
