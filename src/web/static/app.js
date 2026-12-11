@@ -5450,6 +5450,34 @@ function savedListInto(parent, data) {
   parent.appendChild(list);
 }
 
+/* A status line on Saved stands only over a row of its group that shows,
+   and the group's first and last showing rows are marked, because a hidden
+   neighbour no longer tells the CSS where the group's border and cover line
+   stop (app.css .sfirst / .slast). Run by applyFilter, and by savedRenumber
+   as a drag moves a row through its group. */
+function savedGroupMarks(host) {
+  let top = true;
+  host.querySelectorAll('.sgroup').forEach(function (line) {
+    const showing = [];
+    for (let at = line.nextElementSibling; at && !at.classList.contains('sgroup');
+         at = at.nextElementSibling) {
+      if (at.classList.contains('srow')) {
+        at.classList.remove('sfirst', 'slast');
+        if (!at.hidden) showing.push(at);
+      }
+    }
+    line.hidden = !showing.length;
+    // The first line showing sits where the list starts, as :first-child
+    // does when nothing is filtered out.
+    line.classList.toggle('sgtop', top && !line.hidden);
+    if (!line.hidden) top = false;
+    if (showing.length) {
+      showing[0].classList.add('sfirst');
+      showing[showing.length - 1].classList.add('slast');
+    }
+  });
+}
+
 function savedRenumber(list) {
   let i = 0;
   list.querySelectorAll('.srow').forEach(function (r) {
@@ -5457,6 +5485,7 @@ function savedRenumber(list) {
     const n = r.querySelector('.n');
     if (n) n.textContent = (i < 10 ? '0' : '') + i;
   });
+  savedGroupMarks(list);
 }
 
 function savedRow(row, data, list) {
@@ -6245,15 +6274,7 @@ function applyFilter(host) {
   // showing has just changed under it - see savedSelectInto.
   const settle = (host || page)._savedTick;
   if (settle) settle();
-  // A status line on Saved stands only over a row of its group that shows.
-  (host || page).querySelectorAll('.sgroup').forEach(function (line) {
-    let any = false;
-    for (let at = line.nextElementSibling; at && !at.classList.contains('sgroup');
-         at = at.nextElementSibling) {
-      if (at.classList.contains('srow') && !at.hidden) { any = true; break; }
-    }
-    line.hidden = !any;
-  });
+  savedGroupMarks(host || page);
   // A section whose every row is hidden goes with them, or the page is
   // a column of headings over nothing.
   (host || page).querySelectorAll('.row, .schedblock').forEach(function (block) {

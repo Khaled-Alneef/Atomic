@@ -1523,3 +1523,19 @@ under it is what works.
   1920x1080 window; frozen build, `filled, 1.9% off each side`.
 - `widgets.take_live_undo` met a deleted toast on Ctrl+Z (his log); a
   `RuntimeError` there is "nothing to undo".
+
+## A `hidden` row stays drawn under `display: flex` (12 December 2026)
+
+His report: *"the filter in the saved page is not working at all!"*. Since
+Saved became a numbered list (10 December) applyFilter set `hidden` on the
+right rows and the count read "1 of 2", but `.cfilm` and `.sgroup` are flex
+boxes, and an author `display` beats the browser's own `[hidden] { display:
+none }` - every row stayed on screen. `.srow[hidden], .sgroup[hidden]` now
+say `display: none`, and app.js `savedGroupMarks` marks each group's first
+and last showing row (`.sfirst` / `.slast`) and the first showing line
+(`.sgtop`), because a hidden neighbour no longer tells `:first-child`, `+`
+and `:has(+ ...)` where a group's border, cover line and margin stop.
+Photographed on the frozen build: Series › Completed, Collections › Plan to
+Watch, Clear All Filters. **Any element given `display` and then hidden with
+the `hidden` attribute needs its own `[hidden]` rule** - `.homepick[hidden]`
+was already one; the filter's rows were the ones nobody had looked at.

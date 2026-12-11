@@ -2105,6 +2105,19 @@ header.chero .pback { position: relative; }
 }
 .sgroup + .srow { border-top-color: transparent; }
 .srow:has(+ .sgroup) .scov::after { display: none; }
+/* **The filter's `hidden` has to win over `display: flex`.** The owner, 12
+   December 2026: "the filter in the saved page is not working at all!".
+   applyFilter sets `hidden` on a row it rules out and on a status line with
+   nothing left under it, but `.cfilm` and `.sgroup` are flex boxes, and an
+   author `display` beats the browser's own `[hidden] { display: none }` -
+   so from the day Saved became a list (10 December) every row stayed
+   drawn while the count beside the ticks said "1 of 2". With rows gone,
+   adjacency no longer tells where a group ends: applyFilter marks the first
+   and last row it leaves showing in each group (.sfirst / .slast). */
+.srow[hidden], .sgroup[hidden] { display: none; }
+.srow.sfirst { border-top-color: transparent; }
+.sgroup.sgtop { margin-top: 4px; }
+.srow.slast .scov::after { display: none; }
 .srow.dragging {
   background: var(--surface); border-radius: 10px;
   outline: 1.5px dashed var(--muted); outline-offset: -3px;
