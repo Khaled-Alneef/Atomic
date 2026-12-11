@@ -6,7 +6,7 @@ Movies as to be watched as series, like Harry Potter, Guardians of the
 Galaxy and so on"*, and on the mockup: *"make the 1st row with the progress
 bar on home page while the second row on the movies (Collections) tab"*.
 So two surfaces read this module: the Movies page's Collections tab (every
-collection) and Home's "Continue Collections" row (the ones he has started).
+collection) and Home's "Continue Collections" row (the ones he has saved).
 
 **TMDB is the source, and its word for these is "collection".** A film's
 record carries `belongs_to_collection`, and `/collection/{id}` lists the
@@ -191,6 +191,8 @@ def _load() -> dict:
         data["franchise_films"] = {}
     if not isinstance(data.get("saved"), dict):
         data["saved"] = {}
+    if not isinstance(data.get("status"), dict):
+        data["status"] = {}
     return data
 
 
@@ -347,8 +349,18 @@ def state(row, watched, opened) -> dict:
     parts = row.get("parts") or []
     out = [p for p in parts if released(p, today)]
     done = [p for p in out if p.get("imdb") in watched]
+    # **Next is after the furthest film watched**, never a film he passed -
+    # the owner, 12 December 2026: "why is the home banner showing the 1st
+    # on the collection, I did not even watch it, I skipped it on
+    # purpose!!!!". Middle-earth in story order opens on The War of the
+    # Rohirrim; he started at An Unexpected Journey (film 2), and the first
+    # unwatched film was film 1 for ever. A film skipped behind him stays
+    # skipped; with nothing watched, it is the first film.
+    furthest = max((i for i, p in enumerate(parts) if p.get("imdb") in watched),
+                   default=-1)
     nxt = next((i for i, p in enumerate(parts)
-                if released(p, today) and p.get("imdb") not in watched), None)
+                if i > furthest and released(p, today)
+                and p.get("imdb") not in watched), None)
     last = max((opened.get(p.get("imdb"), "") for p in parts), default="")
     return {"total": len(out), "watched": len(done), "next": nxt,
             "started": bool(done) or bool(last), "last": last}
@@ -384,6 +396,40 @@ def set_saved(cid, on) -> bool:
     return True
 
 
+def unsave(cid):
+    """Saved's right-click Remove: take one collection off his list and
+    answer (place, saved-at) for `resave`, or None if it was not on it."""
+    cid = str(cid or "").strip()
+    with _lock:
+        data = _load()
+        keys = list(data["saved"])
+        if cid not in keys:
+            return None
+        place = (keys.index(cid), data["saved"].pop(cid),
+                 data["status"].pop(cid, None))
+        _save(data)
+    _bump()
+    return place
+
+
+def resave(cid, index, stamp, status=None) -> bool:
+    """The undo of `unsave`: back at the place it held, with the time it was
+    first saved (Home orders a saved collection by it)."""
+    cid = str(cid or "").strip()
+    if not cid or get(cid) is None:
+        return False
+    with _lock:
+        data = _load()
+        items = [(k, v) for k, v in data["saved"].items() if k != cid]
+        items.insert(min(int(index), len(items)), (cid, stamp))
+        data["saved"] = dict(items)
+        if status:
+            data["status"][cid] = status
+        _save(data)
+    _bump()
+    return True
+
+
 def move_saved(moved, target) -> bool:
     """Saved's drag for a collection: `moved` takes `target`'s place in the
     order he keeps them (the `saved` dict's own order, which set_saved
@@ -404,19 +450,70 @@ def move_saved(moved, target) -> bool:
     return True
 
 
-def saved_status(st) -> str:
-    """A saved collection's place in Saved's groups, from its films: every
-    released film watched is Completed, one watched is Watching, none is
-    Plan to Watch - the words a saved series carries."""
-    if st["total"] and st["next"] is None and st["watched"] >= st["total"]:
-        return "Completed"
-    return "Watching" if st["watched"] else "Plan to Watch"
+STATUSES = ("Watching", "Plan to Watch", "On Hold", "Dropped", "Completed")
+
+
+def saved_status(st, cid=None) -> str:
+    """A saved collection's place in Saved's groups. From its films: past
+    the last released film is Completed, one watched is Watching, none is
+    Plan to Watch - the words a saved series carries.
+
+    **Unless he set one** (the owner, 12 December 2026: "there is no change
+    status on select mode on the saved page on collections"). A status set
+    by hand is kept, as a title's is, and moves only the way a title's moves
+    by itself (auto_complete): a Plan to Watch with a film watched reads
+    Watching, and a Watching or Plan to Watch past its last film reads
+    Completed. On Hold, Dropped and a hand-set Completed stay as set."""
+    # Past the last film is Completed, films he skipped on the way or not.
+    if st["total"] and st["next"] is None and st["watched"]:
+        films = "Completed"
+    else:
+        films = "Watching" if st["watched"] else "Plan to Watch"
+    mine = status_of(cid) if cid else None
+    if not mine:
+        return films
+    if films == "Completed" and mine in ("Watching", "Plan to Watch"):
+        return films
+    if mine == "Plan to Watch" and films == "Watching":
+        return films
+    return mine
+
+
+def status_of(cid):
+    """The status he set on a saved collection by hand, or None."""
+    with _lock:
+        return _load()["status"].get(str(cid or "")) or None
+
+
+def set_status(ids, status) -> int:
+    """Select mode's Change Status and the right-click menu's statuses, onto
+    saved collections; one bump for the lot (rule 13)."""
+    if status not in STATUSES:
+        return 0
+    with _lock:
+        data = _load()
+        hit = [c for c in (str(i or "") for i in ids) if c in data["saved"]]
+        for cid in hit:
+            data["status"][cid] = status
+        if hit:
+            _save(data)
+    if hit:
+        _bump()
+    return len(hit)
 
 
 def continuing() -> list:
-    """The collections he has watched a film of and not finished, the one he
-    touched last first - Home's row. Films he has opened that no known collection
-    holds are sent to TMDB behind the answer (`_learn`)."""
+    """The collections on his list that he has not finished, the one he
+    touched last first - Home's row, and what the banner's collection slides
+    are drawn from (current_films). Films he has opened that no known
+    collection holds are sent to TMDB behind the answer (`_learn`).
+
+    **Only saved collections** - the owner, 12 December 2026: "why is the
+    hobbit collection is on my home page? it is not even saved!". Until then
+    a collection with one film watched came to Home whether he had saved it
+    or not (the 9 December design), so watching An Unexpected Journey put The
+    Hobbit Collection on Home beside Middle-earth, the franchise he had saved
+    that holds it. Home is what he saved, for collections as for titles."""
     watched, opened = _film_marks()
     index = _film_collections()
     rows = {str(r["id"]): r for r in all_rows()}
@@ -425,22 +522,14 @@ def continuing() -> list:
     _learn_some(unknown)
     keep = saved()
     out = []
-    # Every collection a film he touched is in - a film in a franchise and
-    # its own series moves both (the owner, 10 December 2026).
-    for cid in ({c for i in list(opened) + list(watched) for c in index.get(i, ())}
-                | set(keep)):
+    for cid in keep:
         row = rows.get(cid)
         if row is None:
             continue
         st = state(row, watched, opened)
-        # **At least one film watched, or on his list** - not merely opened:
-        # the owner's picture of 9 December 2026 was this row full of "0 of 3
-        # watched" for collections he had only opened a film of. A collection
-        # he pressed Save to My List on is his choice, and belongs here with
-        # nothing watched (his word the same evening: "it is not showing at
-        # Home page!"); the card then shows no progress, only the ring to
-        # start it.
-        if st["next"] is not None and (st["watched"] or cid in keep):
+        # Nothing watched is still his choice: the card then shows no
+        # progress, only the ring to start it (9 December 2026).
+        if st["next"] is not None:
             out.append((row, st, max(_epoch(st["last"]), float(keep.get(cid) or 0))))
     # The one touched last first - opening a film or saving the collection.
     out.sort(key=lambda item: item[2], reverse=True)

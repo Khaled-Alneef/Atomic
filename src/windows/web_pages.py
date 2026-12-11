@@ -1105,7 +1105,10 @@ class _WebPage(GlassPage):
         """
         want = str(body.get("do") or "")
         if want == "menu":
-            self._saved_menu(body)
+            if body.get("coll"):
+                self._collection_menu(body)
+            else:
+                self._saved_menu(body)
             return
         if want != "delete":
             return
@@ -1226,6 +1229,74 @@ class _WebPage(GlassPage):
                 self.reload()
         except Exception:
             logs.exception("Could not change a saved entry's status")
+
+    def _collection_menu(self, body):
+        """Right-click on a saved collection: its statuses, then Remove in red
+        - the title menu's shape.
+
+        The owner, 12 December 2026: "why cant I right click on the
+        collection on the saved page", and the same evening Change Status for
+        collections. The status ticked is the one Saved shows
+        (film_collections.saved_status); a pick is stored beside the saved
+        collection. Remove takes it off collections.json's `saved` with the
+        same undo toast a title gets, put back at the place it held.
+        """
+        cid = str(body.get("id") or "").strip()
+        if not cid:
+            return
+        try:
+            from PyQt6.QtCore import QPoint
+            from PyQt6.QtWidgets import QMenu, QWidgetAction
+            from helpers import film_collections as fc
+            from helpers.widgets import show_toast, show_undo_toast
+            if cid not in fc.saved():
+                return
+            row = fc.get(cid) or {}
+            now = fc.saved_status(fc.state(row, *fc.marks()), cid)
+            menu = QMenu(self)
+            actions = {}
+            for status in fc.STATUSES:
+                act = menu.addAction(status)
+                act.setCheckable(True)
+                act.setChecked(status == now)
+                actions[act] = status
+            menu.addSeparator()
+            removing = []
+            remove = _menu_danger_button("Remove", menu)
+            # Input, not something that fires by itself: a lambda is safe
+            # (.claude/rules/ui.md, "A self-running Qt object").
+            remove.clicked.connect(lambda: (removing.append(True), menu.close()))
+            holder = QWidgetAction(menu)
+            holder.setDefaultWidget(remove)
+            menu.addAction(holder)
+            # Offset by where this page sits - never mapToGlobal.
+            window = self.window()
+            here = self.mapTo(window, self.rect().topLeft())
+            frame = window.geometry()
+            chosen = menu.exec(QPoint(
+                frame.x() + here.x() + int(float(body.get("x") or 0)),
+                frame.y() + here.y() + int(float(body.get("y") or 0))))
+            if not removing:
+                picked = actions.get(chosen)
+                if picked and picked != now and fc.set_status([cid], picked):
+                    show_toast(self.window(), f"Moved to {picked}")
+                    self.reload()
+                return
+            place = fc.unsave(cid)
+            if place is None:
+                show_toast(self.window(), "Could Not Remove That")
+                return
+            name = fc.short_name((fc.get(cid) or {}).get("name")) or "that"
+
+            def undo(where=place, key=cid, title=name):
+                if not fc.resave(key, *where):
+                    return "Could Not Restore That"
+                return f"Restored '{title}'"
+
+            show_undo_toast(self, f"Removed '{name}' From Saved - Click to Undo", undo)
+            self.reload()
+        except Exception:
+            logs.exception("Could not remove a saved collection from its menu")
 
     def _remove_saved(self, found):
         """The menu's Remove: one saved title out of the library, with the

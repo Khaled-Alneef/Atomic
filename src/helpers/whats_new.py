@@ -30,6 +30,15 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.41": [
+        "Right-click a saved collection to change its status or remove it, "
+        "and Select mode's Change Status works on Collections too - with "
+        "On Hold and Dropped as well.",
+        "Home shows only the collections you saved. Watching a film no "
+        "longer brings its collection to Home on its own.",
+        "A collection's next film is the one after the furthest film you "
+        "watched, so a film you skipped on purpose stays skipped.",
+    ],
     "3.40": [
         "Anime and series are told apart the same way on every page - "
         "Home, Discover, the Anime and Series pages, Saved, search and "

@@ -5546,14 +5546,16 @@ function savedRow(row, data, list) {
                type: row.type || '', url: row.url || '',
                poster: row.art || row.cover || '', imdb: row.imdb || '' });
   });
-  if (!coll) {
-    item.addEventListener('contextmenu', function (e) {
-      e.preventDefault();
-      tellHost({ action: 'saved', do: 'menu', id: row.id || '',
-                 title: row.title || '', status: row.status || '',
-                 x: Math.round(e.clientX), y: Math.round(e.clientY) });
-    });
-  }
+  /* A collection's row has the menu too (the owner, 12 December 2026: "why
+     cant I right click on the collection on the saved page"). Its status is
+     read off its films, so its menu is Remove alone (web_pages
+     _collection_menu); `coll` tells the host which file the id is in. */
+  item.addEventListener('contextmenu', function (e) {
+    e.preventDefault();
+    tellHost({ action: 'saved', do: 'menu', id: row.id || '', coll: coll ? 1 : 0,
+               title: row.title || '', status: row.status || '',
+               x: Math.round(e.clientX), y: Math.round(e.clientY) });
+  });
 
   /* The drag. The row follows the pointer through the list (upper half of
      a row: before it, lower half: after it), and the drop sends where it
@@ -6422,8 +6424,10 @@ function savedSelectInto(parent, data) {
   /* **Change Status for everything picked** - the owner, 10 December
      2026: "when selected add change status to make it watching or to be
      watched or whatever". The side's statuses, the right-click menu's
-     list; not on Collections, whose status is read off its films. */
-  if (data.kind === 'saved' && data.sub !== 'collections') {
+     list. Collections too since 12 December 2026 ("there is no change status
+     on select mode on the saved page on collections"): a status set by hand
+     is stored beside the saved collection (film_collections.set_status). */
+  if (data.kind === 'saved') {
     const change = el('select', 'statusbox');
     change.appendChild(el('option', null, 'Change Status'));
     change.options[0].value = '';
@@ -6437,6 +6441,7 @@ function savedSelectInto(parent, data) {
       const ids = Array.from(savedState.picked);
       if (!status || !ids.length) { change.value = ''; return; }
       fetch('/api/saved_status?tab=' + encodeURIComponent(data.tab || 'watch') +
+            '&sub=' + encodeURIComponent(data.sub || '') +
             '&status=' + encodeURIComponent(status) +
             '&ids=' + encodeURIComponent(ids.join('|')))
         .then(function () {
