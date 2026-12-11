@@ -313,7 +313,8 @@ def _same_hit(title: str, year: int, hit) -> bool:
 ANIME_META_WAIT = 5.0
 
 
-def _anime_by_meta(rows: list) -> list:
+def _anime_by_meta(rows: list, wait: float = ANIME_META_WAIT,
+                   why: str = "AniList unavailable") -> list:
     """The rows whose own Cinemeta meta says anime - the second witness
     for a search, used when AniList cannot be asked (see
     _anime_confirmed). Each row's meta is one keyless request, cached on
@@ -330,12 +331,12 @@ def _anime_by_meta(rows: list) -> list:
             max_workers=min(8, len(pairs)),
             thread_name_prefix="atomic-anime-meta")
         jobs = {pool.submit(stremio.fetch_meta_cached, imdb, "series",
-                            int(ANIME_META_WAIT)): row
+                            max(1, int(wait))): row
                 for row, imdb in pairs}
         kept, answered = [], 0
         try:
             for done in concurrent.futures.as_completed(
-                    jobs, timeout=ANIME_META_WAIT):
+                    jobs, timeout=wait):
                 answered += 1
                 try:
                     meta = done.result()
@@ -351,10 +352,38 @@ def _anime_by_meta(rows: list) -> list:
         pool.shutdown(wait=False)
         order = {id(row): n for n, row in enumerate(rows)}
         kept.sort(key=lambda row: order[id(row)])
-        logs.info(f"anime search: AniList unavailable; Cinemeta's meta kept "
+        logs.info(f"anime search: {why}; Cinemeta's meta kept "
                   f"{len(kept)} of {len(pairs)} rows ({answered} answered "
-                  f"inside {ANIME_META_WAIT:.0f}s)")
+                  f"inside {wait:.1f}s)")
         return kept
+    except Exception:
+        return []
+
+
+# How many of a search's rows AniList did not name are asked of Cinemeta's
+# meta, and for how long (see _anime_confirmed). Cinemeta's CDN answers a
+# held meta in about 0.5s; the search draws the other sections meanwhile and
+# the anime row joins when it lands (server._search's `pending`).
+ANIME_UNNAMED_ROWS = 8
+ANIME_UNNAMED_WAIT = 3.0
+
+
+def _anime_by_disk(rows: list) -> list:
+    """The rows this machine already knows to be anime, with no request -
+    helpers/anime_kind's verdict (shipped, learned, or the meta on disk).
+    Never raises."""
+    try:
+        from . import anime_kind
+        out = []
+        for row in rows:
+            imdb = str(row.get("imdb_id") or "")
+            if not imdb.startswith("tt"):
+                continue
+            # helpers/anime_kind: the shipped and learned verdicts, then the
+            # meta on disk (Animation and Japan, or AniList's title).
+            if anime_kind.verdict(row) is True:
+                out.append(row)
+        return out
     except Exception:
         return []
 
@@ -419,6 +448,32 @@ def _anime_confirmed(rows: list, query: str, witness=None) -> list:
                     for hit in name_sets if hit and _same_hit(title, year, hit)]
             if gaps:
                 kept.append((row, min(gaps)))
+        # **AniList's answer is to the query, not to the rows.** The owner,
+        # 11 December 2026: "why are the anime not showing as a row in the
+        # search??". His log: "Hik", "Hai", "haik" typed on the way to
+        # Haikyuu!!, and the title opened as Series. Measured on a copy:
+        # AniList answers [] for "haik" (its search is by whole words) while
+        # Cinemeta's answers Haikyuu!! first, so every row failed the name
+        # match and the section was never drawn. A row AniList did not name
+        # is now asked of what this machine already holds - Cinemeta's own
+        # anime catalogue (catalog_index, genre=Anime) and the row's own meta
+        # on disk (looks_anime: Animation and Japan) - no request either way.
+        confirmed = {id(row) for row, _gap in kept}
+        rest = [row for row in rows if id(row) not in confirmed]
+        local = _anime_by_disk(rest)
+        # What the disk cannot settle either is asked of Cinemeta's meta,
+        # the first ANIME_UNNAMED_ROWS of it under ANIME_UNNAMED_WAIT, so a
+        # title this machine has never met is not lost to a short query;
+        # what it fetches is on disk for the next search.
+        taken = {id(row) for row in local}
+        unsure = [row for row in rest if id(row) not in taken][:ANIME_UNNAMED_ROWS]
+        if unsure:
+            local = local + _anime_by_meta(unsure, ANIME_UNNAMED_WAIT,
+                                           "AniList named none of these")
+        if local:
+            order = {id(row): n for n, row in enumerate(rows)}
+            kept = sorted(kept + [(row, 0) for row in local],
+                          key=lambda pair: order[id(pair[0])])
         # **Among rows naming one work, the year that matches leads.**
         # The owner, 2 September 2026: "the anime Kingdom is not having
         # the correct image cover". Measured that day on his search:
@@ -675,9 +730,24 @@ def discover_video(kind: str, query: str = "", limit: int = 30, deadline=None,
             rows = _anime_confirmed(rows, query, witness=witness)
         if not local_genre:
             _note_reached(reached, skip + len(metas))
+        # **Anime on the Anime side, series on the Series side** - the
+        # owner, 11 December 2026: "be more accurate of distinguishing
+        # between anime and series ... apply to all pages". Cinemeta's
+        # genre=Anime catalogue holds The Simpsons and Rick and Morty, its
+        # series catalogue holds Frieren; helpers/anime_kind is the one
+        # answer, and a searched row (no genres) reads its meta on disk.
+        rows = anime_kind_fit(rows, kind, read_meta=bool(query))
         if rows:
             return rows[:limit]
     return []
+
+
+def anime_kind_fit(rows, kind, read_meta=False):
+    try:
+        from . import anime_kind
+        return anime_kind.fit(rows, kind, read_meta=read_meta)
+    except Exception:
+        return rows
 
 
 def _remember(kind, rows):

@@ -1666,3 +1666,43 @@ MangaDex stubbed: film, B99's last episode (the one before it did nothing),
 Black Clover's newest (Continuing, unchanged), Survival Story ongoing vs
 completed vs not the last chapter, an unsaved title. Not measured live: how
 many of his manhwa MangaDex can match at all.
+
+## Anime or series is one answer, helpers/anime_kind (11 December 2026)
+
+His asks: *"why are the anime not showing as a row in the search??"*, *"when
+I save an anime it is coming as series!!!!!"*, then *"why is Castelvania a
+series and not an anime? ... apply to all pages"*. Measured first:
+
+- **AniList's search is by whole words.** "haik" (typed on the way to
+  Haikyuu!!) answers `[]`, so `_anime_confirmed` dropped every row and the
+  section never drew; Haikyuu!! sat under Series and was saved as Series.
+- **Cinemeta's genre=Anime catalogue is not anime.** His index's anime bucket
+  held The Simpsons, Family Guy, Rick and Morty, South Park and Arcane (39
+  animated rows naming no Japan) and 175 rows with no Animation genre at all
+  (Business Proposal, The Newsroom). Its series catalogue holds Frieren.
+- **Animation + Japan was too narrow**: Castlevania (US), Link Click (CN),
+  Lookism (KR).
+
+The rule: animated **and** (Japan, or AniList lists the exact title, or TMDB
+tags one of `ANIME_KEYWORDS` - "anime inspired" is on Castlevania and Avatar,
+"donghua"/"aeni"/"based on manhua|manhwa|web novel" on the Chinese and Korean
+ones, and none of them on The Simpsons, Rick and Morty, Family Guy, Arcane,
+Invincible, BoJack, Masha, Pingu or Larva Island), or an animated spin-off
+whose name before the colon is a title this module itself decided is anime
+(Castlevania: Nocturne). The spin-off rule may **not** use AniList's list:
+AniList holds "Star Wars" and "Transformers" for their Japanese entries, and
+the first build made The Clone Wars anime. "anime inspired" also brings
+Teen Titans, RWBY, She-Ra, Voltron and The Boondocks - accepted, it is the
+class Castlevania is in.
+
+`helpers/anime_kind_seed` is the verdict for 2,154 animated catalogue rows
+(1,453 by Japan, 12 by AniList, 40 by TMDB keyword, 8 spin-offs, 610 not;
+regenerate with the test skill's `make_anime_kind_seed.py`); anything else is
+learned on the lookup pool into `anime_kind.json`. `fit(rows, kind)` is applied
+in `discover_video`, `catalog_index.rows_for`, `server._cached_browse` /
+`_discover` / `_browse`; `kind_of` in `server._row`, the details page and the
+save; `retype_saved` on every Home and Saved draw; `stremio.looks_anime` asks
+it first; people's cast rows ask it by title. `artwork.tmdb_id` answers
+`(None, None)`, a truthy tuple, for a title TMDB does not hold - check the
+parts. A row neither Cinemeta nor TMDB knows (Haikyû!! Riku Tai Kû) stays
+where its catalogue put it.

@@ -40,6 +40,21 @@ TIMEOUT = 8
 _APPEARANCE_GENRES = {10767, 10763, 10764}
 _ANIMATION = 16
 
+
+def _anime_elsewhere(title, media) -> bool:
+    """An animated show filed as anime by AniList or by the shipped and
+    learned verdicts (helpers/anime_kind) though it is not Japanese -
+    Castlevania, Link Click, Lookism. A credit carries no IMDb id, so this
+    is by title. Films stay films: the Anime page is series-shaped."""
+    if media != "tv":
+        return False
+    try:
+        from . import anime_kind
+        return anime_kind.verdict({"title": title, "genres": ["Animation"]},
+                                  read_meta=False) is True
+    except Exception:
+        return False
+
 # Below this the best search hit is somebody else with a similar name.
 # The same 0.8 bar the details page's own id lookup uses.
 MIN_NAME_MATCH = 0.8
@@ -127,7 +142,8 @@ def _row(credit):
     genres = set(credit.get("genre_ids") or [])
     origin = [str(c).upper() for c in (credit.get("origin_country") or [])]
     if _ANIMATION in genres and ("JP" in origin
-                                 or str(credit.get("original_language")) == "ja"):
+                                 or str(credit.get("original_language")) == "ja"
+                                 or _anime_elsewhere(title, media)):
         label = "Anime"
     elif media == "movie":
         label = "Movie"

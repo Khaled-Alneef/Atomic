@@ -23,6 +23,11 @@ import importlib.machinery
 import sys
 
 _TARGET = "windows.player"
+# **A film is watched at 80%, an episode at 85%.** The owner, 11 December
+# 2026: "when a movie is 80% watched make it marked as complete". A film's
+# last fifth is end credits more often than an episode's last seventh, and
+# the tick is what auto_complete reads to mark a saved film Completed.
+FILM_WATCHED_FRACTION = 0.80
 _INSTALLED = False
 _PATCHED = False
 
@@ -47,15 +52,21 @@ def _patch(player):
         from that event can call an episode watched well before 85%.
         """
         before = bool(getattr(self, "_marked_watched", False))
+        film = str((getattr(self, "entry", None) or {}).get("type") or "") \
+            .strip().lower() in ("movie", "movies")
 
         # The original method contains the desired duration/position test and
         # tracker progress write. Passing False makes that one rule authoritative
-        # for time-pos updates *and* end-file callbacks.
-        result = old_check_watched(self, False)
+        # for time-pos updates *and* end-file callbacks. A film passes its own,
+        # lower, threshold here and is handed over as reached.
+        reached = False
+        if film and not getattr(self, "episode", None):
+            duration = float(getattr(self, "_duration", 0) or 0)
+            position = float(getattr(self, "_position", 0) or 0)
+            reached = duration > 0 and position >= duration * FILM_WATCHED_FRACTION
+        result = old_check_watched(self, reached)
 
         crossed = (not before and bool(getattr(self, "_marked_watched", False)))
-        film = str((getattr(self, "entry", None) or {}).get("type") or "") \
-            .strip().lower() in ("movie", "movies")
         if crossed and film and not getattr(self, "episode", None):
             # **A film is ticked too**, at the same threshold - its one
             # mark, history.FILM_KEY. It had none, so a franchise could

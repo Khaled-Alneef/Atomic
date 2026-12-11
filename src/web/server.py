@@ -601,6 +601,14 @@ def _year_text(entry):
     return backend.years_text(entry.get("year"))
 
 
+def _entry_kind(entry) -> str:
+    try:
+        from helpers import anime_kind
+        return anime_kind.kind_of(entry, read_meta=False)
+    except Exception:
+        return str((entry or {}).get("type") or "")
+
+
 def _row(entry, kind="title", resume=False):
     """One entry, as the page wants it.
 
@@ -635,7 +643,9 @@ def _row(entry, kind="title", resume=False):
         "id": str(entry.get("id") or entry.get("entry_id")
                   or entry.get("key") or ""),
         "title": str(entry.get("title") or entry.get("name") or "").strip(),
-        "type": str(entry.get("type") or ""),
+        # The title's kind, not the row's it came from (helpers/anime_kind):
+        # a History row or an old save of an anime reads Anime everywhere.
+        "type": _entry_kind(entry),
         "meta": "  ".join(b for b in bits if b)[:40],
         "prog": progress,
         "metabase": "  ".join(others)[:40],
@@ -1786,6 +1796,7 @@ def _home():
     opened leads, which is what made the history version feel right, and
     the banner follows the same order.
     """
+    _retype_saved()
     saved = _rows("series.json")
     reading = _rows("tracker.json")
     wanted = ("anime", "series", "movie")
@@ -2303,8 +2314,8 @@ def _discover():
         block = cached.get(key)
         if not isinstance(block, dict):
             continue
-        rows = shown(key, [r for r in (block.get("rows") or [])
-                           if isinstance(r, dict) and r.get("title")])
+        rows = shown(key, _kind_fit([r for r in (block.get("rows") or [])
+                                     if isinstance(r, dict) and r.get("title")], key))
         # **One title, one place in a Top 10.** The same series listed by
         # two reading sites is two cached rows - photographed 1 October
         # 2026, "The Crimson Dragon Martial Emperor" at both #1 and #2 of
@@ -2898,8 +2909,23 @@ def _cached_browse(key):
     block = cached.get(key) if isinstance(cached, dict) else None
     if not isinstance(block, dict):
         return []
-    return [r for r in (block.get("rows") or [])
-            if isinstance(r, dict) and r.get("title")]
+    return _kind_fit([r for r in (block.get("rows") or [])
+                      if isinstance(r, dict) and r.get("title")], key)
+
+
+def _kind_fit(rows, key):
+    """A cached "anime" or "series" block as that page may show it -
+    helpers/anime_kind (the owner, 11 December 2026: "be more accurate of
+    distinguishing between anime and series ... home discovery saved search
+    and all!"). The cache holds what Cinemeta's catalogues answered, and
+    those mix the two. Any other key is returned as it is."""
+    if key not in ("anime", "series"):
+        return rows
+    try:
+        from helpers import anime_kind
+        return anime_kind.fit(rows, key)
+    except Exception:
+        return rows
 
 
 MEDIUM_TITLE = {"movies": "Movies", "series": "Series", "anime": "Anime",
@@ -3361,7 +3387,7 @@ def _browse(route):
         rows = tracker._fetch_browse_rows(kind) or []
     except Exception as error:
         return {"rows": [], "error": str(error)[:120]}
-    rows = [r for r in rows if isinstance(r, dict) and r.get("title")]
+    rows = _kind_fit([r for r in rows if isinstance(r, dict) and r.get("title")], kind)
     saved = _saved_sides()
     return {"rows": [_grid_row(e, saved) for e in rows]}
 
@@ -3595,13 +3621,14 @@ def _status_card(entry, resume=True):
     return row
 
 
-# The statuses a saved title can carry, in the order the Qt page listed
-# them - tracker._WATCHING_STATUSES / _READING_STATUSES, word for word.
+# The statuses a saved title can carry, in the order Saved lists them -
+# tracker._WATCHING_STATUSES / _READING_STATUSES, word for word (the owner,
+# 11 December 2026: Watching, Plan to Watch, On Hold, Dropped, Completed).
 # Kept here rather than imported because this module is the web server
 # and must answer without a Qt page having been built.
 SAVED_STATUSES = {
-    "watch": ("Watching", "Completed", "On Hold", "Dropped", "Plan to Watch"),
-    "read": ("Reading", "Completed", "On Hold", "Dropped", "Plan to Read"),
+    "watch": ("Watching", "Plan to Watch", "On Hold", "Dropped", "Completed"),
+    "read": ("Reading", "Plan to Read", "On Hold", "Dropped", "Completed"),
 }
 
 
@@ -3625,6 +3652,17 @@ SAVED_SUBTABS = {
 }
 
 
+def _retype_saved():
+    """A saved show carries its kind (helpers/anime_kind.retype_saved) -
+    the owner, 11 December 2026: "why is Haikyuu on the series list on the
+    saved? fix it". Once a minute at most. Never raises."""
+    try:
+        from helpers import anime_kind
+        anime_kind.retype_saved()
+    except Exception:
+        logs.exception("Saved: the anime/series retype failed")
+
+
 def _saved(side="watch", sub=""):
     """Saved, one numbered list per inner tab, in his own order.
 
@@ -3645,6 +3683,8 @@ def _saved(side="watch", sub=""):
     """
     side = side if side in ("watch", "read") else "watch"
     tabs = SAVED_SUBTABS[side]
+    if side == "watch":
+        _retype_saved()
     entries = _side_rows(side)
 
     def kind_of(entry):
@@ -3665,13 +3705,15 @@ def _saved(side="watch", sub=""):
     else:
         kinds = next(kinds for k, _label, kinds in tabs if k == sub)
         rows = [_status_card(e) for e in entries if kind_of(e) in kinds]
-    # **Completed always at the bottom** - the owner, 10 December 2026:
-    # "anything completed should be always on the bottom of the list". A
-    # stable split: his order above, his order below.
-    rows = ([r for r in rows if not _is_completed(r.get("status"))]
-            + [r for r in rows if _is_completed(r.get("status"))])
     statuses = (list(COLLECTION_STATUSES) if sub == "collections"
                 else list(SAVED_STATUSES[side]))
+    # **Grouped by status, in the statuses' order** - the owner, 11
+    # December 2026: "always sort the Saved like this 1- Watching 2- Plan to
+    # Watch 3- On Hold 4- Dropped 5- Completed" (it was "Completed always at
+    # the bottom" the day before; Completed is still last). Stable, so his
+    # dragged order holds inside each group. A status outside the list goes
+    # after Dropped and before Completed. app.js draws a line per group.
+    rows = sorted(rows, key=lambda r: _status_rank(r.get("status"), statuses))
     for i, row in enumerate(rows):
         row["no"] = f"{i + 1:02d}"
     label = dict(shown)[sub]
@@ -3689,6 +3731,14 @@ def _saved(side="watch", sub=""):
 # What a saved collection's status can be: film_collections.saved_status
 # reads it off the films, so it cannot be set by hand, only shown.
 COLLECTION_STATUSES = ("Watching", "Plan to Watch", "Completed")
+
+
+def _status_rank(status, statuses) -> int:
+    words = [s.lower() for s in statuses]
+    word = str(status or "").strip().lower()
+    if word in words:
+        return words.index(word) * 2
+    return words.index("completed") * 2 - 1 if "completed" in words else len(words) * 2
 
 
 def _is_completed(status) -> bool:
@@ -3878,6 +3928,14 @@ def _history_page(side="watch"):
         row["sep"] = ""
         row["when"] = _history_when(entry.get("last_opened"))
         row["saved"] = _is_saved(entry, saved)
+        # **History's own key, for Remove from History.** The owner, 11
+        # December 2026: "when I go to history and remove some then leave
+        # its page and come back again, the removed are back there!". The
+        # menu sent the card's `id`, which _row makes the saved entry's id
+        # whenever the row carries one - so history.forget matched nothing
+        # for 22 of his 70 rows (every saved title, and titles whose save
+        # had since been removed), and the row only left the screen.
+        row["hkey"] = str(entry.get("key") or "")
         out.append(row)
     return {"kind": "history", "hero": None, "title": "History",
             "tabs": TABS, "tab": side, "rows": out,

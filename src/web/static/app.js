@@ -5237,7 +5237,9 @@ function histMenu(e, row, line, list, parent) {
     if (!list.querySelector('.histrow')) {
       parent.appendChild(el('div', 'empty', 'Nothing here yet.'));
     }
-    tellHost({ action: 'history', do: 'forget', key: row.id || '',
+    // row.hkey is History's own key (server._history_page); row.id is the
+    // saved entry's id for a saved title, which History does not know.
+    tellHost({ action: 'history', do: 'forget', key: row.hkey || row.id || '',
                title: row.title || '' });
   });
   window._histMenu = menu;
@@ -5429,7 +5431,22 @@ function savedListInto(parent, data) {
     parent.appendChild(el('div', 'empty', 'Nothing saved here yet.'));
     return;
   }
-  rows.forEach(function (row) { list.appendChild(savedRow(row, data, list)); });
+  /* **A bold line, named, before every status** - the owner, 11 December
+     2026: first "put a bold separator between the completed on the saved
+     and the other things", then "add a separator for each Plan to Watch,
+     Watching and all modes on the saved page". The server sorts the rows by
+     status in the order he gave (server._saved, SAVED_STATUSES), so a line
+     goes wherever the status changes. savedRenumber counts .srow only, so
+     the numbers run on through them. */
+  const statusOf = function (row) { return String(row.status || '').trim(); };
+  rows.forEach(function (row, i) {
+    if (i === 0 || statusOf(row).toLowerCase() !== statusOf(rows[i - 1]).toLowerCase()) {
+      const line = el('div', 'sgroup');
+      line.appendChild(el('span', null, statusOf(row) || 'No Status'));
+      list.appendChild(line);
+    }
+    list.appendChild(savedRow(row, data, list));
+  });
   parent.appendChild(list);
 }
 
@@ -5554,6 +5571,11 @@ function savedRow(row, data, list) {
   item.addEventListener('dragover', function (e) {
     const moving = list._dragging;
     if (!moving || moving === item) return;
+    // Within its own status group only: the list is sorted by status
+    // (server._saved), so a row dropped among another status's rows would
+    // jump back on the next draw.
+    if ((item.dataset.pstatus || '').toLowerCase() !==
+        (moving.dataset.pstatus || '').toLowerCase()) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     const box = item.getBoundingClientRect();
@@ -6221,6 +6243,15 @@ function applyFilter(host) {
   // showing has just changed under it - see savedSelectInto.
   const settle = (host || page)._savedTick;
   if (settle) settle();
+  // A status line on Saved stands only over a row of its group that shows.
+  (host || page).querySelectorAll('.sgroup').forEach(function (line) {
+    let any = false;
+    for (let at = line.nextElementSibling; at && !at.classList.contains('sgroup');
+         at = at.nextElementSibling) {
+      if (at.classList.contains('srow') && !at.hidden) { any = true; break; }
+    }
+    line.hidden = !any;
+  });
   // A section whose every row is hidden goes with them, or the page is
   // a column of headings over nothing.
   (host || page).querySelectorAll('.row, .schedblock').forEach(function (block) {

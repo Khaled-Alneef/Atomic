@@ -30,6 +30,30 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.40": [
+        "Anime and series are told apart the same way on every page - "
+        "Home, Discover, the Anime and Series pages, Saved, search and "
+        "the cast pages. Anime made outside Japan counts too: Castlevania, "
+        "Link Click and Lookism are Anime, The Simpsons and Arcane are not.",
+        "Search finds anime from part of a word (\"haik\" finds "
+        "Haikyuu!!), and a title saved from the wrong row is moved to the "
+        "right tab by itself.",
+        "Saved is grouped by status - Watching, Plan to Watch, On Hold, "
+        "Dropped, Completed - with a bold line naming each group, and the "
+        "right-click menu lists them in the same order.",
+        "Right-click a saved title for Remove, in red, with Undo on the "
+        "message that follows.",
+        "A new save starts as Plan to Watch or Plan to Read, and moves to "
+        "Watching or Reading the first time you play or read it. Something "
+        "you had already started is saved as Watching or Reading, and a "
+        "film or show you had already finished is saved as Completed.",
+        "A film counts as watched at 80%. Reading is never marked "
+        "Completed by itself.",
+        "In full screen, a film with thin black bars above and below now "
+        "fills the screen, so the controls no longer look cut off.",
+        "Removing a title from History works for saved titles too - they "
+        "no longer come back when you return to the page.",
+    ],
     "3.39": [
         "The pages are now a bar along the bottom, like the taskbar. "
         "Each icon plays its animation on hover with the page's name "

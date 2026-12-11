@@ -1496,3 +1496,30 @@ under the page's own native window, so stacking hosts changes nothing; and
 Qt's `stackUnder` does not move native windows at all (its platform half
 only repaints) - `raise_()` on the old page plus SetWindowPos of the new page
 under it is what works.
+
+## Saved, the right-click menu, History's remove, the letterbox (11 December 2026)
+
+- **Saved is grouped by status** in `SAVED_STATUSES` order (Watching, Plan to
+  Watch, On Hold, Dropped, Completed; Reading/Plan to Read on Read), a bold
+  named `.sgroup` line per group, a drag kept inside its group.
+  `tracker._WATCHING_STATUSES`/`_READING_STATUSES` are the same order and
+  feed the right-click menu, whose last row is a red Remove (a
+  `QWidgetAction` - a stylesheet cannot colour one QMenu item) with the
+  details page's undo toast.
+- **A save is Plan to Watch / Plan to Read** unless History says the title
+  was started (then Watching / Reading) or finished (a film with
+  `history.FILM_KEY` -> Completed at once; a show through
+  `auto_complete.note_marks` behind the save). `auto_complete.note_started`
+  moves a Plan to row on when the player or a reader opens it.
+- **History's Remove sent the card's `id`**, which `_row` makes the saved
+  entry's id - `history.forget` matched nothing for 22 of his 70 rows and they
+  came back on the next visit. Rows carry `hkey` now; a miss logs and redraws.
+- **The "cut" lower bar in full screen was the film's letterbox.** Whalefall
+  is 1924x1040 (1.85:1): a 28px band under the picture on his 2560x1440 panel,
+  under the bar's empty bottom margin. `player._fit_letterbox` sets mpv's
+  `panscan` 1 when filling crops at most `LETTERBOX_FILL_MAX` (1.9% a side at
+  1.85, 2.5% at 1.90) and 0 otherwise, written on every page's first check
+  because the mpv process is reused. Measured: 22 black rows -> 0 on a
+  1920x1080 window; frozen build, `filled, 1.9% off each side`.
+- `widgets.take_live_undo` met a deleted toast on Ctrl+Z (his log); a
+  `RuntimeError` there is "nothing to undo".

@@ -1025,8 +1025,11 @@ def chapter_opened(entry_id):
     if entry is None:
         return {"ok": False}
     try:
-        from helpers import changes, history
+        from helpers import auto_complete, changes, history
         history.touch(entry)
+        # Reading is what moves a saved title off Plan to Read (the owner,
+        # 11 December 2026) - helpers/auto_complete.note_started.
+        auto_complete.note_started(entry)
         changes.bump()
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:160]}

@@ -286,6 +286,26 @@ def available() -> bool:
     return webview2_host.available()
 
 
+
+
+def _menu_danger_button(text, menu):
+    """A QMenu row that reads in DANGER: flat, left-aligned with the status
+    words above it (an item's padding plus the checkbox column), and lit on
+    hover the way the items are."""
+    from PyQt6.QtWidgets import QPushButton
+    from helpers import theme
+    from helpers.widgets import use_hover_cursor
+    button = QPushButton(text, menu)
+    button.setObjectName("MenuDanger")
+    button.setStyleSheet(
+        "QPushButton#MenuDanger {"
+        f" color: {theme.DANGER}; background: transparent; border: none;"
+        " border-radius: 6px; text-align: left; padding: 8px 14px 8px 38px;"
+        " font-weight: 600; }"
+        f"QPushButton#MenuDanger:hover {{ background: {theme.mix(theme.DANGER, theme.SURFACE, 0.84)}; }}")
+    use_hover_cursor(button)
+    return button
+
 class _WebPage(GlassPage):
     ROUTE = "home"
     # Laid out on every step of the sidebar fold, exactly like HomePage:
@@ -1145,7 +1165,7 @@ class _WebPage(GlassPage):
             return
         try:
             from PyQt6.QtCore import QPoint
-            from PyQt6.QtWidgets import QMenu
+            from PyQt6.QtWidgets import QMenu, QWidgetAction
             from helpers import storage
             from helpers.widgets import show_toast
             from windows.tracker import STATUSES_BY_TYPE, _WATCHING_STATUSES
@@ -1171,6 +1191,20 @@ class _WebPage(GlassPage):
                 act.setCheckable(True)
                 act.setChecked(status == now)
                 actions[act] = status
+            # **Remove, red, under a thin line** - the owner, 11 December
+            # 2026: "on the right click, add a button "Remove" on the bottom
+            # of the list in the saved page make it on Red and add small
+            # thin separator above it". A stylesheet cannot colour one
+            # QMenu item, so it is a widget action; its press is input, not
+            # something that fires by itself, so a lambda is safe here
+            # (.claude/rules/ui.md, "A self-running Qt object").
+            menu.addSeparator()
+            removing = []
+            remove = _menu_danger_button("Remove", menu)
+            remove.clicked.connect(lambda: (removing.append(True), menu.close()))
+            holder = QWidgetAction(menu)
+            holder.setDefaultWidget(remove)
+            menu.addAction(holder)
             # The page's coordinates are its own, so they are offset by
             # where this page sits - never mapToGlobal, which divides by
             # the other screen's factor on a mixed-DPI desktop.
@@ -1180,6 +1214,9 @@ class _WebPage(GlassPage):
             chosen = menu.exec(QPoint(
                 frame.x() + here.x() + int(float(body.get("x") or 0)),
                 frame.y() + here.y() + int(float(body.get("y") or 0))))
+            if removing:
+                self._remove_saved(found)
+                return
             picked = actions.get(chosen)
             if not picked or picked == now:
                 return
@@ -1189,6 +1226,39 @@ class _WebPage(GlassPage):
                 self.reload()
         except Exception:
             logs.exception("Could not change a saved entry's status")
+
+    def _remove_saved(self, found):
+        """The menu's Remove: one saved title out of the library, with the
+        details page's own undo offer rather than a question - one row, put
+        back where it was by a click on the toast."""
+        try:
+            from helpers import changes, history, storage
+            from helpers.widgets import show_toast, show_undo_toast
+            from windows import details
+            data_file, index, removed = details.remove_from_library(dict(found))
+            if removed is None:
+                if data_file is None:
+                    show_toast(self.window(), "Could Not Remove That")
+                return
+            title = removed.get("title") or "that"
+
+            def undo(record=removed, at=index, name=data_file):
+                try:
+                    rows = storage.load(name, [])
+                    if not any(r.get("id") == record.get("id") for r in rows):
+                        rows.insert(min(at, len(rows)), record)
+                        storage.save(name, rows)
+                    history.link_entry(record)
+                    changes.bump()
+                except Exception:
+                    logs.exception("Saved: could not put a removed title back")
+                    return "Could Not Restore That"
+                return f"Restored '{record.get('title') or 'that'}'"
+
+            show_undo_toast(self, f"Removed '{title}' From Saved - Click to Undo", undo)
+            self.reload()
+        except Exception:
+            logs.exception("Could not remove a saved entry from its menu")
 
     def _forget_one(self, body):
         """One title dropped out of History, from its right-click menu.
@@ -1213,6 +1283,14 @@ class _WebPage(GlassPage):
             if history.forget(key):
                 self._data_stamp_at = self._data_stamp()   # not a redraw
                 show_toast(self.window(), "Removed From History")
+            else:
+                # Said, not swallowed: the page has already taken the row
+                # off screen, and a key History does not hold is how the
+                # removed rows came back (11 December 2026).
+                logs.info(f"History: nothing to remove for key {key!r} "
+                          f"({body.get('title')!r})")
+                show_toast(self.window(), "Could Not Remove That")
+                self.reload()
         except Exception:
             logs.exception("Could not forget a history row")
 
