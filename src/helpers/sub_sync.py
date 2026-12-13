@@ -22,15 +22,26 @@ is still downloading.
 What this does *not* do, so nobody assumes it: a subtitle cut against a
 different frame rate (a steady drift, not a shift) and a different edit
 (the OSN case) are both rejected rather than half-fixed, and a source
-with no text track of its own - most .mp4s, any debrid link, which has
-no file on this disk - has nothing to measure against.
+with no text track of its own has nothing to measure against.
+
+**Debrid links and MP4s, 13 December 2026.** His ask: an Arabic subtitle
+from OpenSubtitles, SubDL or anywhere, picked where the file has no
+Arabic of its own, has its Delay set from the English or any other
+embedded track. That was this module - for a Matroska file on this
+disk. His log of 11-13 December: 29 outside subtitles loaded, 4
+measured, 18 skipped as "no file on this disk" (the race had played a
+debrid link) and 7 as "no text track indexed" (among them a RARBG .mp4,
+whose English is a mov_text track). A link is now read where it is
+(helpers/remote_file: the head and the Cues, a few ranged GETs) and an
+MP4's text tracks are read off its sample tables (helpers/mp4_subs).
 """
 
 import bisect
 import collections
 import os
+import re
 
-from helpers import logs, mkv_subs
+from helpers import logs, mkv_subs, mp4_subs, remote_file
 
 # How far apart the two clocks may be. A recap or a distributor's logo
 # runs 5-90s; 300s leaves room for a cold open as well.
@@ -122,90 +133,631 @@ def best_shift(starts, reference):
             "runner_up": (runner / scores[best_bin]) if scores[best_bin] else 1.0}
 
 
-def reference_starts(media_path, finished=False):
-    """{track number: [line starts]} from the file's own text tracks.
+# **One delay cannot fit a subtitle cut for another version** (13
+# December 2026). Two of his cases, measured:
+#
+#   * Family Guy S13E08, the Arabic row he had set +4.0s on by hand,
+#     against the CtrlHD file's English: +0.6s to 7:30, +1.8s to 13:50,
+#     +3.8s to the end. An HDTV rip loses a moment at every ad break and
+#     a web file does not, so the gap steps at each one. His +4.0 was
+#     right for the last third and 3.4s early for the first seven minutes.
+#   * The Hobbit: The Desolation of Smaug, his EXTENDED BONE release: of
+#     58 Arabic rows, 14 are timed for the extended cut and the rest for
+#     the theatrical one, which the extended cut lengthens by ~25 minutes
+#     of added scenes. Four independent theatrical rows split at the same
+#     places: +109s, +369s, +506s, +820s ... +1514s by 93 minutes.
+#
+# **Overlap, not coincident starts.** The Hobbit's Arabic rows are timed
+# loosely - their lines start -0.7..+0.9s around the English ones where
+# they are in step, and the English is split into different lines - so a
+# test that counts a line only when its start lands within 0.35s of an
+# English start scored every row 17-35% at every shift, the right one
+# included. What is scored instead is how much of each line's time on
+# screen is covered by English lines on screen (_line_score; the English
+# ends come from the index's CueDuration, mkv_subs.cue_lines). On the same
+# rows: the extended-cut rows 67-84% at their shift, the theatrical rows
+# 33-47% at any single shift, chance (a far-off shift) 32-41%.
+#
+# **One direction.** A version that adds scenes only ever pushes the
+# lines later, one that cuts them only earlier, and the ad-break case is
+# the same. Left free, the aligner overfit - 74-78% "aligned" on theatrical
+# rows with jumps of +1225s then -1470s, because a line always overlaps
+# something somewhere. So a part may only move the lines further in one
+# direction than the part before (tried both ways, the better kept):
+# then the theatrical rows came out 68-73% in 8-10 parts that agree with
+# each other, while a different film's Arabic reached 55% and a shuffled
+# copy 53% - the margin ALIGN_OVER_CHANCE and ALIGN_MIN keep.
+CANDIDATE_WINDOW = 12
+CANDIDATE_HOP = 6
+CANDIDATE_TOP = 3
+CANDIDATE_KEEP = 0.5
+CANDIDATE_MERGE_S = 0.3
+SWITCH_PENALTY = 2.0
+PART_MIN_LINES = 6
+MAX_PARTS = 40
+FINE_SPAN_S = 0.6
+FINE_STEP_S = 0.02
 
-    The Cues index first (mkv_subs.cue_starts). Only for a file that is
-    wholly on disk, and only when the index names no subtitle line, are
-    the blocks walked instead - a top-to-bottom walk of a file still
-    filling in would stop at its first hole and report the opening
-    minutes as the whole episode."""
-    path = str(media_path or "")
-    if not mkv_subs.usable(path):
-        return {}
-    tracks = mkv_subs.list_tracks(path)
-    if not tracks:
-        return {}
-    found = mkv_subs.cue_starts(path, [t["number"] for t in tracks])
-    found = {k: v for k, v in found.items() if len(v) >= MIN_MATCHES}
-    if found or not finished:
-        return found
-    from helpers import subtitles
-    for track in tracks[:2]:
-        text = mkv_subs.extract_srt(path, track["number"], budget_s=10.0)
-        starts = [cue["start"] for cue in subtitles.parse(text, "srt")]
-        if len(starts) >= MIN_MATCHES:
-            found[track["number"]] = starts
+
+class _Lines:
+    """A reference's lines as merged on-screen intervals, for overlap."""
+
+    def __init__(self, lines):
+        merged = []
+        for start, end in sorted((s, e) for s, e in lines if e > s):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        self.spans = merged
+        self.begins = [span[0] for span in merged]
+        self.starts = sorted(s for s, e in lines)
+
+    def overlap(self, start, end):
+        spans = self.spans
+        index = max(0, bisect.bisect_right(self.begins, start) - 1)
+        total = 0.0
+        while index < len(spans) and spans[index][0] < end:
+            total += max(0.0, min(end, spans[index][1]) - max(start, spans[index][0]))
+            index += 1
+        return total
+
+
+# A line's score at a shift: half how much of its time on screen the
+# reference covers, half whether its start lands within START_HIT_S of a
+# reference start. Overlap alone could not see Family Guy's 1-2s ad-break
+# steps (its long lines cover 95% even 2s off, chance 53-59%), starts alone
+# could not see the Hobbit's loosely timed rows; together they see both.
+START_HIT_S = 0.5
+# And the test an answer must pass: the share of lines whose start lands
+# within AGREE_TOL_S of a reference start, against the same at a few
+# offsets far from the answer. Measured 13 December 2026: right answers
+# 77-87% against 32-43% (the Hobbit rows, split or single); a different
+# film, a wrong episode or a shuffled copy at most 10 points above.
+AGREE_TOL_S = 0.75
+AGREE_MIN = 0.6
+AGREE_OVER_CHANCE = 0.3
+AGREE_GAIN = 0.08
+CHANCE_SHIFTS = (-37.0, -23.0, 29.0, 41.0, 53.0)
+# A subtitle must run at least this share of the reference's length: a
+# 32-line trailer file scored "synced" against a film before this.
+MIN_SPAN_SHARE = 0.4
+
+
+def _start_hit(reference, start, tol=START_HIT_S):
+    starts = reference.starts
+    index = bisect.bisect_left(starts, start)
+    return any(0 <= i < len(starts) and abs(starts[i] - start) <= tol
+               for i in (index - 1, index))
+
+
+def _line_score(reference, start, end, shift):
+    covered = reference.overlap(start + shift, end + shift) / (end - start)
+    return 0.5 * covered + 0.5 * _start_hit(reference, start + shift)
+
+
+def _score(lines, reference, shift):
+    return sum(_line_score(reference, s, e, shift) for s, e in lines) / len(lines)
+
+
+def agreement(lines, reference, parts, extra=0.0):
+    """Share of lines, moved by their part's shift (+ `extra`), whose start
+    lands within AGREE_TOL_S of a reference start - among the lines that
+    land inside the reference at all."""
+    first, last = reference.starts[0] - 1.0, reference.starts[-1] + 1.0
+    hits = counted = 0
+    for start, _end in lines:
+        moved = start + shift_at(parts, start) + extra
+        if first <= moved <= last:
+            counted += 1
+            hits += _start_hit(reference, moved, AGREE_TOL_S)
+    return hits / counted if counted else 0.0
+
+
+def judged(lines, reference, parts):
+    """(agreement, chance) for an answer."""
+    real = agreement(lines, reference, parts)
+    far = sorted(agreement(lines, reference, parts, x) for x in CHANCE_SHIFTS)
+    return real, far[len(far) // 2]
+
+
+def _fine(lines, reference, shift, span=FINE_SPAN_S, step=FINE_STEP_S):
+    steps = int(round(span / step))
+    return max((shift + k * step for k in range(-steps, steps + 1)),
+               key=lambda x: _score(lines, reference, x))
+
+
+def _peaks(lines, reference, reach, top):
+    """The `top` start-to-start differences most lines share."""
+    hist = collections.Counter()
+    for start, _end in lines:
+        low = bisect.bisect_left(reference.starts, start - reach)
+        high = bisect.bisect_right(reference.starts, start + reach)
+        for ref in reference.starts[low:high]:
+            hist[round((ref - start) * 2)] += 1
+    return [b / 2 for b, _ in hist.most_common(top)]
+
+
+def single(lines, reference, reach=SEARCH_S):
+    """(shift, overlap share): the one shift that covers the most."""
+    best = None
+    for peak in _peaks(lines, reference, reach, 8):
+        shift = _fine(lines, reference, peak, span=1.0, step=0.05)
+        shift = _fine(lines, reference, shift, span=0.1, step=0.01)
+        score = _score(lines, reference, shift)
+        if best is None or score > best[1]:
+            best = (round(shift, 2), score)
+    return best or (0.0, 0.0)
+
+
+def segments(lines, reference, reach):
+    """`{parts: [{from, shift, lines, share}], share}` - one shift per
+    stretch, moving one way only - or None."""
+    lines = sorted((s, e) for s, e in lines if e > s)
+    if len(lines) < PART_MIN_LINES * 2:
+        return None
+    found = []
+    for at in range(0, max(1, len(lines) - CANDIDATE_WINDOW // 2), CANDIDATE_HOP):
+        window = lines[at:at + CANDIDATE_WINDOW]
+        if len(window) < 8:
+            continue
+        for peak in _peaks(window, reference, reach, CANDIDATE_TOP):
+            shift = _fine(window, reference, peak, span=0.5, step=0.05)
+            if _score(window, reference, shift) >= CANDIDATE_KEEP:
+                found.append(shift)
+    found.sort()
+    options = []
+    for shift in found:
+        if options and shift - options[-1][-1] <= CANDIDATE_MERGE_S:
+            options[-1].append(shift)
+        else:
+            options.append([shift])
+    options = [group[len(group) // 2] for group in options]
+    if len(options) < 2:
+        return None
+    count = len(options)
+    grid = [[_line_score(reference, s, e, o) for s, e in lines] for o in options]
+    best_path, best_total = None, None
+    for sign in (1, -1):
+        order = sorted(range(count), key=lambda k: sign * options[k])
+        score = [grid[k][0] for k in range(count)]
+        back = []
+        for line in range(1, len(lines)):
+            step, new = [0] * count, [0.0] * count
+            leader = None
+            for k in order:     # the best path so far that k may follow
+                if leader is None or score[k] > score[leader]:
+                    leader = k
+                stay, switch = score[k], score[leader] - SWITCH_PENALTY
+                if leader == k or stay >= switch:
+                    step[k], new[k] = k, stay + grid[k][line]
+                else:
+                    step[k], new[k] = leader, switch + grid[k][line]
+            back.append(step)
+            score = new
+        end = max(range(count), key=lambda k: score[k])
+        if best_total is None or score[end] > best_total:
+            path = [end]
+            for line in range(len(lines) - 2, -1, -1):
+                path.append(back[line][path[-1]])
+            best_total, best_path = score[end], path[::-1]
+    runs = []
+    for line, k in enumerate(best_path):
+        if runs and runs[-1][0] == k:
+            runs[-1][2] = line
+        else:
+            runs.append([k, line, line])
+    while len(runs) > 1:        # a run too short to be a part joins a neighbour
+        short = next((i for i, r in enumerate(runs)
+                      if r[2] - r[1] + 1 < PART_MIN_LINES), None)
+        if short is None:
+            break
+        r = runs[short]
+        left = runs[short - 1] if short else None
+        right = runs[short + 1] if short + 1 < len(runs) else None
+        into = left if left and (not right or left[2] - left[1] >= right[2] - right[1]) else right
+        into[1], into[2] = min(into[1], r[1]), max(into[2], r[2])
+        runs.pop(short)
+        merged = []
+        for run in runs:
+            if merged and merged[-1][0] == run[0]:
+                merged[-1][2] = run[2]
+            else:
+                merged.append(run)
+        runs = merged
+    # A part whose own lines fit a neighbouring part's shift better joins
+    # that neighbour. The Hobbit row #9 kept a 40s part at +207s between
+    # +114s and +499s before this - a detour the switch penalty paid for
+    # once and the monotone rule then could not undo.
+    changed = True
+    while changed and len(runs) > 1:
+        changed = False
+        for index, (k, first, last) in enumerate(runs):
+            chunk = lines[first:last + 1]
+            own = _score(chunk, reference, options[k])
+            for near in (index - 1, index + 1):
+                if 0 <= near < len(runs) and \
+                        _score(chunk, reference, options[runs[near][0]]) > own:
+                    runs[near][1] = min(runs[near][1], first)
+                    runs[near][2] = max(runs[near][2], last)
+                    runs.pop(index)
+                    changed = True
+                    break
+            if changed:
+                break
+    if len(runs) < 2 or len(runs) > MAX_PARTS:
+        return None
+    parts, covered, shown = [], 0.0, 0.0
+    for index, (k, first, last) in enumerate(runs):
+        chunk = lines[first:last + 1]
+        shift = _fine(chunk, reference, options[k])
+        part_covered = sum(reference.overlap(s + shift, e + shift) for s, e in chunk)
+        part_shown = sum(e - s for s, e in chunk)
+        covered += part_covered
+        shown += part_shown
+        begin = 0.0 if not index else (lines[first - 1][0] + chunk[0][0]) / 2
+        parts.append({"from": round(begin, 3), "shift": round(shift, 2),
+                      "lines": len(chunk),
+                      "share": part_covered / part_shown if part_shown else 0.0})
+    return {"parts": parts, "share": covered / shown if shown else 0.0}
+
+
+def shift_at(parts, when):
+    """The shift for a line starting at `when` (the subtitle's own time)."""
+    shift = parts[0]["shift"]
+    for part in parts:
+        if when >= part["from"]:
+            shift = part["shift"]
+    return shift
+
+
+_SRT_TIME = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})(\s*-->\s*)(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
+_ASS_LINE = re.compile(
+    r"^(Dialogue:\s*[^,]*,)(\d+):(\d{2}):(\d{2})\.(\d{2}),(\d+):(\d{2}):(\d{2})\.(\d{2}),",
+    re.MULTILINE)
+
+
+def _seconds(h, m, s, frac):
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(frac) / (10 ** len(frac))
+
+
+def _srt_stamp(seconds):
+    total = int(round(max(0.0, seconds) * 1000))
+    h, rest = divmod(total, 3_600_000)
+    m, rest = divmod(rest, 60_000)
+    s, ms = divmod(rest, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _ass_stamp(seconds):
+    total = int(round(max(0.0, seconds) * 100))
+    h, rest = divmod(total, 360_000)
+    m, rest = divmod(rest, 6000)
+    s, cs = divmod(rest, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def retime_text(text, parts):
+    """The subtitle's own text with every line's times moved by its
+    part's shift - styling, numbering and everything else untouched.
+    .srt/.vtt time lines and .ass Dialogue lines; anything else is
+    returned as it was."""
+    if not text or not parts:
+        return text
+
+    def srt(match):
+        start = _seconds(*match.group(1, 2, 3, 4))
+        end = _seconds(*match.group(6, 7, 8, 9))
+        shift = shift_at(parts, start)
+        return f"{_srt_stamp(start + shift)}{match.group(5)}{_srt_stamp(end + shift)}"
+
+    def ass(match):
+        start = _seconds(*match.group(2, 3, 4, 5))
+        end = _seconds(*match.group(6, 7, 8, 9))
+        shift = shift_at(parts, start)
+        return f"{match.group(1)}{_ass_stamp(start + shift)},{_ass_stamp(end + shift)},"
+
+    if _ASS_LINE.search(text):
+        return _ASS_LINE.sub(ass, text)
+    return _SRT_TIME.sub(srt, text)
+
+
+def describe_parts(result) -> str:
+    parts = (result or {}).get("parts") or []
+    shown = ", ".join(f"{p['shift']:+.1f}s from {int(p['from'] // 60)}:"
+                      f"{int(p['from'] % 60):02d}" for p in parts[:12])
+    return shown + (f", ... {len(parts) - 12} more" if len(parts) > 12 else "")
+
+
+def reference_starts(media_path, finished=False):
+    """{track number: [line starts]} - reference_lines without the ends."""
+    return {track: [s for s, _e in lines] for track, lines in
+            reference_lines(media_path, finished).items()}
+
+
+# The fit pass and every pick's sync ask for the same file's reference;
+# over a link it is 2-4 ranged requests and measured 2.67s for the Hobbit
+# (13 December 2026), paid again for each pick. Kept for a file that will
+# not change under it - a link, or a file wholly on disk - and only when
+# it answered: a torrent still arriving may gain its index later.
+_REFERENCE_CACHE = {}
+_REFERENCE_CACHE_MAX = 4
+
+
+def reference_lines(media_path, finished=False):
+    """{track number: [(start, end)]} - see _read_reference_lines."""
+    stable = finished or is_remote(media_path)
+    key = (str(media_path or ""), bool(finished))
+    if stable and key in _REFERENCE_CACHE:
+        return _REFERENCE_CACHE[key]
+    found = _read_reference_lines(media_path, finished)
+    if stable and found:
+        if len(_REFERENCE_CACHE) >= _REFERENCE_CACHE_MAX:
+            _REFERENCE_CACHE.pop(next(iter(_REFERENCE_CACHE)))
+        _REFERENCE_CACHE[key] = found
     return found
 
 
-def measure(subtitle_starts, media_path, finished=False):
-    """What to set the delay to for this subtitle on this file.
+def _read_reference_lines(media_path, finished=False):
+    """{track number: [(start, end)]} from the file's own text tracks.
 
-    `{verdict, shift, matched, candidates, share, track, reference}`:
+    `media_path` is a file on this disk or, since 13 December 2026, a
+    remote http(s) link (helpers/remote_file) - a debrid stream, read
+    where it is. His log from 11-13 December had 25 of 29 outside
+    subtitles go unmeasured, 18 of them with "no file on this disk".
 
-    - `synced`     - apply `shift` as the delay;
-    - `other-cut`  - the reference is good and nothing lines up: the
-                     subtitle was made for another version;
+    Matroska: the Cues index first (mkv_subs.cue_starts). Only for a file
+    that is wholly on disk, and only when the index names no subtitle
+    line, are the blocks walked instead - a top-to-bottom walk of a file
+    still filling in would stop at its first hole and report the opening
+    minutes as the whole episode, and over a link it would be the whole
+    film. MP4: the text tracks' sample tables (mp4_subs)."""
+    source = _source(media_path)
+    if source is None:
+        return {}
+    try:
+        source.seek(0)
+        head = source.read(12)
+        if mp4_subs.is_mp4(head):
+            found = mp4_subs.text_lines(source)
+            return {k: v for k, v in found.items() if len(v) >= MIN_MATCHES}
+        if head[:4] != b"\x1a\x45\xdf\xa3":
+            return {}
+        tracks = mkv_subs.list_tracks(source)
+        if not tracks:
+            return {}
+        found = mkv_subs.cue_lines(source, [t["number"] for t in tracks])
+        found = {k: v for k, v in found.items() if len(v) >= MIN_MATCHES}
+        if found or not finished or is_remote(media_path):
+            return found
+        from helpers import subtitles
+        for track in tracks[:2]:
+            text = mkv_subs.extract_srt(str(media_path), track["number"],
+                                        budget_s=10.0)
+            got = [(cue["start"], cue["end"]) for cue in subtitles.parse(text, "srt")]
+            if len(got) >= MIN_MATCHES:
+                found[track["number"]] = got
+        return found
+    except Exception:
+        return {}
+    finally:
+        _log_cost(media_path, source)
+        try:
+            source.close()
+        except Exception:
+            pass
+
+
+def is_remote(media_path) -> bool:
+    return remote_file.is_remote(media_path)
+
+
+def _source(media_path):
+    """An open stream over the media, or None. A local file must be a
+    real one; a link is read by ranged GETs."""
+    path = str(media_path or "")
+    if is_remote(path):
+        return remote_file.RangeFile(path)
+    if not mkv_subs.usable(path):
+        return None
+    try:
+        return _LocalFile(path)
+    except OSError:
+        return None
+
+
+class _LocalFile:
+    """A local file with the `length()` the parsers ask a stream for."""
+
+    def __init__(self, path):
+        self._file = open(path, "rb")
+        self._size = os.path.getsize(path)
+        self.read, self.seek, self.tell = (self._file.read, self._file.seek,
+                                           self._file.tell)
+
+    def length(self):
+        return self._size
+
+    def close(self):
+        self._file.close()
+
+
+def _log_cost(media_path, source):
+    """What a link cost to measure - so his log says whether reading the
+    index over the network is cheap on his line, not just here."""
+    if isinstance(source, remote_file.RangeFile):
+        logs.info(f"subtitle sync: read the index over the link - "
+                  f"{source.requests} requests, {source.fetched // 1024}KB "
+                  f"of {(source.size or 0) // (1024 * 1024)}MB")
+
+
+
+
+def _as_lines(subtitle):
+    """[(start, end)] from cue dicts, (start, end) pairs or bare starts."""
+    out = []
+    for item in subtitle or ():
+        if isinstance(item, dict):
+            out.append((float(item["start"]), float(item.get("end") or item["start"] + 2.0)))
+        elif isinstance(item, (tuple, list)):
+            out.append((float(item[0]), float(item[1])))
+        else:
+            out.append((float(item), float(item) + 2.0))
+    return sorted((s, max(e, s + 0.1)) for s, e in out)
+
+
+def measure(subtitle, media_path, finished=False):
+    """What to do with this subtitle on this file.
+
+    `subtitle` is its cues ({start, end}) - or bare starts, which are
+    given two seconds each. The answer's `verdict`:
+
+    - `synced`     - one delay fits: apply `shift`;
+    - `segments`   - one shift per stretch (`parts`): retime the file;
+    - `other-cut`  - the reference is good and nothing fits it;
     - `no-reference` - this file carries no text track to measure by,
                      or its index is not on disk yet (the caller may
                      ask again as the file arrives).
 
-    Every track is tried and the best kept: they share one clock, and a
-    forced-only track (a dozen lines) must not stand in for the SDH one
-    beside it. Never raises."""
+    Every track is tried, the one the subtitle fits best kept. Never
+    raises."""
     try:
-        starts = sorted(float(s) for s in subtitle_starts or ())
-        if len(starts) < MIN_MATCHES:
+        lines = _as_lines(subtitle)
+        if len(lines) < MIN_MATCHES:
             return {"verdict": "no-reference", "reason": "too few lines"}
-        refs = reference_starts(media_path, finished=finished)
+        refs = reference_lines(media_path, finished=finished)
         if not refs:
             return {"verdict": "no-reference", "reason": "no text track indexed"}
         best = None
-        for track, reference in refs.items():
-            found = best_shift(starts, reference)
-            if found is None:
-                continue
-            found["track"] = track
-            found["reference"] = len(reference)
-            if best is None or found["matched"] > best["matched"]:
-                best = found
-        if best is None:
-            return {"verdict": "no-reference", "reason": "nothing to compare"}
-        good = (best["matched"] >= MIN_MATCHES
-                and best["share"] >= MIN_SHARE
-                and best["runner_up"] <= RUNNER_UP_SHARE)
-        if good and abs(best["shift"]) < NEGLIGIBLE_S:
+        for track, ref_lines in refs.items():
+            reference = _Lines(ref_lines)
+            shift, score = single(lines, reference)
+            if best is None or score > best["score"]:
+                best = {"track": track, "reference": len(ref_lines),
+                        "shift": shift, "score": score, "_ref": reference}
+        reference = best.pop("_ref")
+        span = lines[-1][1] - lines[0][0]
+        ref_span = reference.starts[-1] - reference.starts[0]
+        best["share"], best["chance"] = judged(lines, reference,
+                                               [{"from": 0.0, "shift": best["shift"]}])
+        if ref_span > 0 and span < MIN_SPAN_SHARE * ref_span:
+            best["verdict"] = "other-cut"
+            best["reason"] = "covers too little of the film"
+            return best
+        single_ok = (best["share"] >= AGREE_MIN
+                     and best["share"] - best["chance"] >= AGREE_OVER_CHANCE)
+        if single_ok and abs(best["shift"]) < NEGLIGIBLE_S:
             best["shift"] = 0.0
-        best["verdict"] = "synced" if good else "other-cut"
+        split = None
+        if best["share"] < 0.95:
+            reach = min(1800.0, max(SEARCH_S, span / 4))
+            split = segments(lines, reference, reach)
+        if split:
+            split["share"], split["chance"] = judged(lines, reference, split["parts"])
+            if (split["share"] >= AGREE_MIN
+                    and split["share"] - split["chance"] >= AGREE_OVER_CHANCE
+                    and split["share"] - best["share"] >= AGREE_GAIN):
+                split.update(verdict="segments", track=best["track"],
+                             reference=best["reference"],
+                             shift=split["parts"][0]["shift"],
+                             single=best["shift"], single_share=best["share"])
+                return split
+        best["verdict"] = "synced" if single_ok else "other-cut"
+        if split and not single_ok:
+            best["split_share"] = split["share"]
         return best
     except Exception:
         logs.exception("subtitle sync: the measurement failed")
         return {"verdict": "no-reference", "reason": "error"}
 
 
+# ---- which rows are made for this file (13 December 2026) -------------
+#
+# His ask: "why is only Opensubtitles 7 timed correctly?? on the Hobbit!",
+# then "auto pick also list first! both!". His file is the EXTENDED cut;
+# of the film's 58 Arabic rows the ones timed for it are a handful, and
+# their names do not say which: row 5 is named EXTENDED and is timed for
+# the theatrical cut, row 10 is named "Bluray-2160p" and is timed for the
+# extended one. So the rows are measured, not read.
+#
+# measure() is too slow to run over a list: 0.5-0.8s of Python a row
+# (single()'s fine search), 15.3s for 28 rows. fit() takes only the
+# start-to-start peaks and judges each by agreement() - 0.83s for the same
+# 28, and the same verdict on all of them but a 32-line trailer, which the
+# span test below refuses (measured, scratch h_fitcost2.py). The shift it
+# answers is to the half second; the pick's own measure() finds the exact
+# one afterwards.
+FIT_PEAKS = 3
+
+
+def prepare(refs):
+    """[(track, _Lines)] for fit(), built once per file."""
+    return [(track, _Lines(lines)) for track, lines in (refs or {}).items()
+            if lines]
+
+
+def fit(subtitle, prepared):
+    """How well a subtitle is timed for this file as it stands:
+    `{fits, share, chance, shift, track}`, or None with too few lines.
+    `fits` is the test measure() gives one delay (AGREE_MIN,
+    AGREE_OVER_CHANCE, MIN_SPAN_SHARE)."""
+    lines = _as_lines(subtitle)
+    if len(lines) < MIN_MATCHES or not prepared:
+        return None
+    best = None
+    for track, reference in prepared:
+        for peak in _peaks(lines, reference, SEARCH_S, FIT_PEAKS):
+            share, chance = judged(lines, reference,
+                                   [{"from": 0.0, "shift": peak}])
+            if best is None or share > best["share"]:
+                best = {"track": track, "shift": peak, "share": round(share, 3),
+                        "chance": round(chance, 3), "_ref": reference}
+    if best is None:
+        return None
+    reference = best.pop("_ref")
+    span = lines[-1][1] - lines[0][0]
+    ref_span = reference.starts[-1] - reference.starts[0]
+    best["fits"] = bool(best["share"] >= AGREE_MIN
+                        and best["share"] - best["chance"] >= AGREE_OVER_CHANCE
+                        and (ref_span <= 0 or span >= MIN_SPAN_SHARE * ref_span))
+    return best
+
+
 def describe(result) -> str:
     """One log line's worth of a measurement."""
     if not result:
         return "nothing measured"
-    if result.get("verdict") == "no-reference":
+    verdict = result.get("verdict")
+    if verdict == "no-reference":
         return f"no reference ({result.get('reason')})"
-    return (f"{result['verdict']}: shift {result['shift']:+.2f}s, "
-            f"{result['matched']} of {result['candidates']} lines "
-            f"({result['share']:.0%}) against track {result.get('track')} "
-            f"({result.get('reference')} lines), runner-up "
-            f"{result['runner_up']:.0%}")
+    if verdict == "speech":
+        return (f"speech: {result['shift']:+.2f}s more to meet the voice "
+                f"(helpers/speech_sync)")
+    if verdict == "segments":
+        return (f"segments: {len(result['parts'])} parts "
+                f"({describe_parts(result)}) - {result['share']:.0%} of lines start "
+                f"with track {result.get('track')}'s, where one shift "
+                f"({result.get('single', 0):+.2f}s) managed "
+                f"{result.get('single_share', 0):.0%}, chance "
+                f"{result.get('chance', 0):.0%}")
+    extra = (f", parts would reach {result['split_share']:.0%}"
+             if "split_share" in result else "")
+    why = f" ({result['reason']})" if result.get("reason") else ""
+    return (f"{verdict}: shift {result['shift']:+.2f}s, {result['share']:.0%} of "
+            f"lines start with track {result.get('track')}'s "
+            f"({result.get('reference')} lines), chance "
+            f"{result.get('chance', 0):.0%}{extra}{why}")
 
 
 def file_name(path) -> str:
-    return os.path.basename(str(path or ""))
+    """The file's name, for the log. Of a link only its last path
+    segment, unquoted: a debrid link carries its token earlier in the
+    path and anything after `?` may be one too."""
+    text = str(path or "")
+    if is_remote(text):
+        import urllib.parse
+        text = remote_file.unwrap(text)[0]
+        text = urllib.parse.unquote(urllib.parse.urlsplit(text).path)
+        return text.rsplit("/", 1)[-1]
+    return os.path.basename(text)

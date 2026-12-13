@@ -399,8 +399,11 @@ def guard(pid, allowed):
             # Parked is anything this far out, not only Windows' -32000: Qt
             # parks a hidden tooltip at (-26666, -26666), and the guard ended
             # a run on it at +214s (7 November 2026).
+            # And widgets.Toast parks its first show at (-20000, -20000), so
+            # its *right* edge is -19658: the corner, not the far edge, says
+            # parked (the guard ended a run on one at +228s, 13 December 2026).
             on_screen = (r.right > r.left and r.bottom > r.top
-                         and r.right > -20000 and r.bottom > -20000)
+                         and r.left > -15000 and r.top > -15000)
             outside = r.right <= allowed[0] or r.left >= allowed[2] or r.bottom <= allowed[1] or r.top >= allowed[3]
             spills = r.left < allowed[0] - 16 or r.right > allowed[2] + 16 or r.top < allowed[1] - 16 or r.bottom > allowed[3] + 16
             if on_screen and (outside or spills):

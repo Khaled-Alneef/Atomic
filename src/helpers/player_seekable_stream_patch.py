@@ -401,16 +401,7 @@ def _open_direct(uri):
     no range support, a failed probe - gets the sequential one, which
     is byte-for-byte the old behaviour. Opening can therefore never be
     worse than before this module existed."""
-    rest = str(uri or "")
-    if rest.startswith(f"{DIRECT_SCHEME}://"):
-        rest = rest[len(DIRECT_SCHEME) + 3:]
-    try:
-        payload = json.loads(
-            base64.urlsafe_b64decode(rest.encode("ascii")).decode("utf-8"))
-        url = payload["url"]
-        headers = payload.get("headers") or {}
-    except Exception as error:
-        raise ValueError(f"bad direct uri: {error}")
+    url, headers = decode_direct_uri(uri)
 
     size = None
     seekable = False
@@ -436,6 +427,22 @@ def _open_direct(uri):
     if seekable:
         return _DirectSeekable(url, headers, size)
     return _DirectReader(url, headers, size)
+
+
+def decode_direct_uri(uri):
+    """`(url, headers)` out of an atomicd:// uri - direct_uri reversed.
+    Raises ValueError for anything else. Also what subtitle sync reads
+    (helpers/remote_file.unwrap): mpv's `path` for a debrid play is this
+    form, never the https link."""
+    rest = str(uri or "")
+    if rest.startswith(f"{DIRECT_SCHEME}://"):
+        rest = rest[len(DIRECT_SCHEME) + 3:]
+    try:
+        payload = json.loads(
+            base64.urlsafe_b64decode(rest.encode("ascii")).decode("utf-8"))
+        return str(payload["url"]), dict(payload.get("headers") or {})
+    except Exception as error:
+        raise ValueError(f"bad direct uri: {error}")
 
 
 def direct_uri(url, headers=None):

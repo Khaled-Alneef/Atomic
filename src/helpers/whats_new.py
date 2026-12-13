@@ -30,6 +30,20 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.43": [
+        "Arabic subtitles made for the version you are playing are found "
+        "for you: the list shows them first, marked \"made for this "
+        "video\", numbered from 1, and the best one loads by itself unless "
+        "you picked one or the file has its own Arabic.",
+        "A subtitle timed for another cut of a film (theatrical against "
+        "extended) or for a TV broadcast is retimed part by part, and a "
+        "subtitle that matches but runs early or late is moved to the "
+        "file's own timing - debrid links and MP4 files included.",
+        "When the file's own English is itself off from the voices, the "
+        "Arabic is moved to the voices instead.",
+        "Fast pans could judder on some machines because of a wrong timing "
+        "verdict saved months ago; it is now recognised and dropped.",
+    ],
     "3.42": [
         "The filter on the Saved page works again: picking a status or "
         "typing a name hides everything else, and a group with nothing "

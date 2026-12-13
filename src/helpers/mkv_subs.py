@@ -143,16 +143,37 @@ def _tracks_from(stream, end, deadline):
     return found
 
 
-def _open(path):
-    stream = open(path, "rb")
-    size = os.path.getsize(path)
+def _open(source):
+    """`(stream, segment_start, segment_end)`.
+
+    `source` is a path, or an already open stream with a `length()` -
+    helpers/remote_file.RangeFile, a debrid link read where it is (13
+    December 2026). A stream handed in belongs to the caller and is not
+    closed here (`_close`)."""
+    if hasattr(source, "read"):
+        stream = source
+        size = stream.length()
+        stream.seek(0)          # the caller may have read the magic already
+    else:
+        stream = open(source, "rb")
+        size = os.path.getsize(source)
     header_end = size
     # Step over the EBML header to reach the Segment.
     for element, element_size, start in _walk(stream, size, None):
         if element == _SEGMENT:
             return stream, start, start + element_size
-    stream.close()
+    _close(stream, source)
     return None, 0, header_end
+
+
+def _close(stream, source):
+    """Close what _open opened, never a stream the caller handed in."""
+    if stream is None or stream is source:
+        return
+    try:
+        stream.close()
+    except Exception:
+        pass
 
 
 def list_tracks(path):
@@ -169,6 +190,10 @@ def list_tracks(path):
             return []
         deadline = time.monotonic() + 8.0      # the track list is near the top
         for element, size, offset in _walk(stream, end, deadline):
+            if element == _CLUSTER:
+                # The head is over. Past here is media, and walking it
+                # over a remote link would be a request per cluster.
+                return []
             if element != _TRACKS:
                 continue
             rows = _tracks_from(stream, offset + size, deadline)
@@ -181,11 +206,7 @@ def list_tracks(path):
     except Exception:
         return []
     finally:
-        if stream is not None:
-            try:
-                stream.close()
-            except Exception:
-                pass
+        _close(stream, path)
 
 
 _SEEK_HEAD = 0x114D9B74
@@ -197,6 +218,16 @@ _CUE_POINT = 0xBB
 _CUE_TIME = 0xB3
 _CUE_TRACK_POSITIONS = 0xB7
 _CUE_TRACK = 0xF7
+# mkvmerge writes how long each subtitle line stays up beside its start -
+# present on every cue of every file in his stream cache (13 December
+# 2026: 1,918 of 1,918 on the Hobbit BONE release, all of Family Guy,
+# BoJack, Silicon Valley, Witch Hat Atelier, FMA, Game of Thrones), and
+# equal to the blocks' own durations. It is what lets subtitle sync score
+# how much of the time two subtitles are both on screen, not only whether
+# their lines start together (sub_sync.cue_overlap).
+_CUE_DURATION = 0xB2
+# A line with no CueDuration is taken to stay up this long.
+DEFAULT_LINE_S = 2.0
 # A Cues element past this is a broken size field: a 28-minute episode
 # with nine subtitle tracks measured 133,233 bytes.
 _CUES_CAP = 32 * 1024 * 1024
@@ -223,6 +254,12 @@ def _seek_targets(stream, start, size, segment_start, deadline):
 
 
 def cue_starts(path, numbers=None, budget_s=4.0):
+    """{track number: [start seconds]} - cue_lines without the ends."""
+    return {track: [start for start, _end in lines]
+            for track, lines in cue_lines(path, numbers, budget_s).items()}
+
+
+def cue_lines(path, numbers=None, budget_s=4.0):
     """{track number: [start seconds, ...]} for the text subtitle tracks,
     read off the Cues index alone. Empty when the file has no such index.
 
@@ -256,6 +293,8 @@ def cue_starts(path, numbers=None, budget_s=4.0):
         wanted = set(int(n) for n in numbers or ())
         if not wanted:
             return {}
+        # list_tracks above may have moved a stream that was handed in.
+        stream.seek(start)
         scale = 1_000_000
         targets = {}
         heads_read = set()
@@ -309,26 +348,29 @@ def cue_starts(path, numbers=None, budget_s=4.0):
                 if child == _CUE_TIME:
                     when = _read_uint(cues.read(child_size))
                 elif child == _CUE_TRACK_POSITIONS:
+                    track = duration = None
                     for kid, kid_size, kid_start in _walk(
                             cues, child_start + child_size, deadline):
                         if kid == _CUE_TRACK:
-                            tracks.append(_read_uint(cues.read(kid_size)))
+                            track = _read_uint(cues.read(kid_size))
+                        elif kid == _CUE_DURATION:
+                            duration = _read_uint(cues.read(kid_size))
                         cues.seek(kid_start + kid_size)
+                    if track is not None:
+                        tracks.append((track, duration))
                 cues.seek(child_start + child_size)
             if when is None:
                 continue
-            for track in tracks:
+            for track, duration in tracks:
                 if track in wanted:
-                    found.setdefault(track, set()).add(round(when * scale / 1e9, 3))
-        return {track: sorted(times) for track, times in found.items()}
+                    start = round(when * scale / 1e9, 3)
+                    length = (duration * scale / 1e9) if duration else DEFAULT_LINE_S
+                    found.setdefault(track, {})[start] = round(start + length, 3)
+        return {track: sorted(lines.items()) for track, lines in found.items()}
     except Exception:
         return {}
     finally:
-        if stream is not None:
-            try:
-                stream.close()
-            except Exception:
-                pass
+        _close(stream, path)
 
 
 def _srt_time(seconds):
@@ -424,11 +466,7 @@ def extract_srt(path, number, budget_s=DEFAULT_BUDGET_S):
     except Exception:
         return ""
     finally:
-        if stream is not None:
-            try:
-                stream.close()
-            except Exception:
-                pass
+        _close(stream, path)
 
 
 def _block(stream, size, cluster_time, scale, wanted, codec):

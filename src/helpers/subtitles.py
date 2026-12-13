@@ -47,6 +47,8 @@ import json
 import lzma
 import os
 import re
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -1109,12 +1111,72 @@ def _rank(results, query) -> list:
     return unique
 
 
-def fetch(entry: dict, deadline=None) -> str:
+# **Every file fetched is kept for the session, by its identity.** The
+# player's fit pass (13 December 2026) downloads Arabic rows to find the
+# ones timed for the playing file, and a pick of one of them afterwards
+# must not pay - or count against a quota - a second time. 96 files is a
+# film's whole list twice over; a subtitle is 50-150KB of text.
+_FETCHED_MAX = 96
+_FETCHED = {}
+
+# **SubDL hands out a number of downloads a day, and says so with 429.**
+# Measured 13 December 2026 after a test pass had fetched every Arabic row
+# of one film several times: every dl.subdl.com download answered `429 Too
+# Many Requests` with `X-RateLimit-Remaining: 0`, `Retry-After: 33995` and
+# `X-RateLimit-Reset` at the next midnight UTC - while all 28 OpenSubtitles
+# rows of the same search downloaded. So a refusal is remembered per host
+# until its own Retry-After, and a `polite` caller (the fit pass, which
+# nobody is watching) does not ask that host again before then. A pick by
+# hand still asks: the quota may have been spent elsewhere and reset.
+_REFUSED_UNTIL = {}
+_RETRY_AFTER_MAX_S = 26 * 3600
+
+
+def _host(url) -> str:
+    try:
+        return urllib.parse.urlsplit(str(url)).hostname or ""
+    except Exception:
+        return ""
+
+
+def refused(url) -> bool:
+    """Whether this url's host has refused downloads and not yet said it
+    would take them again."""
+    until = _REFUSED_UNTIL.get(_host(url))
+    return bool(until) and time.time() < until
+
+
+def _note_refusal(url, error):
+    host = _host(url)
+    try:
+        wait = float((error.headers or {}).get("Retry-After") or 0)
+    except (TypeError, ValueError, AttributeError):
+        wait = 0.0
+    wait = min(_RETRY_AFTER_MAX_S, max(60.0, wait))
+    first = not refused(url)
+    _REFUSED_UNTIL[host] = time.time() + wait
+    if first:
+        logs.warning(f"subtitles: {host} refused downloads (429); not asked "
+                     f"again by the fit pass for {wait / 3600:.1f}h")
+
+
+def cached_text(entry) -> str:
+    """The text of a row already fetched this session, or None."""
+    return _FETCHED.get(row_identity((entry or {}).get("url")))
+
+
+def fetch(entry: dict, deadline=None, polite=False) -> str:
     """Download one search result and return it as decoded text.
 
     Returns None rather than raising - the player turns that into "that
-    subtitle could not be downloaded" and leaves playback alone."""
+    subtitle could not be downloaded" and leaves playback alone.
+    `polite`: skip a host that has refused us (see _REFUSED_UNTIL)."""
     if not entry or not entry.get("url"):
+        return None
+    key = row_identity(entry["url"])
+    if key in _FETCHED:
+        return _FETCHED[key]
+    if polite and refused(entry["url"]):
         return None
     if deadline is None:
         deadline = net.deadline_in(20)
@@ -1124,6 +1186,10 @@ def fetch(entry: dict, deadline=None) -> str:
     try:
         raw = _get_bytes(entry["url"], timeout, referer=entry.get("referer"),
                          max_bytes=MAX_SUBTITLE_BYTES)
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            _note_refusal(entry["url"], error)
+        return None
     except Exception:
         return None
     raw = _unpack(raw, entry.get("name") or "")
@@ -1133,6 +1199,9 @@ def fetch(entry: dict, deadline=None) -> str:
     # a blank track with no explanation.
     if not text or (not _TIME_RE.search(text) and "dialogue:" not in text.lower()):
         return None
+    if len(_FETCHED) >= _FETCHED_MAX:
+        _FETCHED.pop(next(iter(_FETCHED)))
+    _FETCHED[key] = text
     return text
 
 
