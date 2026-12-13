@@ -180,6 +180,21 @@ SYNC_PROBE_LIMIT_S = 1.0
 SYNC_PROBE_BAND = (0.8, 1.25)
 SYNC_PROBE_GAP_S = 0.25
 SYNC_PROBE_RATIO_MAX = 2.5
+# **A gap no runaway could have built is a stale clock** (13 December
+# 2026). His machine's verdict, written 1 October and read on every open
+# since: "picture +1327202ms from its sound 60ms into display-resample,
+# display 0Hz estimated". 1327s is a resume seat (22:07): for the first
+# frames after `start=` mpv's audio-pts still names where the sound was
+# before the seek, so time-pos - audio-pts is the seat itself, not a
+# picture running fast. An unpaced display measured 306-527ms of gap by
+# 83ms - about six times the elapsed time - and the friend's runaway 20.8s
+# of gap in 10s. So a gap over video_backend.plausible_runaway_gap (20x
+# the time since the switch, plus the threshold) is not judged at all,
+# and the probe keeps listening. That one false sample kept his 240Hz panel in
+# video-sync=audio for ten weeks - 13-15% of 23.976fps frames held 9 or
+# 11 refreshes instead of 10 (video_backend's count), which is his
+# "the motion is causing me dizziness" on Family Guy S13E09. The verdict
+# itself is retired on read (video_backend._false_verdict).
 RESEAT_GAP_S = 0.3
 
 SEEK_STEP_S = 5
@@ -2637,6 +2652,9 @@ class _WorkBridge(QObject):
     # A subtitle sync measurement: result dict, run, sync token, the
     # media file it was measured against, delay edits at its start.
     sub_synced = Signal(object, int, int, str, int)
+    # The fit pass over the Arabic rows (PlayerPage._sub_fit_worker):
+    # {row identity: fit}, run, fit token, the media it was measured on.
+    sub_fit = Signal(object, int, int, str)
 
 
 # ---------------------------------------------------------------------
@@ -4054,6 +4072,7 @@ class PlayerPage(GlassPage):
         # The url of an automatic pick still in flight - "" for a hand
         # pick, which is never retried behind the user's back.
         self._sub_auto_url = ""
+        self._reset_sub_fit()
         # The pick currently in flight, held until mpv confirms it loaded
         # so that only a subtitle that actually worked is remembered.
         self._pending_sub_choice = None
@@ -4245,6 +4264,7 @@ class PlayerPage(GlassPage):
         # while the translator is still working (see _pick_subtitle).
         self._work.note.connect(self._on_sub_note)
         self._work.sub_synced.connect(self._on_sub_synced)
+        self._work.sub_fit.connect(self._on_sub_fit)
 
         # Cinemeta's real season/episode map, once it arrives: what the
         # season list, the prev/next bounds and the wrong-episode guard
@@ -6235,6 +6255,7 @@ class PlayerPage(GlassPage):
         self._subs_search_done = False
         self._sub_auto_failed = set()
         self._sub_auto_url = ""
+        self._reset_sub_fit()
         # Fetched per episode rather than once per page: it is cached on
         # disk by title after the first call, so this costs nothing
         # after the first episode and still works when the page was
@@ -6826,12 +6847,15 @@ class PlayerPage(GlassPage):
         if self._closing or run != self._run:
             return
         self._subtitles = _name_subtitles(found or [])
+        self._renumber_arabic()
         self._subs_search_done = bool(final)
         self._set_subtitle_count(len([s for s in self._subtitles
                                       if str(s.get("lang", "")).lower().startswith("ar")]))
         if self._panel is not None and getattr(self._panel, "kind", "") == "subs":
             self._open_subtitle_panel(rebuild=True)   # in place, with the results
         self._auto_apply_subtitle()
+        if final:
+            self._maybe_start_fit()
 
     def _auto_apply_subtitle(self):
         """Load the subtitle this title was last watched with.
@@ -7057,6 +7081,13 @@ class PlayerPage(GlassPage):
         # check. `_confirm_subtitle_loaded` polls instead, and re-issues
         # the add once before giving up, so "it did not load" becomes
         # either a subtitle or a sentence saying why.
+        # The row's name as the list now calls it: the Arabic rows are
+        # renumbered when the fit pass reorders them (_renumber_arabic),
+        # possibly while this one was downloading under its old number.
+        row, provider = getattr(self, "_sub_row", None) or (None, None)
+        if row is not None and not provider and row.get("display_name") \
+                and not row.get("local_path"):
+            label = row["display_name"]
         self._subtitle_label = label
         # **Kept so a reload can put it back.** His ask, 11 September
         # 2026: "when I reload the ep, make sure to re-load the subtitles
@@ -7267,45 +7298,135 @@ class PlayerPage(GlassPage):
             return False
 
     def _start_sub_sync(self, path, run):
-        if self._sync_skip:
-            logs.info("subtitle sync: kept the delay already set for this "
-                      f"subtitle ({self._sub_delay:+.2f}s)")
-            return
-        media = self._local_media_path()
+        # A delay already set for this pick is still measured: one delay
+        # cannot be right for a subtitle cut for a broadcast (sub_sync.
+        # segments - his E08 +4.0s by hand was 3.4s early for its first
+        # seven minutes), so only that answer may replace it
+        # (_on_sub_synced).
+        media = self._sync_media()
         if not media:
-            # A debrid link or any direct HTTPS source: no file on this
-            # disk, so no track of its own to measure by.
-            logs.info("subtitle sync: no file on this disk to measure against")
+            logs.info("subtitle sync: no file on this disk or link to measure against")
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
+        # What the voice check (helpers/speech_sync) needs, read here on
+        # the UI thread: the runtime, and whether there is a centre
+        # channel to listen to.
+        self._sync_voice = (float(getattr(self, "_duration", 0.0) or 0.0),
+                            int(self._mpv_number("audio-params/channel-count") or 0),
+                            bool(self._sync_skip))
         self._spawn(self._sub_sync_worker, str(path), media, finished, run,
                     self._sync_token, self._delay_edits)
+
+    def _sync_media(self):
+        """What the sync measures against: the file on this disk, or the
+        link mpv is playing when that is somebody else's server.
+
+        A debrid link used to be "no file on this disk" and the end of
+        it - 18 of the 25 subtitles his log of 11-13 December left
+        unmeasured. helpers/remote_file reads its head and index by
+        ranged GETs instead (sub_sync.reference_starts)."""
+        local = self._local_media_path()
+        if local:
+            return local
+        playing = str(getattr(self, "_playing_path", "") or "")
+        return playing if sub_sync.is_remote(playing) else ""
 
     def _sub_sync_worker(self, path, media, finished, run, token, edits):
         """Never raises; always reports, so a measurement is never lost
         silently (integrations.md: a thread must emit something)."""
-        result = None
+        result = text = None
         try:
             text = subtitles_module.read_file(path) if subtitles_module else None
-            starts = [cue["start"] for cue in subtitles_module.parse(text or "")]
+            # Whole lines, start and end: the sync scores how much of each
+            # line's time on screen the file's own lines cover.
+            cues = subtitles_module.parse(text or "")
             stop = time.monotonic() + self.SUB_SYNC_WAIT_S
             began = time.monotonic()
             while True:
-                result = sub_sync.measure(starts, media, finished=finished)
+                result = sub_sync.measure(cues, media, finished=finished)
+                # A link's index is all there from the first read; only a
+                # file still arriving can gain one by asking again.
                 waiting = (result.get("verdict") == "no-reference"
                            and result.get("reason") == "no text track indexed"
-                           and not finished)
+                           and not finished and not sub_sync.is_remote(media))
                 if not waiting or time.monotonic() >= stop:
                     break
                 if self._closing or run != self._run or token != self._sync_token:
                     return
                 time.sleep(self.SUB_SYNC_POLL_S)
             result["waited_s"] = round(time.monotonic() - began, 1)
+            if result.get("verdict") == "segments":
+                # The retimed copy is written here, off the UI thread, in
+                # the subtitle's own format (sub_sync.retime_text keeps
+                # styling and numbering); mpv is handed it on the UI side.
+                fixed = sub_sync.retime_text(text, result["parts"])
+                suffix = "ass" if str(path).lower().endswith(".ass") else "srt"
+                result["retimed_path"] = self._write_subtitle(fixed, suffix)
+                result["source_path"] = str(path)
         except Exception:
             logs.exception("subtitle sync: the worker failed")
             result = {"verdict": "no-reference", "reason": "error"}
         self._work.sub_synced.emit(result, run, token, media, edits)
+        self._voice_check(result, text if result else None, media, finished,
+                          run, token, edits)
+
+    def _voice_check(self, result, text, media, finished, run, token, edits):
+        """The second step: is the subtitle, as it is now timed, with the
+        voice? (helpers/speech_sync - his Family Guy S13E09: the file's
+        own English, and so the Arabic matched to it, ~0.4s early.)
+
+        Runs on the sync worker after the first answer is on screen, and
+        reports as one more `sub_synced` with verdict "speech", which
+        _on_sub_synced adds to whatever delay is then set. Not for a
+        torrent still arriving (its windows are not on disk) or a delay
+        he set himself, which stands - unless the subtitle was just
+        retimed in parts, which put the delay back to 0."""
+        try:
+            if not text or self._closing or run != self._run \
+                    or token != self._sync_token:
+                return
+            duration, channels, kept = getattr(self, "_sync_voice", (0.0, 0, False))
+            verdict = (result or {}).get("verdict")
+            if not (finished or sub_sync.is_remote(media)):
+                logs.info("speech sync: not on a torrent still arriving")
+                return
+            from helpers import remote_file, speech_sync
+            source = remote_file.unwrap(media)[0] if sub_sync.is_remote(media) else media
+            began = time.monotonic()
+            if verdict == "segments" or (verdict == "synced" and not kept):
+                # **Once per file, against the file's own English.** The
+                # subtitle now matches that track, so how far the track is
+                # from the voice is the correction - and it is the same for
+                # every subtitle matched to it. Measured per pick it took
+                # ~30s, and his second pick on Family Guy S13E09 (11:32:56)
+                # threw the first one's answer away before it landed.
+                cache = self.__dict__.setdefault("_voice_fixes", {})
+                key = sub_sync.file_name(media)
+                if key not in cache:
+                    refs = sub_sync.reference_starts(media, finished=finished)
+                    track = (result or {}).get("track")
+                    reference = refs.get(track) or (max(refs.values(), key=len)
+                                                    if refs else [])
+                    cache[key] = (speech_sync.correction(reference, source,
+                                                         duration, channels)
+                                  if reference else None)
+                fix = cache[key]
+            elif verdict == "no-reference" and not kept:
+                delay = float(getattr(self, "_sub_delay", 0.0) or 0.0)
+                shown = [c["start"] + delay for c in subtitles_module.parse(text)]
+                fix = speech_sync.correction(shown, source, duration, channels)
+            else:
+                return
+            if fix is None or self._closing or run != self._run \
+                    or token != self._sync_token:
+                return
+            self._work.sub_synced.emit(
+                {"verdict": "speech", "shift": fix,
+                 "waited_s": round(time.monotonic() - began, 1)},
+                run, token, media, edits)
+        except Exception:
+            logs.exception("speech sync: the worker failed")
 
     def _on_sub_synced(self, result, run, token, media, edits):
         if self._closing or run != self._run or token != self._sync_token:
@@ -7313,13 +7434,29 @@ class PlayerPage(GlassPage):
         result = result or {}
         logs.info(f"subtitle sync: {sub_sync.describe(result)} on "
                   f"{sub_sync.file_name(media)} after {result.get('waited_s', 0)}s")
-        if media != self._local_media_path():
+        if media != self._sync_media():
             logs.info("subtitle sync: the source changed while measuring; not applied")
             return
         if edits != self._delay_edits:
             logs.info("subtitle sync: the delay was changed by hand meanwhile; not applied")
             return
         verdict = result.get("verdict")
+        if verdict == "segments":
+            self._apply_sub_segments(result, run)
+            return
+        if verdict == "speech":
+            fix = float(result.get("shift") or 0.0)
+            self._sub_delay = round(self._sub_delay + fix, 2)
+            self._apply_sub_delay()
+            self._update_stepper("set_delay_text", self._delay_text())
+            self._remember_sub_prefs()
+            show_toast(self._toast_anchor(),
+                       f"Subtitle Timing Matched to the Voice ({fix:+.1f}s)")
+            return
+        if self._sync_skip:
+            logs.info("subtitle sync: kept the delay already set for this "
+                      f"subtitle ({self._sub_delay:+.2f}s)")
+            return
         if verdict == "other-cut":
             show_toast(self._toast_anchor(),
                        "This Subtitle Is Timed for Another Version")
@@ -7336,6 +7473,318 @@ class PlayerPage(GlassPage):
         if shift:
             show_toast(self._toast_anchor(),
                        f"Subtitle Timing Matched to This Video ({shift:+.1f}s)")
+
+    def _apply_sub_segments(self, result, run):
+        """Swap the loaded subtitle for its retimed copy and zero the
+        delay: the times in the file are now this video's, part by part.
+
+        The copy is loaded with quiet=True, so it is not measured again
+        and says nothing of its own; the old track is removed so the
+        panel does not list the same subtitle twice. The pick stays the
+        same row - only the file under it changed - so a reopen fetches
+        the original again and measures it again (the delay stored is 0,
+        so _keeps_own_delay does not stand in the way)."""
+        new_path = str(result.get("retimed_path") or "")
+        old_path = str(result.get("source_path") or "")
+        if not new_path or not os.path.isfile(new_path):
+            return
+        try:
+            for track in list(self.handle.track_list or []):
+                name = track.get("external-filename")
+                if (track.get("type") == "sub" and name and old_path and
+                        os.path.normcase(os.path.abspath(str(name)))
+                        == os.path.normcase(os.path.abspath(old_path))):
+                    self.handle.command_async("sub-remove", str(track.get("id")))
+        except Exception:
+            logs.exception("subtitle sync: could not remove the untimed copy")
+        self._sub_delay = 0.0
+        self._on_subtitle_file(new_path, getattr(self, "_subtitle_label", "")
+                               or "Subtitle", run, quiet=True)
+        self._update_stepper("set_delay_text", self._delay_text())
+        self._remember_sub_prefs()
+        parts = result.get("parts") or []
+        logs.info(f"subtitle sync: retimed in {len(parts)} parts "
+                  f"({sub_sync.describe_parts(result)}) and loaded with delay 0")
+        show_toast(self._toast_anchor(),
+                   f"Subtitle Timing Matched to This Video ({len(parts)} Parts)")
+
+    # ---- the rows made for this file (13 December 2026) ---------------
+    #
+    # His "why is only Opensubtitles 7 timed correctly?? on the Hobbit!",
+    # then "auto pick also list first! both!". His file is the EXTENDED
+    # cut, and of the film's 58 Arabic rows the ones timed for it cannot be
+    # told by name (sub_sync.fit's note). So once the search has finished,
+    # the Arabic rows are downloaded and measured against the file's own
+    # text track; the ones timed for it are listed first and the best of
+    # them is loaded - unless he picked something himself, turned
+    # subtitles off, or the file carries Arabic of its own.
+    #
+    # What it costs, measured on the Hobbit: a download is ~1.1s from
+    # OpenSubtitles and sub_sync.fit 0.03s a row. The rows come in the
+    # search's order (OpenSubtitles first, then the release-name rank), so
+    # its four extended rows are among the first twelve and the pass stops
+    # there (FIT_ENOUGH) - about four seconds on three workers. SubDL
+    # gives out a number of downloads a day (subtitles._REFUSED_UNTIL), so
+    # it is asked for FIT_SOURCE_CAP rows at most, and every file fetched
+    # is kept for the pick that follows (subtitles._FETCHED).
+    FIT_WORKERS = 3
+    FIT_MAX_ROWS = 20
+    FIT_ENOUGH = 3
+    FIT_SOURCE_CAP = {"SubDL": 3}
+    # How long a torrent still arriving may take to bring its index in
+    # before the pass gives up and the first row is loaded as before.
+    FIT_REF_WAIT_S = 20.0
+    FIT_BUDGET_S = 40.0
+    # A loaded row that fits stays unless another fits this much better.
+    FIT_BETTER = 0.1
+
+    def _reset_sub_fit(self):
+        """A new episode: nothing measured, nothing picked."""
+        self._fit_token = getattr(self, "_fit_token", 0) + 1
+        self._sub_fit = {}
+        self._fit_media = ""
+        self._fit_done = False
+        self._fit_pick_url = ""
+        self._sub_hand_pick = False
+        self._sub_row = None
+
+    def _fit_of(self, item):
+        """The fit pass's verdict on one row, or None if not measured."""
+        if subtitles_module is None or not self._sub_fit:
+            return None
+        return self._sub_fit.get(
+            subtitles_module.row_identity((item or {}).get("url")))
+
+    def _fit_sorted(self, items):
+        """The rows made for this file first (best first), then the rows
+        not measured, then those timed for another version - each group
+        in the search's own order."""
+        def key(pair):
+            index, item = pair
+            verdict = self._fit_of(item)
+            if verdict is None:
+                return (1, 0.0, index)
+            if verdict.get("fits"):
+                return (0, -float(verdict.get("share") or 0.0), index)
+            return (2, 0.0, index)
+        return [item for _index, item in sorted(enumerate(items), key=key)]
+
+    def _renumber_arabic(self):
+        """Name the Arabic rows 1, 2, 3... in the order the list draws
+        them, across sources ("Arabic 1 OpenSubtitles", "Arabic 2 SubDL").
+
+        His ask, 13 December 2026, once the rows made for the file went
+        to the top: "make them appear named as from 1 not from their
+        original numbers, to make it clear!" - the list read Arabic 8,
+        11, 7, 10, 12. Other languages keep _name_subtitles' numbering.
+
+        The name is the row's identity on screen (the highlight compares
+        it with _subtitle_label), so the row that is loaded or loading
+        keeps its highlight under its new number: matched by its file
+        (row_identity), never by its old name."""
+        if subtitles_module is None:
+            return
+        rows = self._fit_sorted([s for s in self._subtitles
+                                 if subtitles_module.is_arabic_code(s.get("lang"))])
+        row, provider = getattr(self, "_sub_row", None) or (None, None)
+        mine = subtitles_module.row_identity((row or {}).get("url")) \
+            if row is not None and not provider else ""
+        for number, item in enumerate(rows, start=1):
+            old = item.get("display_name")
+            item["display_name"] = (f"{item.get('language_name') or 'Arabic'} "
+                                    f"{number} {item.get('source') or 'Unknown'}")
+            if mine and subtitles_module.row_identity(item.get("url")) == mine:
+                if self._subtitle_label in (old, row.get("display_name")):
+                    self._subtitle_label = item["display_name"]
+                row["display_name"] = item["display_name"]
+
+    def _maybe_start_fit(self):
+        """Measure this episode's Arabic rows against the file on screen,
+        once per file. Asked when the search finishes and when the source
+        changes; does nothing until both a search and a file are there."""
+        if self._closing or subtitles_module is None \
+                or not self._subs_search_done:
+            return
+        media = self._sync_media()
+        if not media or media == self._fit_media:
+            return
+        rows = [s for s in self._subtitles
+                if subtitles_module.is_arabic_code(s.get("lang"))]
+        if not rows:
+            return
+        self._fit_token += 1
+        self._fit_media = media
+        self._sub_fit = {}
+        self._fit_done = False
+        playing = str(getattr(self, "_playing_path", "") or "")
+        finished = bool(playing) and "://" not in playing
+        current = (self._sub_row or (None, None))[0]
+        self._spawn(self._sub_fit_worker, rows, current, media, finished,
+                    self._run, self._fit_token)
+
+    def _fit_order(self, rows, current):
+        """Which rows to measure, in order: the one on screen first (so it
+        is known whether it fits), then the search's order, within the
+        caps."""
+        # By the file, not the dict: the row on screen was picked from an
+        # earlier batch of the search, so it is an equal copy, not the
+        # list's own object. Kept apart by `is`, it was measured twice and
+        # counted twice towards FIT_ENOUGH - the frozen build's pass on
+        # the Hobbit stopped at 9 rows and never measured rows 10 and 11,
+        # both made for that cut (13 December 2026).
+        mine = subtitles_module.row_identity((current or {}).get("url")) \
+            if current is not None else None
+        ordered = sorted(rows, key=lambda r: subtitles_module.row_identity(
+            r.get("url")) != mine)
+        picked, per_source = [], {}
+        for row in ordered:
+            if len(picked) >= self.FIT_MAX_ROWS:
+                break
+            cached = subtitles_module.cached_text(row) is not None
+            if not cached and subtitles_module.refused(row.get("url")):
+                continue
+            source = str(row.get("source") or "")
+            cap = self.FIT_SOURCE_CAP.get(source)
+            if cap is not None and not cached:
+                if per_source.get(source, 0) >= cap:
+                    continue
+                per_source[source] = per_source.get(source, 0) + 1
+            picked.append(row)
+        return picked
+
+    def _fit_stale(self, run, token):
+        return self._closing or run != self._run or token != self._fit_token
+
+    def _sub_fit_worker(self, rows, current, media, finished, run, token):
+        """Never raises; always reports - an empty answer when there is
+        nothing to measure against - so the auto pick is never left
+        waiting on a pass that died."""
+        results = {}
+        began = time.monotonic()
+        measured = 0
+        try:
+            stop = began + self.FIT_REF_WAIT_S
+            while True:
+                refs = sub_sync.reference_lines(media, finished=finished)
+                if refs or finished or sub_sync.is_remote(media) \
+                        or time.monotonic() >= stop:
+                    break
+                if self._fit_stale(run, token):
+                    return
+                time.sleep(self.SUB_SYNC_POLL_S)
+            prepared = sub_sync.prepare(refs)
+            if prepared:
+                order = self._fit_order(rows, current)
+
+                def one(row):
+                    try:
+                        text = subtitles_module.fetch(
+                            row, net.deadline_in(SUBTITLE_BUDGET_S), polite=True)
+                        if not text:
+                            return row, None
+                        return row, sub_sync.fit(subtitles_module.parse(text),
+                                                 prepared)
+                    except Exception:
+                        logs.exception("subtitle fit: one row failed")
+                        return row, None
+
+                fits = 0
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(self.FIT_WORKERS) as pool:
+                    for start in range(0, len(order), self.FIT_WORKERS):
+                        if self._fit_stale(run, token):
+                            return
+                        if fits >= self.FIT_ENOUGH \
+                                or time.monotonic() - began > self.FIT_BUDGET_S:
+                            break
+                        batch = order[start:start + self.FIT_WORKERS]
+                        for row, verdict in pool.map(one, batch):
+                            key = subtitles_module.row_identity(row.get("url"))
+                            if verdict is None or key in results:
+                                continue
+                            measured += 1
+                            fits += bool(verdict.get("fits"))
+                            verdict["name"] = (row.get("display_name")
+                                               or row.get("release") or "?")
+                            results[key] = verdict
+            made = sorted((v for v in results.values() if v.get("fits")),
+                          key=lambda v: -v["share"])
+            logs.info(
+                f"subtitle fit: {measured} of {len(rows)} Arabic rows measured "
+                f"on {sub_sync.file_name(media)} in "
+                f"{time.monotonic() - began:.1f}s - "
+                + (f"{len(made)} made for it ("
+                   + ", ".join(f"{v['name']} {v['share']:.0%}" for v in made[:5])
+                   + ")" if made else
+                   "none made for it" if prepared else "no text track to measure by"))
+        except Exception:
+            logs.exception("subtitle fit: the worker failed")
+        if not self._fit_stale(run, token):
+            self._work.sub_fit.emit(results, run, token, media)
+
+    def _on_sub_fit(self, results, run, token, media):
+        if self._fit_stale(run, token) or media != self._sync_media():
+            return
+        self._sub_fit = dict(results or {})
+        self._fit_done = True
+        self._renumber_arabic()
+        if self._panel is not None and getattr(self._panel, "kind", "") == "subs":
+            self._open_subtitle_panel(rebuild=True)
+        self._auto_fit_pick()
+
+    def _auto_fit_pick(self):
+        """Load the row made for this file, when nothing of his stands in
+        the way. True when a pick was started.
+
+        Stands aside for: a pick of his own or Off (this episode), any
+        track inside the file being on (his remembered embedded pick, or
+        the file's own Arabic, which _auto_select_arabic_track takes), an
+        AI translation, a file off his disk. A row already loaded stays
+        when it fits too. With nothing loaded and nothing measured to fit,
+        the list's first Arabic row is loaded - his first ask of this
+        pass: Arabic when the file has none of its own."""
+        if self._closing or self._sub_hand_pick or not self._fit_done \
+                or subtitles_module is None:
+            return False
+        muxed = self._muxed_subs()
+        if any(t.get("selected") for t in muxed) or any(
+                subtitles_module.is_arabic_code(t.get("lang")) for t in muxed):
+            return False
+        current, provider = self._sub_row or (None, None)
+        if provider or (current or {}).get("local_path"):
+            return False
+        dead = getattr(self, "_sub_auto_failed", set())
+        ranked = self._fit_sorted(
+            [s for s in self._subtitles
+             if subtitles_module.is_arabic_code(s.get("lang"))
+             and str(s.get("url") or "") not in dead])
+        if not ranked:
+            return False
+        best = ranked[0] if (self._fit_of(ranked[0]) or {}).get("fits") else None
+        if current is not None:
+            if best is None:
+                return False            # nothing known to be better
+            if subtitles_module.row_identity(current.get("url")) == \
+                    subtitles_module.row_identity(best.get("url")):
+                return False
+            mine = self._fit_of(current) or {}
+            if mine.get("fits") and mine.get("share", 0.0) >= \
+                    self._fit_of(best)["share"] - self.FIT_BETTER:
+                return False
+        target = best or ranked[0]
+        verdict = self._fit_of(target) or {}
+        name = target.get("display_name") or target.get("release") or "Subtitle"
+        was = (current or {}).get("display_name") or "nothing"
+        logs.info(f"subtitle fit: auto-picking {name} "
+                  + (f"(made for this video, {verdict['share']:.0%})" if best
+                     else "(nothing measured to fit; the list's first)")
+                  + f" - was {was}")
+        self._fit_pick_url = str(target.get("url") or "")
+        self._pick_subtitle(
+            target, label=name, automatic=True,
+            toast_text=("Switching to a Subtitle Made for This Video..."
+                        if current is not None and best else "Loading Subtitle..."))
+        return True
 
     def _external_sub_state(self, path):
         """Has mpv taken the file handed to sub-add?
@@ -7383,6 +7832,11 @@ class PlayerPage(GlassPage):
             self._pending_sub_choice = None
             logs.warning(f"subtitle: the remembered pick failed ({message}); "
                          f"trying the next match")
+            self._sub_row = None
+            # A row the fit pass chose: the next row made for this file
+            # before the remembered one (which may be timed for another).
+            if failed_url == self._fit_pick_url and self._auto_fit_pick():
+                return
             self._auto_apply_subtitle()
             if self._sub_auto_done:
                 return      # a replacement is loading; its toast owns the box
@@ -9671,6 +10125,10 @@ class PlayerPage(GlassPage):
             # be read out of the file mpv is actually playing, and
             # only when that is a local one - _embedded_feedstock.
             self._playing_path = str(value or "")
+            # Another source is another cut, maybe: its rows are
+            # measured again (a no-op while the search is running, or
+            # when the file is the one already measured).
+            self._maybe_start_fit()
         elif name == "duration" and value:
             self._duration = float(value)
             self.seek_bar.set_duration(self._duration)
@@ -10181,7 +10639,14 @@ class PlayerPage(GlassPage):
         heard = self._mpv_number("audio-pts")
         if shown is not None and heard is not None:
             gap = shown - heard
-            if abs(gap) > SYNC_PROBE_GAP_S:
+            elapsed = time.monotonic() - self._sync_probe_at
+            if abs(gap) > video_backend.plausible_runaway_gap(elapsed):
+                if not getattr(self, "_sync_probe_stale_said", False):
+                    self._sync_probe_stale_said = True
+                    logs.info(f"player sync: picture {gap:+.1f}s from a sound "
+                              f"clock that has not caught up {into} - not a "
+                              f"runaway, still listening")
+            elif abs(gap) > SYNC_PROBE_GAP_S:
                 self._fall_back_to_audio_sync(
                     f"picture {gap * 1000:+.0f}ms from its sound {into}")
                 return
@@ -10208,6 +10673,14 @@ class PlayerPage(GlassPage):
             # (No estimate at all means mpv never engaged display sync, and
             # the avsync watch is what is left to judge it.)
             self._sync_probe.stop()
+            # Said, so his log proves the mode he watched in: on 13
+            # December 2026 the only evidence the smooth mode was back was
+            # the absence of a line.
+            logs.info(f"player sync: {self._mpv_text('video-sync', 'N/A')} held "
+                      f"- display {estimate or 0:.2f}Hz estimated against "
+                      f"{nominal or 0:.0f}Hz, vsync-ratio "
+                      f"{self._mpv_text('vsync-ratio', 'N/A')}, video "
+                      f"{self._mpv_text('container-fps', 'N/A')}fps")
 
     def _fall_back_to_audio_sync(self, why):
         """Put this core in video-sync=audio for good, remember it for
@@ -10642,6 +11115,14 @@ class PlayerPage(GlassPage):
                 # should not be a guess.
                 if item.get("translated"):
                     parts.insert(0, "auto-translated")
+                # What the fit pass found (_sub_fit_worker): the rows
+                # timed for the file on screen say so, and so do the ones
+                # timed for another cut - the sync retimes those, but not
+                # line for line.
+                verdict = self._fit_of(item)
+                if verdict is not None:
+                    parts.insert(0, "made for this video" if verdict.get("fits")
+                                 else "timed for another version")
                 on = label == self._subtitle_label and not muxed_on
                 panel.add_row(label, " · ".join(parts),
                               lambda checked=False, r=item:
@@ -10652,7 +11133,8 @@ class PlayerPage(GlassPage):
         if browsing == self._FROM_FILE:
             add_external(self._file_subs)
         elif browsing == "ar":
-            add_external([s for s in arabic if s not in self._file_subs])
+            add_external(self._fit_sorted(
+                [s for s in arabic if s not in self._file_subs]))
         elif browsing == self._MAKE_ARABIC:
             # **Every provider the owner has a key for, not just the
             # first** - four pasted keys once offered exactly one
@@ -10790,6 +11272,8 @@ class PlayerPage(GlassPage):
         # remembered pick would be re-applied on the very next episode
         # and the switch would look like it had done nothing.
         self._sub_auto_done = True
+        self._sub_hand_pick = True      # Off is his too: nothing auto loads over it
+        self._sub_row = None
         self._pending_sub_choice = None
         try:
             forget_subtitle_choice(self.entry)
@@ -10871,7 +11355,8 @@ class PlayerPage(GlassPage):
         if self._panel is not None and getattr(self._panel, "kind", "") == "subs":
             self._open_subtitle_panel(rebuild=True)
 
-    def _pick_subtitle(self, result, provider=None, label=None, automatic=False):
+    def _pick_subtitle(self, result, provider=None, label=None, automatic=False,
+                       toast_text="Loading Subtitle..."):
         """Load one subtitle, saying so until it has actually loaded.
 
         `provider` names the AI translator the picked row promised, and
@@ -10896,6 +11381,12 @@ class PlayerPage(GlassPage):
         # one re-opens it if the row turns out not to work (_on_failed).
         self._sub_auto_url = str((result or {}).get("url") or "") if automatic else ""
         self._sub_auto_done = True
+        # The row on screen (or on its way), which the fit pass weighs
+        # against the rows made for this file; and a pick of his own,
+        # which nothing automatic replaces (_auto_fit_pick).
+        self._sub_row = (result, provider)
+        if not automatic:
+            self._sub_hand_pick = True
         # Remembered only once it has actually loaded (_on_subtitle_file):
         # a row that turns out to be unfetchable, unparseable or refused
         # by a translator must not become the thing every future episode
@@ -10905,7 +11396,7 @@ class PlayerPage(GlassPage):
         self._sync_skip = self._keeps_own_delay(result)
         self._drop_sub_toast()
         self._sub_toast = show_toast(self._toast_anchor(),
-                                     "Loading Subtitle...", duration_ms=None)
+                                     toast_text, duration_ms=None)
         self._spawn(self._fetch_subtitle_worker, result, self._run,
                     provider, label)
 
@@ -11273,6 +11764,8 @@ class PlayerPage(GlassPage):
         """Select a muxed subtitle track *and* remember it - the two
         halves of what a person means by picking one."""
         self._sub_auto_done = True      # a hand pick owns this episode
+        self._sub_hand_pick = True
+        self._sub_row = None
         # **What was showing is no longer showing.** mpv's `sid` holds
         # one value, so selecting a track inside the file replaces
         # whatever downloaded subtitle was loaded - and `_subtitle_label`

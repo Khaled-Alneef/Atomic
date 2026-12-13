@@ -27,6 +27,7 @@ as a clear message with a fix in it, not a traceback on a black screen.
 """
 
 import os
+import re
 import sys
 import threading
 
@@ -137,13 +138,52 @@ def _machine() -> str:
     return os.environ.get("COMPUTERNAME") or "this machine"
 
 
+# How fast a real runaway's gap can grow, against the time since the
+# switch to display-resample - the note beside player.SYNC_PROBE_GAP_S
+# has the measurements. Here so the probe and the verdict check below agree.
+RUNAWAY_RATE_MAX = 20.0
+RUNAWAY_GAP_FLOOR_S = 0.25
+_VERDICT_GAP = re.compile(r"picture ([+-]?\d+)ms from its sound (\d+)ms into")
+
+
+def plausible_runaway_gap(elapsed_s: float) -> float:
+    """The largest picture-to-sound gap a runaway could have built in
+    `elapsed_s`. Anything over it is a sound clock that has not caught
+    up with a seek (a resume seat), not a picture running fast."""
+    return RUNAWAY_GAP_FLOOR_S + RUNAWAY_RATE_MAX * max(0.0, float(elapsed_s))
+
+
+def _false_verdict(record) -> bool:
+    """A verdict the probe wrote off a stale clock, before 13 December
+    2026 taught it to tell one. His: "picture +1327202ms from its sound
+    60ms into display-resample" - 1327s in 60ms is a resume seat."""
+    match = _VERDICT_GAP.search(str((record or {}).get("detail") or ""))
+    if not match:
+        return False
+    gap_s, into_s = abs(int(match[1])) / 1000.0, int(match[2]) / 1000.0
+    return gap_s > plausible_runaway_gap(into_s)
+
+
 def audio_sync_remembered() -> bool:
     global _sync_verdict
     if _sync_verdict is None:
         try:
             from . import storage
             data = storage.load(SYNC_VERDICT_FILE, {})
-            _sync_verdict = bool((data.get(_machine()) or {}).get("audio"))
+            record = data.get(_machine()) or {}
+            if record.get("audio") and _false_verdict(record):
+                # Retire it, so this machine goes back to display-resample
+                # and the probe - which now ignores a stale clock - judges
+                # it again on the next open.
+                from . import logs
+                logs.info("player sync: dropped this machine's video-sync=audio "
+                          f"verdict of {record.get('at')} - it was read off a "
+                          f"sound clock that had not caught up with a seek "
+                          f"({record.get('detail', '')[:60]})")
+                data.pop(_machine(), None)
+                storage.save(SYNC_VERDICT_FILE, data)
+                record = {}
+            _sync_verdict = bool(record.get("audio"))
         except Exception:
             _sync_verdict = False
         if _sync_verdict:

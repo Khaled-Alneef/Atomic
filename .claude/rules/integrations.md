@@ -1729,3 +1729,40 @@ right-click menu (`web_pages._collection_menu`: the five statuses and a red
 Remove, `unsave`/`resave` keeping its place for the undo). `saved_status`
 honours it and moves it only as a title's moves: Plan to Watch -> Watching
 once a film is watched, Watching/Plan to Watch -> Completed past the last.
+
+## Outside subtitles are measured against the file, and the fitting rows lead (13 December 2026)
+
+His reports: Arabic early/late with no auto delay (Family Guy S13E09), then
+"why is only Opensubtitles 7 timed correctly?? on the Hobbit!", then "auto pick
+also list first! both!". What is in place, all in `sub_sync`/`player`:
+
+- **A link is measured where it is.** `remote_file.RangeFile` reads a debrid
+  link's head and index by ranged GETs (2-4 requests, under 650KB); mpv's path
+  for one is `atomicd://<base64>` (`player_seekable_stream_patch.decode_direct_uri`).
+  His log of 11-13 December: 18 of 29 outside subtitles had gone unmeasured as
+  "no file on this disk". MP4 text tracks come from `mp4_subs` (788/788 lines
+  equal to ffprobe's). `sub_sync.reference_lines` is cached for a link or a
+  finished file.
+- **One delay, or parts.** `measure()` scores line overlap plus start agreement
+  and returns `synced` (one delay), `segments` (a monotone piecewise retime -
+  a broadcast's ad breaks, a theatrical file on an extended cut) or
+  `other-cut`. Ground truth on the Hobbit (shared translations across cuts):
+  80-93% of retimed lines land within 0.5s; the rest are where the English has
+  nothing (Orc speech) and at part edges. A row made for the cut beats any
+  retime, which is why the next point exists.
+- **The voice.** `speech_sync` (pure Python - numpy is not in the build)
+  corrects when the file's own English is itself off from speech: FG S13E09's
+  English leads the voices by ~0.5s. Once per file, not on a torrent still
+  arriving.
+- **The fit pass.** After the search, the Arabic rows are downloaded and judged
+  by `sub_sync.fit` (peaks + agreement, 0.03s a row against measure()'s
+  0.5-0.8s, same verdict on 27 of 28 Hobbit rows; the 28th, a trailer, is
+  refused by the span test). Names do not tell: Hobbit row 5 is named EXTENDED
+  and is theatrical-timed, row 10 "Bluray-2160p" is extended-timed. Fitting
+  rows are listed first and numbered from 1, the best is auto-picked unless a
+  hand pick, Off, an on muxed track, an AI translation or a browsed file stands.
+- **SubDL counts downloads per day** and answers 429 with Retry-After to the
+  next midnight UTC (a test pass exhausted it). `subtitles.fetch` keeps every
+  file per session and remembers a 429 per host; the fit pass asks SubDL for 3
+  rows at most and never after a refusal. Do not widen that without a quota
+  measurement.
