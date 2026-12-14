@@ -607,6 +607,61 @@ def _as_lines(subtitle):
     return sorted((s, max(e, s + 0.1)) for s, e in out)
 
 
+# **Signs and karaoke are not lines anybody says** (14 December 2026).
+# His report: "the subtitles was good, but the auto timing ruined it",
+# on Taisho Otome Fairy Tale 09, the Chihiro Blu-ray. That file's one
+# English track is 12,335 events, 5,351 cue points in the index: 7,670
+# "Sign" and 3,640 "InsertR" against 234 "Dialogue". The Athbul-Khayal
+# Arabic row is the same shape, 6,520 cues of which 297 are "Default"
+# (OP/ED karaoke a syllable a line). Two dense sets overlap at any shift,
+# so chance read 61% and a song lined up with a song four minutes away
+# scored 95%: measure() applied -242.00s, fit() called the row "made for
+# this video" and auto-picked it over his Crunchyroll row, which it
+# called another cut (50% against chance 51%). The dialogue alone says
+# -1.1s for the Crunchyroll row and -7.1s for Athbul-Khayal.
+#
+# The index carries times, not styles, so the bursts are told by time:
+# a line is spoken if at most BURST_NEIGHBOURS other lines start within
+# BURST_WINDOW_S of it. On the Chihiro index that keeps 275 of 5,351 -
+# 235 of its 244 dialogue starts and 40 of 5,107 others (scratch
+# h_thin.py). The same rule on both sides of the comparison. A set it
+# would barely thin - an ordinary dialogue track - is left exactly as it
+# was (DENSE_KEEP), so nothing measured before this changes - checked
+# over every cached file's tracks (30 of 37 untouched; the 7 thinned are
+# Taisho Blu-ray typesets) and every Arabic file on disk (32 of 32
+# untouched). The EMBER Blu-ray of the same show, episodes 3, 7 and 9:
+# Crunchyroll -1.11s every time (other-cut before), Athbul-Khayal -7.1s
+# every time (-242.00s on 9 before).
+#
+# **It was also the freeze he saw while the timing ran.** measure() is
+# pure Python on a worker thread and holds the interpreter lock, so every
+# Qt call the UI thread makes waits on it: in his log each measurement of
+# the 6,520-line row came with a 4.4-8.4s "ui stall" (the Subtitles
+# panel's rebuild, the save of player_state.json). Measured beside it
+# (scratch h_gil.py): a panel rebuild plus that save, 0.01s alone, took
+# 1.3-1.8s beside the old measure() (3.9s) and 0.17s beside this one
+# (0.19s). fit() on the same row 1.89s -> 0.01s.
+BURST_WINDOW_S = 1.0
+BURST_NEIGHBOURS = 1
+DENSE_KEEP = 0.6
+
+
+def _spoken(lines):
+    """`lines` without its sign and karaoke bursts - or as it was, when
+    it has none worth the name."""
+    lines = sorted(lines)
+    starts = [s for s, _e in lines]
+    kept = []
+    for index, (start, end) in enumerate(lines):
+        low = bisect.bisect_left(starts, start - BURST_WINDOW_S)
+        high = bisect.bisect_right(starts, start + BURST_WINDOW_S)
+        if high - low - 1 <= BURST_NEIGHBOURS:
+            kept.append((start, end))
+    if len(kept) >= DENSE_KEEP * len(lines):
+        return lines
+    return kept
+
+
 def measure(subtitle, media_path, finished=False):
     """What to do with this subtitle on this file.
 
@@ -623,7 +678,7 @@ def measure(subtitle, media_path, finished=False):
     Every track is tried, the one the subtitle fits best kept. Never
     raises."""
     try:
-        lines = _as_lines(subtitle)
+        lines = _spoken(_as_lines(subtitle))
         if len(lines) < MIN_MATCHES:
             return {"verdict": "no-reference", "reason": "too few lines"}
         refs = reference_lines(media_path, finished=finished)
@@ -631,11 +686,16 @@ def measure(subtitle, media_path, finished=False):
             return {"verdict": "no-reference", "reason": "no text track indexed"}
         best = None
         for track, ref_lines in refs.items():
-            reference = _Lines(ref_lines)
+            reference = _Lines(_spoken(ref_lines))
+            if len(reference.starts) < MIN_MATCHES:
+                continue
             shift, score = single(lines, reference)
             if best is None or score > best["score"]:
-                best = {"track": track, "reference": len(ref_lines),
+                best = {"track": track, "reference": len(reference.starts),
                         "shift": shift, "score": score, "_ref": reference}
+        if best is None:
+            return {"verdict": "no-reference",
+                    "reason": "the file's tracks hold signs and songs only"}
         reference = best.pop("_ref")
         span = lines[-1][1] - lines[0][0]
         ref_span = reference.starts[-1] - reference.starts[0]
@@ -693,8 +753,10 @@ FIT_PEAKS = 3
 
 def prepare(refs):
     """[(track, _Lines)] for fit(), built once per file."""
-    return [(track, _Lines(lines)) for track, lines in (refs or {}).items()
-            if lines]
+    prepared = [(track, _Lines(_spoken(lines))) for track, lines in
+                (refs or {}).items() if lines]
+    return [(track, ref) for track, ref in prepared
+            if len(ref.starts) >= MIN_MATCHES]
 
 
 def fit(subtitle, prepared):
@@ -702,7 +764,7 @@ def fit(subtitle, prepared):
     `{fits, share, chance, shift, track}`, or None with too few lines.
     `fits` is the test measure() gives one delay (AGREE_MIN,
     AGREE_OVER_CHANCE, MIN_SPAN_SHARE)."""
-    lines = _as_lines(subtitle)
+    lines = _spoken(_as_lines(subtitle))
     if len(lines) < MIN_MATCHES or not prepared:
         return None
     best = None
