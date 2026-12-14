@@ -1067,7 +1067,7 @@ SUB_PREF_FIELD = "sub_prefs"
 
 
 def save_sub_prefs(entry, season, episode, delay, size, pos_offset,
-                   choice=None):
+                   choice=None, synced=False):
     """Remember the levers for one episode, and optionally which
     subtitle was showing. Never raises.
 
@@ -1090,6 +1090,10 @@ def save_sub_prefs(entry, season, episode, delay, size, pos_offset,
                        "pos_offset": int(pos_offset or 0)})
         if choice:
             stored["choice"] = dict(choice)
+        if synced:
+            # The delay the sync set, so a later open can tell it from one
+            # he set by hand (PlayerPage._keeps_own_delay).
+            stored["sync_delay"] = stored["delay"]
         _put_record(keys[0], {
             "entry_id": entry_identities(entry)[0],
             "season": season, "episode": episode,
@@ -4089,6 +4093,9 @@ class PlayerPage(GlassPage):
         self._sync_token = 0
         self._sync_skip = False
         self._delay_edits = 0
+        # The delay the sync last set, while it is still the one showing:
+        # it belongs to the subtitle it was measured for (_drop_sync_delay).
+        self._sync_set_delay = None
         self._sub_size = SUB_SIZE_DEFAULT
         # The Font row's family, "" for Default - Settings, not the
         # episode record (see app_settings.get_subtitle_font).
@@ -7277,15 +7284,36 @@ class PlayerPage(GlassPage):
     # (_index_pieces), so this is a backstop, not the usual wait.
     SUB_SYNC_WAIT_S = 120.0
     SUB_SYNC_POLL_S = 4.0
+    # A stored delay at least this long, with no mark saying the sync set
+    # it, is taken as the sync's (_keeps_own_delay). The longest real
+    # shift measured is Silicon Valley S04E08's 50.2s; his own nudges are
+    # tenths of a second.
+    HAND_DELAY_MAX_S = 60.0
 
     def _keeps_own_delay(self, result):
         """Whether this pick is the one this episode was last watched
-        with *and* a delay was set for it - his or an earlier sync's.
+        with *and* he set a delay for it himself (a sync's own is measured
+        again - see the note below).
         That delay stands; measuring again would overwrite a correction
         he may have made by hand on top of the sync."""
         try:
             stored = load_sub_prefs(self.entry, self.season, self.episode) or {}
-            if abs(float(stored.get("delay") or 0.0)) < 0.05:
+            delay = float(stored.get("delay") or 0.0)
+            if abs(delay) < 0.05:
+                return False
+            # **Only his own delay stands** (14 December 2026). The sync
+            # applied -242.00s to Taisho Otome Fairy Tale 09 against a
+            # signs track (sub_sync._spoken), saved it, and this check then
+            # kept it on every later open as "a delay already set for this
+            # subtitle" - the wrong answer frozen in. A delay the sync set
+            # and he has not touched since is measured again; a record from
+            # before the marker counts as the sync's when it is minutes
+            # long, which no press of a 0.1s stepper reaches.
+            synced = stored.get("sync_delay")
+            if synced is not None:
+                if abs(delay - float(synced)) < 0.05:
+                    return False
+            elif abs(delay) >= self.HAND_DELAY_MAX_S:
                 return False
             choice = stored.get("choice") or {}
             local = str((result or {}).get("local_path") or "")
@@ -7447,9 +7475,10 @@ class PlayerPage(GlassPage):
         if verdict == "speech":
             fix = float(result.get("shift") or 0.0)
             self._sub_delay = round(self._sub_delay + fix, 2)
+            self._sync_set_delay = self._sub_delay
             self._apply_sub_delay()
             self._update_stepper("set_delay_text", self._delay_text())
-            self._remember_sub_prefs()
+            self._remember_sub_prefs(synced=True)
             show_toast(self._toast_anchor(),
                        f"Subtitle Timing Matched to the Voice ({fix:+.1f}s)")
             return
@@ -7457,6 +7486,10 @@ class PlayerPage(GlassPage):
             logs.info("subtitle sync: kept the delay already set for this "
                       f"subtitle ({self._sub_delay:+.2f}s)")
             return
+        if verdict != "synced":
+            # Whatever the sync set before was measured for another
+            # subtitle; nothing says it fits this one.
+            self._drop_sync_delay(f"this subtitle measured {verdict}")
         if verdict == "other-cut":
             show_toast(self._toast_anchor(),
                        "This Subtitle Is Timed for Another Version")
@@ -7467,12 +7500,35 @@ class PlayerPage(GlassPage):
         if abs(shift - self._sub_delay) < 0.05:
             return              # already where it belongs
         self._sub_delay = round(shift, 2)
+        self._sync_set_delay = self._sub_delay
         self._apply_sub_delay()
         self._update_stepper("set_delay_text", self._delay_text())
-        self._remember_sub_prefs()
+        self._remember_sub_prefs(synced=True)
         if shift:
             show_toast(self._toast_anchor(),
                        f"Subtitle Timing Matched to This Video ({shift:+.1f}s)")
+
+    def _drop_sync_delay(self, why):
+        """Put a delay the sync set back to 0, unless he has moved it since.
+
+        **A measured delay is that subtitle's, not the episode's** (14
+        December 2026). His Taisho Otome Fairy Tale 09: the sync set
+        -242.00s for the Athbul-Khayal row, he went back to the
+        Crunchyroll row that had been right - measured "another version",
+        so nothing was set and the -242s stayed on it - and then to the
+        file's own English, which carried it too, and was saved with it.
+        The file's own tracks are on the file's clock by definition, and an
+        outside subtitle the sync could not place has no measured delay."""
+        synced, self._sync_set_delay = self._sync_set_delay, None
+        if synced is None or abs(self._sub_delay - synced) >= 0.05 \
+                or abs(self._sub_delay) < 0.05:
+            return
+        logs.info(f"subtitle sync: the {self._sub_delay:+.2f}s it set before "
+                  f"is dropped - {why}")
+        self._sub_delay = 0.0
+        self._apply_sub_delay()
+        self._update_stepper("set_delay_text", self._delay_text())
+        self._remember_sub_prefs()
 
     def _apply_sub_segments(self, result, run):
         """Swap the loaded subtitle for its retimed copy and zero the
@@ -7498,6 +7554,7 @@ class PlayerPage(GlassPage):
         except Exception:
             logs.exception("subtitle sync: could not remove the untimed copy")
         self._sub_delay = 0.0
+        self._sync_set_delay = None
         self._on_subtitle_file(new_path, getattr(self, "_subtitle_label", "")
                                or "Subtitle", run, quiet=True)
         self._update_stepper("set_delay_text", self._delay_text())
@@ -11487,6 +11544,10 @@ class PlayerPage(GlassPage):
             return
         try:
             self._sub_delay = round(float(stored.get("delay") or 0.0), 2)
+            synced = stored.get("sync_delay")
+            if (synced is not None and abs(self._sub_delay - float(synced)) < 0.05) \
+                    or (synced is None and abs(self._sub_delay) >= self.HAND_DELAY_MAX_S):
+                self._sync_set_delay = self._sub_delay   # the sync's, not his
             size = int(stored.get("size") or SUB_SIZE_DEFAULT)
             self._sub_size = max(SUB_SIZE_MIN, min(SUB_SIZE_MAX, size))
             offset = int(stored.get("pos_offset") or 0)
@@ -11495,7 +11556,7 @@ class PlayerPage(GlassPage):
         except (TypeError, ValueError):
             logs.exception("Stored subtitle preferences were unreadable")
 
-    def _remember_sub_prefs(self):
+    def _remember_sub_prefs(self, synced=False):
         """Write the three levers onto this episode's record.
 
         On every nudge rather than on close: the player can be killed,
@@ -11507,7 +11568,8 @@ class PlayerPage(GlassPage):
         if self._closing:
             return
         save_sub_prefs(self.entry, self.season, self.episode,
-                       self._sub_delay, self._sub_size, self._sub_pos_offset)
+                       self._sub_delay, self._sub_size, self._sub_pos_offset,
+                       synced=synced)
 
     def _apply_sub_delay(self):
         """Push the delay onto every subtitle mpv is showing.
@@ -11846,6 +11908,8 @@ class PlayerPage(GlassPage):
         # the *old* row until the panel was closed and reopened (the
         # owner's report). mpv's own answer still lands in _on_property,
         # which refreshes the panel again if it disagrees.
+        if prop == "sid" and track is not None and not track.get("external"):
+            self._drop_sync_delay("the file's own track is on its clock")
         kind = "audio" if prop == "aid" else "sub"
         picked = None if track is None else track.get("id")
         for entry in self._tracks:

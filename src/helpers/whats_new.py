@@ -30,6 +30,18 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.44": [
+        "Subtitle timing no longer goes wrong on Blu-ray anime whose own "
+        "English track is full of signs and song lyrics: the Arabic is "
+        "now lined up against the spoken lines only, so a subtitle that "
+        "was right is no longer thrown minutes off or swapped for "
+        "another one.",
+        "The player no longer freezes for seconds while a subtitle's "
+        "timing is being checked.",
+        "A timing the app set for one subtitle no longer sticks to the "
+        "next subtitle or to the video's own tracks; a delay you set by "
+        "hand is still kept.",
+    ],
     "3.43": [
         "Arabic subtitles made for the version you are playing are found "
         "for you: the list shows them first, marked \"made for this "
