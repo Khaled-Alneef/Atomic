@@ -89,8 +89,8 @@ SHORTCUTS = (
         ("Up / Down", "Volume"),
         ("M", "Mute"),
         # Ctrl+N / Ctrl+P, the owner, 19 October 2026: "as it really works
-        # in the video player". player.keyPressEvent matches the key and
-        # not its modifiers, so plain N / P still work too.
+        # in the video player". Plain N / P do nothing there since 15
+        # December 2026, his word (player.keyPressEvent).
         ("Ctrl+N / Ctrl+P", "Next / previous episode"),
         ("F", "Full screen"),
         # Same key, same idea, on all three surfaces that can be showing

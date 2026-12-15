@@ -30,6 +30,24 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.45": [
+        "Subtitle lines that scroll across the screen now glide instead of "
+        "jumping and doubling: they are redrawn at your screen's own "
+        "refresh rate, and the video itself is untouched.",
+        "Video motion could be locked to a less even mode by one skip in "
+        "the first second of playback. That no longer happens, and a wrong "
+        "lock already saved is dropped the next time you play something.",
+        "Subtitle timing no longer throws the opening and ending songs "
+        "minutes away when the subtitle translates them and the video's "
+        "own tracks do not, and it no longer accepts a subtitle made for "
+        "another film or episode by cutting it into many pieces.",
+        "The player and its Subtitles window no longer freeze while a "
+        "subtitle is being matched.",
+        "Windows inside the player close together with their rounded "
+        "corners, and messages are no longer cut off at the edge.",
+        "In the player, P and N alone do nothing now; Ctrl+P and Ctrl+N "
+        "change the episode.",
+    ],
     "3.44": [
         "Subtitle timing no longer goes wrong on Blu-ray anime whose own "
         "English track is full of signs and song lyrics: the Arabic is "
