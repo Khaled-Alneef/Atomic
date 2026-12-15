@@ -42,6 +42,7 @@ import tempfile
 import threading
 
 from helpers import logs
+from helpers.ui_first import ui_first
 
 WINDOW_S = 180.0
 WINDOW_AT = (0.25, 0.50, 0.75)
@@ -113,6 +114,7 @@ def _decode(source, start, length, channels):
             pass
 
 
+@ui_first
 def _onsets(samples, offset):
     frames = len(samples) // FRAME
     if frames * FRAME < RATE:
@@ -135,6 +137,7 @@ def _onsets(samples, offset):
     return found
 
 
+@ui_first
 def _window_shift(starts, onsets):
     """(shift, matched) sliding `starts` over `onsets` within +-SEARCH_S."""
     if len(onsets) < MIN_MATCHED:

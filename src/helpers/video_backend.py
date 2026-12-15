@@ -27,7 +27,6 @@ as a clear message with a fix in it, not a traceback on a black screen.
 """
 
 import os
-import re
 import sys
 import threading
 
@@ -138,30 +137,18 @@ def _machine() -> str:
     return os.environ.get("COMPUTERNAME") or "this machine"
 
 
-# How fast a real runaway's gap can grow, against the time since the
-# switch to display-resample - the note beside player.SYNC_PROBE_GAP_S
-# has the measurements. Here so the probe and the verdict check below agree.
-RUNAWAY_RATE_MAX = 20.0
-RUNAWAY_GAP_FLOOR_S = 0.25
-_VERDICT_GAP = re.compile(r"picture ([+-]?\d+)ms from its sound (\d+)ms into")
-
-
-def plausible_runaway_gap(elapsed_s: float) -> float:
-    """The largest picture-to-sound gap a runaway could have built in
-    `elapsed_s`. Anything over it is a sound clock that has not caught
-    up with a seek (a resume seat), not a picture running fast."""
-    return RUNAWAY_GAP_FLOOR_S + RUNAWAY_RATE_MAX * max(0.0, float(elapsed_s))
+# What a verdict has to have been judged by to be believed. The first two
+# written on his own paced 240Hz panel were both a seek the sound had not
+# caught up with ("+1327202ms 60ms into", 1 October; "+5792ms 840ms into", 13
+# December 2026), each read on every open after. Since 15 December the player
+# measures how fast the picture itself runs (PlayerPage._picture_runs), so a
+# verdict without this mark is dropped and the machine judged again at its
+# next open - which takes a machine that really does run away 0.15s.
+JUDGED_BY = "picture rate"
 
 
 def _false_verdict(record) -> bool:
-    """A verdict the probe wrote off a stale clock, before 13 December
-    2026 taught it to tell one. His: "picture +1327202ms from its sound
-    60ms into display-resample" - 1327s in 60ms is a resume seat."""
-    match = _VERDICT_GAP.search(str((record or {}).get("detail") or ""))
-    if not match:
-        return False
-    gap_s, into_s = abs(int(match[1])) / 1000.0, int(match[2]) / 1000.0
-    return gap_s > plausible_runaway_gap(into_s)
+    return (record or {}).get("judged_by") != JUDGED_BY
 
 
 def audio_sync_remembered() -> bool:
@@ -177,8 +164,8 @@ def audio_sync_remembered() -> bool:
                 # it again on the next open.
                 from . import logs
                 logs.info("player sync: dropped this machine's video-sync=audio "
-                          f"verdict of {record.get('at')} - it was read off a "
-                          f"sound clock that had not caught up with a seek "
+                          f"verdict of {record.get('at')} - it was judged by the "
+                          f"gap to the sound, not by how fast the picture ran "
                           f"({record.get('detail', '')[:60]})")
                 data.pop(_machine(), None)
                 storage.save(SYNC_VERDICT_FILE, data)
@@ -202,6 +189,7 @@ def remember_audio_sync(detail: str):
         from . import storage
         data = storage.load(SYNC_VERDICT_FILE, {})
         data[_machine()] = {"audio": True, "detail": detail,
+                            "judged_by": JUDGED_BY,
                             "at": time.strftime("%Y-%m-%d %H:%M:%S")}
         storage.save(SYNC_VERDICT_FILE, data)
     except Exception:

@@ -837,18 +837,33 @@ class Toast(QLabel):
         is why they floated in the middle of the page instead of sitting
         in the corner.
         """
-        self.adjustSize()
+        self.ensurePolished()
+        size = self.sizeHint()
         frame = window.geometry()
-        x = frame.x() + frame.width() - self.width() - margin
-        y = frame.y() + frame.height() - self.height() - margin
+        x = frame.x() + frame.width() - size.width() - margin
+        y = frame.y() + frame.height() - size.height() - margin
         # Clamped to the visible desktop so it can't end up off-screen if
         # the anchor window itself is partly outside it.
         screen = window.screen() or QApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
-            x = max(area.left(), min(x, area.right() - self.width()))
-            y = max(area.top(), min(y, area.bottom() - self.height()))
-        self.move(x, y)
+            x = max(area.left(), min(x, area.right() - size.width()))
+            y = max(area.top(), min(y, area.bottom() - size.height()))
+        # One step, not a resize and then a move: a longer message grew to
+        # the right from the old corner first, off the window's edge and
+        # 120px onto the next monitor (caught by the test rig's guard, 15
+        # December 2026).
+        self.setGeometry(x, y, size.width(), size.height())
+        # **Painted here, not on the next turn of the event loop.** His
+        # picture, 15 December 2026: "Loading Subtitle..." hard against
+        # the right edge of its box. The resize above reaches the screen
+        # at once and the repaint waited for the loop, so for as long as
+        # the caller kept the thread (the player rebuilds its Subtitles
+        # panel right after "Subtitle Loaded") the old message stood in
+        # the new message's box, cut off. Measured at his 1.3333: a 200px
+        # box holding the 221px picture, text 32px from the left and 11px
+        # from the right; 31 and 33 with this line, the thread still held.
+        self.repaint()
 
 
 def show_toast(anchor, text, duration_ms=2000):

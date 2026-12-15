@@ -72,7 +72,7 @@ from PyQt6.QtWidgets import (
 )
 
 from helpers import (skiptimes, app_settings, artwork, downloads, logs,
-                     mkv_subs, net, storage, sub_sync, theme, video_backend,
+                     mkv_subs, moving_text, net, storage, sub_sync, theme, video_backend,
                      watch_marks, window_chrome)
 from helpers import drawn_icons
 from helpers.widgets import (Card, GlassPage, GlyphButton, LogoProgress,
@@ -180,7 +180,16 @@ SYNC_PROBE_LIMIT_S = 1.0
 SYNC_PROBE_BAND = (0.8, 1.25)
 SYNC_PROBE_GAP_S = 0.25
 SYNC_PROBE_RATIO_MAX = 2.5
-# **A gap no runaway could have built is a stale clock** (13 December
+# What "running" is (_picture_runs): the picture over RUNAWAY_RATE times the
+# clock for SYNC_PROBE_WINDOW_S. Read off whole frames of 42ms, a right picture
+# can look 1.28x over that window; the slowest runaway seen was 2x. The save
+# tick's watch reads over seconds, where 1.3 is already clear. No real picture
+# moves PICTURE_STEP_MAX times the clock between two looks: that is a seek.
+RUNAWAY_RATE = 1.6
+RUNAWAY_RATE_SLOW = 1.3
+SYNC_PROBE_WINDOW_S = 0.15
+PICTURE_STEP_MAX = 40.0
+# **A gap alone is not a runaway** (13 December
 # 2026). His machine's verdict, written 1 October and read on every open
 # since: "picture +1327202ms from its sound 60ms into display-resample,
 # display 0Hz estimated". 1327s is a resume seat (22:07): for the first
@@ -188,9 +197,9 @@ SYNC_PROBE_RATIO_MAX = 2.5
 # before the seek, so time-pos - audio-pts is the seat itself, not a
 # picture running fast. An unpaced display measured 306-527ms of gap by
 # 83ms - about six times the elapsed time - and the friend's runaway 20.8s
-# of gap in 10s. So a gap over video_backend.plausible_runaway_gap (20x
-# the time since the switch, plus the threshold) is not judged at all,
-# and the probe keeps listening. That one false sample kept his 240Hz panel in
+# of gap in 10s. (Judged by the size of the gap until 15 December, when a
+# second false one got under it - see _picture_runs, which replaced it.)
+# That one false sample kept his 240Hz panel in
 # video-sync=audio for ten weeks - 13-15% of 23.976fps frames held 9 or
 # 11 refreshes instead of 10 (video_backend's count), which is his
 # "the motion is causing me dizziness" on Family Guy S13E09. The verdict
@@ -2050,6 +2059,41 @@ def _drop_layered(widget):
         pass
 
 
+def _hide_overlay(widget):
+    """Hide an overlay and its smooth corners in one step.
+
+    His report, 15 December 2026: "all windows inside the player lose their
+    drawn corners when closing them by clicking on their icon again". The
+    corners are windows of their own, and the box under them outlived them.
+    Sampled every 4ms on the frozen app over a playing episode: the box
+    without its corners for 12, 66, 12 and 149ms, four closes of four; hidden
+    here one after the other instead, a corner was left alone for a sample in
+    2 of 8. DeferWindowPos takes them all off together; Qt's own hide() then
+    only catches up with what Windows has done."""
+    corners = getattr(widget, "_atomic_corners", None)
+    if os.name == "nt" and corners is not None and widget.isVisible():
+        try:
+            user32 = ctypes.windll.user32
+            user32.BeginDeferWindowPos.restype = ctypes.c_void_p
+            user32.DeferWindowPos.restype = ctypes.c_void_p
+            user32.EndDeferWindowPos.argtypes = [ctypes.c_void_p]
+            # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | HIDEWINDOW
+            flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0080
+            every = [int(widget.winId()), *corners.piece_hwnds()]
+            batch = user32.BeginDeferWindowPos(len(every))
+            for hwnd in every:
+                if not batch:
+                    break
+                batch = user32.DeferWindowPos(
+                    ctypes.c_void_p(batch), ctypes.c_void_p(hwnd), None,
+                    0, 0, 0, 0, flags)
+            if batch:
+                user32.EndDeferWindowPos(batch)
+        except Exception:
+            logs.exception("An overlay and its corners could not be hidden together")
+    widget.hide()
+
+
 class _SmoothCorners(QObject):
     """The anti-aliased corners of one masked overlay (_round_overlay).
 
@@ -2104,12 +2148,27 @@ class _SmoothCorners(QObject):
         if kind == QEvent.Type.Show:
             QTimer.singleShot(0, self.refresh)
         elif kind == QEvent.Type.Hide:
+            self._uncover()
             for piece in self.pieces.values():
                 try:
                     piece.hide()
                 except RuntimeError:
                     pass
         return False
+
+    def _uncover(self):
+        """Take the hidden owner's pixels off the screen, now.
+
+        Windows keeps a hidden child's pixels up until what is under them
+        paints again. Measured (a real panel over a still surface, the UI
+        thread held): on screen 98ms after hide(), gone at the first sample
+        with this. See _hide_overlay for what it looked like."""
+        try:
+            parent = self.owner.parentWidget()
+            if parent is not None and parent.isVisible():
+                parent.repaint(self.owner.geometry())
+        except RuntimeError:
+            pass
 
     def release(self):
         """Take the pieces down now, for an owner being retired.
@@ -5954,7 +6013,7 @@ class PlayerPage(GlassPage):
         if self._episode_bar is None:
             return
         if self._episode_bar.isVisible():
-            self._episode_bar.hide()
+            _hide_overlay(self._episode_bar)
             self._wake_controls()
             return
         # Open on the season actually playing, wherever the panel was left.
@@ -6081,8 +6140,10 @@ class PlayerPage(GlassPage):
         for name in ("time-pos", "duration", "pause", "demuxer-cache-time",
                      "track-list", "volume", "mute", "speed", "core-idle",
                      "paused-for-cache", "cache-buffering-state", "path",
-                     "video-out-params", "osd-dimensions"):
+                     "video-out-params", "osd-dimensions",
+                     "sub-text/ass-full"):
             self.handle.observe_property(name, self._mpv_property)
+        self._scroll_frames = False         # a new core has no filter
         self.handle.register_event_callback(self._mpv_event)
         # **Whatever this episode was left set to, before any of the
         # three are pushed at mpv** - the owner's ask, 28 August 2026.
@@ -10050,6 +10111,9 @@ class PlayerPage(GlassPage):
             # A new picture size or a new surface (full screen, a resize).
             self._fit_letterbox()
             return
+        if name == "sub-text/ass-full":
+            self._on_subtitle_lines(value)
+            return
         if name == "time-pos" and value is not None:
             if not self._file_ready:
                 # A position from the file being *left*, not the one
@@ -10599,6 +10663,8 @@ class PlayerPage(GlassPage):
         lost = ((dropped or 0) - self._cadence_frames_lost[0]
                 + (delayed or 0) - self._cadence_frames_lost[1])
         self._cadence_frames_lost = (dropped or 0, delayed or 0)
+        if getattr(self, "_scroll_frames", False):
+            return      # a frame a refresh: one lost is 4-6ms, not 42
         bad = moved > CADENCE_FPS_DRIFT or lost >= CADENCE_LOST_FRAMES
         self._cadence_bad = self._cadence_bad + 1 if bad else 0
         if self._cadence_bad < CADENCE_BAD_SAMPLES:
@@ -10613,6 +10679,66 @@ class PlayerPage(GlassPage):
             self.handle["video-sync"] = "audio"
         except Exception:
             logs.exception("Could not switch the video sync mode")
+
+    def _on_subtitle_lines(self, lines):
+        """Give a line that scrolls across the screen a position for every
+        refresh, and take that back when it has gone (helpers/moving_text)."""
+        if self.handle is None:
+            return
+        wanted = moving_text.scrolls(lines, self._mpv_text("sub-ass-extradata", "")) \
+            if lines and "\\move(" in str(lines) else False
+        if wanted == getattr(self, "_scroll_frames", False):
+            return
+        try:
+            if wanted:
+                rate = moving_text.frame_rate(
+                    self._mpv_number("display-fps"),
+                    self._mpv_number("container-fps"),
+                    self._mpv_number("speed") or 1.0)
+                if rate is None:
+                    return
+                self.handle.command_async(
+                    "vf", "add", f"@{moving_text.LABEL}:fps={rate:g}")
+                logs.info(f"moving text: a line is scrolling at "
+                          f"{self._position:.1f}s - drawn {rate:g} times a "
+                          f"second, the picture unchanged")
+            else:
+                self.handle.command_async("vf", "remove", f"@{moving_text.LABEL}")
+            self._scroll_frames = wanted
+        except Exception:
+            logs.exception("Could not change the rate subtitles are drawn at")
+
+    def _picture_runs(self, limit, window, blink=None):
+        """Whether the picture is advancing faster than the clock: its rate
+        over the last `window` seconds against `speed`, over `limit` times.
+
+        **The thing itself, where the gap to the sound was only a sign of
+        it** (15 December 2026). His 240Hz panel was put in video-sync=audio
+        for good a second time, two days after the first false verdict was
+        retired: "picture +5792ms from its sound 840ms into display-resample,
+        display 240Hz estimated against 240Hz". A picture running away opens
+        that gap a few hundredths at a time; 5.8s at one look is a jump - a
+        press of Right in the first second moves time-pos at once and
+        audio-pts a moment later. A jump is not a rate, so it starts the
+        window again - and so does a look later than `blink`, where a jump
+        and a run could not be told apart."""
+        now, shown = time.monotonic(), self._mpv_number("time-pos")
+        seen = self.__dict__.setdefault("_picture_seen", [])
+        if shown is None:
+            return False
+        if seen:
+            step, took = shown - seen[-1][1], now - seen[-1][0]
+            if (step < -0.05 or step > 0.5 + PICTURE_STEP_MAX * took
+                    or (blink and took > blink)):
+                seen.clear()
+        seen.append((now, shown))
+        while len(seen) > 2 and now - seen[1][0] >= window:
+            seen.pop(0)
+        took = now - seen[0][0]
+        if took < window:
+            return False
+        speed = float(getattr(self, "_speed", 1.0) or 1.0)
+        return (shown - seen[0][1]) / took > limit * speed
 
     def _watch_runaway(self):
         """Step out of display-resample when the picture is running away
@@ -10649,7 +10775,8 @@ class PlayerPage(GlassPage):
         gap = abs(avsync)
         # Strictly widening: paused, the gap stands still and is not a
         # runaway; after a seek it closes.
-        widening = gap > RUNAWAY_AVSYNC_S and gap > self._runaway_gap
+        running = self._picture_runs(RUNAWAY_RATE_SLOW, SYNC_PROBE_WINDOW_S)
+        widening = running and gap > RUNAWAY_AVSYNC_S and gap > self._runaway_gap
         self._runaway_gap = gap
         self._runaway_bad = self._runaway_bad + 1 if widening else 0
         if self._runaway_bad < RUNAWAY_SAMPLES:
@@ -10684,6 +10811,7 @@ class PlayerPage(GlassPage):
             self._sync_probe.setInterval(SYNC_PROBE_MS)
             self._sync_probe.timeout.connect(self._probe_smooth_sync)
         self._sync_probe_at = time.monotonic()
+        self._picture_seen = []
         self._sync_probe.start()
 
     def _probe_smooth_sync(self):
@@ -10692,17 +10820,18 @@ class PlayerPage(GlassPage):
             return
         into = (f"{(time.monotonic() - self._sync_probe_at) * 1000:.0f}ms "
                 f"into {video_backend.SMOOTH_SYNC}")
+        running = self._picture_runs(RUNAWAY_RATE, SYNC_PROBE_WINDOW_S,
+                                     blink=0.1)
         shown = self._mpv_number("time-pos")
         heard = self._mpv_number("audio-pts")
         if shown is not None and heard is not None:
             gap = shown - heard
-            elapsed = time.monotonic() - self._sync_probe_at
-            if abs(gap) > video_backend.plausible_runaway_gap(elapsed):
+            if abs(gap) > SYNC_PROBE_GAP_S and not running:
                 if not getattr(self, "_sync_probe_stale_said", False):
                     self._sync_probe_stale_said = True
-                    logs.info(f"player sync: picture {gap:+.1f}s from a sound "
-                              f"clock that has not caught up {into} - not a "
-                              f"runaway, still listening")
+                    logs.info(f"player sync: picture {gap:+.1f}s from its sound "
+                              f"{into}, but not running fast - a seek the sound "
+                              f"has not caught up with, still listening")
             elif abs(gap) > SYNC_PROBE_GAP_S:
                 self._fall_back_to_audio_sync(
                     f"picture {gap * 1000:+.0f}ms from its sound {into}")
@@ -10711,7 +10840,9 @@ class PlayerPage(GlassPage):
         nominal = self._mpv_number("display-fps")
         if estimate and nominal:
             low, high = SYNC_PROBE_BAND
-            if not low <= estimate / nominal <= high:
+            # Only while it is running, like the rest: a skip in the first
+            # second read 83Hz of a steady 165 for a moment (15 December 2026).
+            if running and not low <= estimate / nominal <= high:
                 self._fall_back_to_audio_sync(
                     f"display {estimate:.0f}Hz estimated against "
                     f"{nominal:.0f}Hz {into}")
@@ -10721,7 +10852,7 @@ class PlayerPage(GlassPage):
                    or self._mpv_number("estimated-vf-fps"))
             if ratio and fps:
                 right = nominal / fps
-                if ratio > right * SYNC_PROBE_RATIO_MAX:
+                if ratio > right * SYNC_PROBE_RATIO_MAX and running:
                     self._fall_back_to_audio_sync(
                         f"vsync-ratio {ratio:.1f} against {right:.1f} {into}")
                     return
@@ -10843,7 +10974,10 @@ class PlayerPage(GlassPage):
         panel = self._panel
         if panel is not None:
             self._panel = None
-            # Its smooth corners first, while every Python object behind
+            # Off the screen here, with its corners, rather than when the
+            # deleteLater below is reached (_hide_overlay).
+            _hide_overlay(panel)
+            # Its smooth corners next, while every Python object behind
             # them is still alive - see _SmoothCorners.release for the
             # four corners left stuck on the video without this.
             corners = getattr(panel, "_atomic_corners", None)
@@ -13463,7 +13597,7 @@ class PlayerPage(GlassPage):
         self._loading_visible = True
         self._mark_open("loading frame")
         if self.logo.has_logo() or not text:
-            self.status.hide()
+            _hide_overlay(self.status)
             self._layout_overlays()
             self._show_backdrop()
         else:
@@ -13559,7 +13693,7 @@ class PlayerPage(GlassPage):
         self._startup_ticker.stop()
         self._startup_text = ""
         self._loading_visible = False
-        self.status.hide()
+        _hide_overlay(self.status)
         # The loading frame goes with it: it covers the whole window, so
         # leaving it up would hide the first frame it was waiting for.
         self.backdrop.hide()
@@ -14952,14 +15086,22 @@ class PlayerPage(GlassPage):
     _WAKING_KEYS = frozenset({
         Qt.Key.Key_Space, Qt.Key.Key_MediaTogglePlayPause, Qt.Key.Key_MediaPlay,
         Qt.Key.Key_MediaPause, Qt.Key.Key_MediaStop, Qt.Key.Key_MediaNext,
-        Qt.Key.Key_MediaPrevious, Qt.Key.Key_N, Qt.Key.Key_P,
+        Qt.Key.Key_MediaPrevious,
         Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
         Qt.Key.Key_F, Qt.Key.Key_F11, Qt.Key.Key_M, Qt.Key.Key_R,
     })
 
     def keyPressEvent(self, event):
         key = event.key()
-        if key in self._WAKING_KEYS:
+        # **N and P only with Ctrl.** The owner, 15 December 2026: "do not
+        # make P or N buttons do anything, keep only the Ctrl+P and Ctrl+N".
+        # Alone they changed the episode - and one stray press loses the
+        # place in this one - so alone they are nobody's key now, and do not
+        # bring the bars up either.
+        step = 0
+        if event.modifiers() == Qt.KeyboardModifier.ControlModifier:
+            step = {Qt.Key.Key_N: 1, Qt.Key.Key_P: -1}.get(key, 0)
+        if step or key in self._WAKING_KEYS:
             self._wake_controls()
         if key == Qt.Key.Key_Space or key in self._MEDIA_PLAY_PAUSE:
             self.toggle_pause()
@@ -14969,9 +15111,11 @@ class PlayerPage(GlassPage):
             # mis-hit is not a mistake worth allowing twice.
             if not self._paused:
                 self.toggle_pause()
-        elif key in (Qt.Key.Key_MediaNext, Qt.Key.Key_N):
+        elif step:
+            self._change_episode(step)
+        elif key == Qt.Key.Key_MediaNext:
             self._change_episode(1)
-        elif key in (Qt.Key.Key_MediaPrevious, Qt.Key.Key_P):
+        elif key == Qt.Key.Key_MediaPrevious:
             self._change_episode(-1)
         elif key == Qt.Key.Key_Left:
             self._seek_relative(-SEEK_STEP_S)

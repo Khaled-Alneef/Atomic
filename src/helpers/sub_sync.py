@@ -42,6 +42,7 @@ import os
 import re
 
 from helpers import logs, mkv_subs, mp4_subs, remote_file
+from helpers.ui_first import ui_first
 
 # How far apart the two clocks may be. A recap or a distributor's logo
 # runs 5-90s; 300s leaves room for a cold open as well.
@@ -278,16 +279,108 @@ def _peaks(lines, reference, reach, top):
     return [b / 2 for b, _ in hist.most_common(top)]
 
 
-def single(lines, reference, reach=SEARCH_S):
-    """(shift, overlap share): the one shift that covers the most."""
+# **The fine search runs on the best few peaks of the whole file, not on
+# eight peaks of every track** (15 December 2026). A multi-language release
+# carries a track per language - 8 on his [Trix] MARRIAGETOXIN 03, 23 on
+# VARYG's MULTi - and each paid the full search (63 scores a peak): 1.15s of
+# Python for one pick, which is what his Subtitles window froze behind. Every
+# (track, peak) is scored at three points first, the half-second bin and a
+# quarter either side, and only FINE_PEAKS of them go on. Checked against the
+# old search over every cached file and distinct subtitle on his disk, 408
+# pairs: the same track and shift on all 408, in 24% of the time (four peaks
+# gave 405, three points dropped to one gave 390).
+PEAKS_PER_TRACK = 8
+FINE_PEAKS = 8
+COARSE_OFFSETS = (-0.25, 0.0, 0.25)
+
+
+def single(lines, references, reach=SEARCH_S):
+    """(track, reference, shift, score): the one shift that covers the most,
+    over every `(track, _Lines)` in `references`. None with nothing to try."""
+    tries = []
+    for track, reference in references:
+        for peak in _peaks(lines, reference, reach, PEAKS_PER_TRACK):
+            tries.append((max(_score(lines, reference, peak + off)
+                              for off in COARSE_OFFSETS),
+                          track, reference, peak))
+    tries.sort(key=lambda found: -found[0])
     best = None
-    for peak in _peaks(lines, reference, reach, 8):
+    for _coarse, track, reference, peak in tries[:FINE_PEAKS]:
         shift = _fine(lines, reference, peak, span=1.0, step=0.05)
         shift = _fine(lines, reference, shift, span=0.1, step=0.01)
         score = _score(lines, reference, shift)
-        if best is None or score > best[1]:
-            best = (round(shift, 2), score)
-    return best or (0.0, 0.0)
+        if best is None or score > best[3]:
+            best = (track, reference, round(shift, 2), score)
+    return best
+
+
+# **A cut never changes the order of the lines** (15 December 2026). His
+# Marriagetoxin 03, an Arabic row that translates the opening and ending
+# songs, which no track in the file carries: with nothing of their own to
+# land on they were laid over whatever dialogue shared their rhythm - four
+# stretches of the opening (0:00-3:09) all shown between 5:06 and 6:17, on
+# top of each other and of the dialogue there, and the ending (22:28 on)
+# at 16:35. 54 of those 76 lines "hit", so the split scored 91% against the
+# 82% of the one right shift (-0.94s) and was applied.
+#
+# So the hits are read in the subtitle's order and only the longest chain
+# whose shown times also run forward counts as evidence (_in_order). A part
+# with under ORDER_KEEP of its lines in that chain is a coincidence, and
+# joins the neighbour with more of it.
+ORDER_KEEP = 0.5
+
+# With those parts gone a right split scores a little lower than it did (the
+# coincidences had counted as hits), and on dense dialogue chance alone is
+# 55-67%, which leaves no room for AGREE_OVER_CHANCE. So a split may also pass
+# on how much of the room above chance it fills. Measured the same day, 804
+# pairs: every split offered for a wrong episode filled 0.38 of it or less,
+# every right split of 240 cuts made from real dialogue 0.84 or more, his
+# three real Family Guy ones 0.97-0.99.
+SPLIT_ROOM_MIN = 0.6
+SPLIT_ROOM_GAIN = 0.2
+
+
+def _in_order(lines, shifts, reference):
+    """For each line, whether it is in the longest run of hits whose shown
+    times never go backwards."""
+    tails, tail_at, before = [], [], {}
+    for index, (start, _end) in enumerate(lines):
+        shown = start + shifts[index]
+        if not _start_hit(reference, shown, AGREE_TOL_S):
+            continue
+        at = bisect.bisect_right(tails, shown)
+        before[index] = tail_at[at - 1] if at else None
+        if at == len(tails):
+            tails.append(shown)
+            tail_at.append(index)
+        else:
+            tails[at], tail_at[at] = shown, index
+    kept = [False] * len(lines)
+    index = tail_at[-1] if tail_at else None
+    while index is not None:
+        kept[index] = True
+        index = before[index]
+    return kept
+
+
+def _drop_out_of_order(runs, lines, options, reference):
+    """`runs` ([option, first line, last line]) without the parts that only
+    fit by jumping over other lines, weakest first."""
+    while len(runs) > 1:
+        shifts = [options[k] for k, first, last in runs
+                  for _line in range(first, last + 1)]
+        kept = _in_order(lines, shifts, reference)
+        held = [sum(kept[first:last + 1]) for _k, first, last in runs]
+        shares = [count / (run[2] - run[1] + 1) for count, run in zip(held, runs)]
+        weak = min(range(len(runs)), key=lambda i: shares[i])
+        if shares[weak] >= ORDER_KEEP:
+            break
+        near = [i for i in (weak - 1, weak + 1) if 0 <= i < len(runs)]
+        into = max(near, key=lambda i: held[i])
+        runs[into][1] = min(runs[into][1], runs[weak][1])
+        runs[into][2] = max(runs[into][2], runs[weak][2])
+        runs.pop(weak)
+    return runs
 
 
 def segments(lines, reference, reach):
@@ -385,6 +478,7 @@ def segments(lines, reference, reach):
                     break
             if changed:
                 break
+    runs = _drop_out_of_order(runs, lines, options, reference)
     if len(runs) < 2 or len(runs) > MAX_PARTS:
         return None
     parts, covered, shown = [], 0.0, 0.0
@@ -438,6 +532,7 @@ def _ass_stamp(seconds):
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+@ui_first
 def retime_text(text, parts):
     """The subtitle's own text with every line's times moved by its
     part's shift - styling, numbering and everything else untouched.
@@ -662,6 +757,7 @@ def _spoken(lines):
     return kept
 
 
+@ui_first
 def measure(subtitle, media_path, finished=False):
     """What to do with this subtitle on this file.
 
@@ -684,19 +780,16 @@ def measure(subtitle, media_path, finished=False):
         refs = reference_lines(media_path, finished=finished)
         if not refs:
             return {"verdict": "no-reference", "reason": "no text track indexed"}
-        best = None
-        for track, ref_lines in refs.items():
-            reference = _Lines(_spoken(ref_lines))
-            if len(reference.starts) < MIN_MATCHES:
-                continue
-            shift, score = single(lines, reference)
-            if best is None or score > best["score"]:
-                best = {"track": track, "reference": len(reference.starts),
-                        "shift": shift, "score": score, "_ref": reference}
-        if best is None:
+        prepared = prepare(refs)
+        if not prepared:
             return {"verdict": "no-reference",
                     "reason": "the file's tracks hold signs and songs only"}
-        reference = best.pop("_ref")
+        # No peak at all (nothing within SEARCH_S): the first track at 0,
+        # which the test below then refuses.
+        track, reference, shift, score = (single(lines, prepared)
+                                          or (*prepared[0], 0.0, 0.0))
+        best = {"track": track, "reference": len(reference.starts),
+                "shift": shift, "score": score}
         span = lines[-1][1] - lines[0][0]
         ref_span = reference.starts[-1] - reference.starts[0]
         best["share"], best["chance"] = judged(lines, reference,
@@ -715,9 +808,16 @@ def measure(subtitle, media_path, finished=False):
             split = segments(lines, reference, reach)
         if split:
             split["share"], split["chance"] = judged(lines, reference, split["parts"])
+            room = max(0.01, 1.0 - split["chance"])
+            over = split["share"] - split["chance"]
+            gain = split["share"] - best["share"]
+            sure = over / room >= SPLIT_ROOM_MIN
+            # It has to beat the one shift by a margin only where the one
+            # shift is an answer.
             if (split["share"] >= AGREE_MIN
-                    and split["share"] - split["chance"] >= AGREE_OVER_CHANCE
-                    and split["share"] - best["share"] >= AGREE_GAIN):
+                    and (over >= AGREE_OVER_CHANCE or sure)
+                    and (gain >= AGREE_GAIN or gain / room >= SPLIT_ROOM_GAIN
+                         or (sure and not single_ok))):
                 split.update(verdict="segments", track=best["track"],
                              reference=best["reference"],
                              shift=split["parts"][0]["shift"],
@@ -751,6 +851,7 @@ def measure(subtitle, media_path, finished=False):
 FIT_PEAKS = 3
 
 
+@ui_first
 def prepare(refs):
     """[(track, _Lines)] for fit(), built once per file."""
     prepared = [(track, _Lines(_spoken(lines))) for track, lines in
@@ -759,6 +860,7 @@ def prepare(refs):
             if len(ref.starts) >= MIN_MATCHES]
 
 
+@ui_first
 def fit(subtitle, prepared):
     """How well a subtitle is timed for this file as it stands:
     `{fits, share, chance, shift, track}`, or None with too few lines.
