@@ -422,21 +422,18 @@ def get_blur_episode_stills() -> bool:
     return bool(_load().get("blur_episode_stills", False))
 
 
-def get_smooth_motion() -> str:
-    """How far the player carries moving shots between the film's own frames
-    (Settings > Watching, helpers/motion.LEVELS). **Defaults to "auto"**: the
-    owner asked for the judder to be solved, 16 December 2026, not for a switch
-    to find. The choice is there because the look is taste. The first builds
-    kept a True/False here."""
-    level = _load().get("smooth_motion", "auto")
-    if isinstance(level, bool):
-        return "auto" if level else "off"
-    return level if level in ("auto", "full", "light", "off") else "auto"
+def get_smooth_motion() -> bool:
+    """Whether camera moves and credits glide at the screen's refresh rate
+    (Settings > Watching, helpers/motion). **Yes unless he said no**: the owner,
+    16 December 2026, "make sure when users update the app they have the setting
+    on Yes by default". 3.45.1 kept a level here; every one of them but "off"
+    is a yes."""
+    return _load().get("smooth_motion", True) not in (False, "off")
 
 
-def set_smooth_motion(level: str):
+def set_smooth_motion(on: bool):
     data = _load()
-    data["smooth_motion"] = str(level)
+    data["smooth_motion"] = bool(on)
     storage.save(SETTINGS_FILE, data)
 
 

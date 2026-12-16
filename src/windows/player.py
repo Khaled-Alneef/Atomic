@@ -10753,10 +10753,8 @@ class PlayerPage(GlassPage):
                 self._motion_why = plan
                 self._drop_motion()
                 return
-            plan["light"] = motion.light(self.entry.get("type"))
             was, self._motion_why = self._motion, None
             if was and was["size"] == plan["size"] and \
-                    was["light"] == plan["light"] and \
                     abs(was["rate"] - plan["rate"]) < 0.01 * plan["rate"] and \
                     abs(was["step"] - plan["step"]) < 0.001 * plan["step"]:
                 return
@@ -10765,10 +10763,9 @@ class PlayerPage(GlassPage):
                 self._scroll_frames = False
             self.handle["glsl-shader-opts"] = motion.step_option(
                 plan["step"])
-            if not was or was["size"] != plan["size"] or \
-                    was["light"] != plan["light"]:
+            if not was or was["size"] != plan["size"]:
                 self.handle["glsl-shaders"] = motion.shader_file(
-                    plan["size"], plan["step"], plan["light"])
+                    plan["size"], plan["step"])
             self.handle.command_async(
                 "vf", "add", f"@{motion.LABEL}:fps={plan['rate']:.4f}")
             self._motion = dict(plan, display=display)
@@ -10784,8 +10781,7 @@ class PlayerPage(GlassPage):
             self._motion_watch.start()
             logs.info(f"motion: on - {plan['size'][0]}x{plan['size'][1]}, "
                       f"{1.0 / plan['step']:.2f} pictures a source frame at "
-                      f"{display:.0f}Hz, "
-                      f"{'light' if plan['light'] else 'full'}")
+                      f"{display:.0f}Hz")
         except Exception:
             logs.exception("Could not set up the in-between pictures")
 
