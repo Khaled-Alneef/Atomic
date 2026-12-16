@@ -1543,8 +1543,8 @@ was already one; the filter's rows were the ones nobody had looked at.
 ## A camera move is drawn at the screen's rate (16 December 2026)
 
 `helpers/motion` (read its docstring first): a GPU shader that makes the
-pictures between two source frames, Settings > Watching > Smooth motion, Yes or
-No, Yes by default. His two scenes were even in the file and evenly held on
+pictures between two source frames, Settings > Watching > Smooth motion, On or
+Off, On by default. His two scenes were even in the file and evenly held on
 screen; 24 positions a second was the whole complaint. What the next person
 needs:
 

@@ -1338,8 +1338,8 @@ class SettingsDialog(QDialog):
         motion_row = QHBoxLayout()
         motion_row.addWidget(QLabel("Smooth motion"))
         self.smooth_motion_combo = smooth_combo(QComboBox())
-        self.smooth_motion_combo.addItem("Yes", True)
-        self.smooth_motion_combo.addItem("No", False)
+        self.smooth_motion_combo.addItem("On", True)
+        self.smooth_motion_combo.addItem("Off", False)
         self.smooth_motion_combo.setCurrentIndex(
             0 if app_settings.get_smooth_motion() else 1)
         self.smooth_motion_combo.currentIndexChanged.connect(
@@ -1348,9 +1348,9 @@ class SettingsDialog(QDialog):
         motion_row.addStretch()
         form.addLayout(motion_row)
         motion_hint = QLabel(
-            "Yes makes camera moves and credits glide at your screen's refresh "
+            "On makes camera moves and credits glide at your screen's refresh "
             "rate instead of stepping 24 times a second, and leaves people as "
-            "they were filmed. No is the video exactly as it was made.",
+            "they were filmed. Off is the video exactly as it was made.",
             objectName="Muted",
         )
         motion_hint.setWordWrap(True)

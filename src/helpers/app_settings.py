@@ -424,10 +424,11 @@ def get_blur_episode_stills() -> bool:
 
 def get_smooth_motion() -> bool:
     """Whether camera moves and credits glide at the screen's refresh rate
-    (Settings > Watching, helpers/motion). **Yes unless he said no**: the owner,
+    (Settings > Watching, helpers/motion). **On unless he turned it
+    off**: the owner,
     16 December 2026, "make sure when users update the app they have the setting
-    on Yes by default". 3.45.1 kept a level here; every one of them but "off"
-    is a yes."""
+    on Yes by default" (the choices read On and Off since the day after).
+    3.45.1 kept a level here; every one of them but "off" is on."""
     return _load().get("smooth_motion", True) not in (False, "off")
 
 
