@@ -1827,22 +1827,31 @@ def _home():
     # see _refresh_episode_lists.
     _refresh_episode_lists(watching + _history(("Anime", "Series"))[:EPISODE_LISTS_PER_DRAW])
 
-    recent = {}
-    for position, row in enumerate(_history(("Anime", "Series", "Movie"))):
-        for key in (str(row.get("entry_id") or ""),
-                    str(row.get("title") or "").strip().lower()):
-            if key:
-                recent.setdefault(key, position)
+    def _last_opened_first(entries, kinds):
+        """Sorted as History has them; what it has never seen goes last, in
+        the order it stood. One side's kinds at a time, because a title can
+        be both: the Black Clover he reads must not move when he watches it."""
+        recent = {}
+        for position, row in enumerate(_history(kinds)):
+            for key in (str(row.get("entry_id") or ""),
+                        str(row.get("title") or "").strip().lower()):
+                if key:
+                    recent.setdefault(key, position)
 
-    def _last_opened(entry):
-        """Where this entry sits in the history, or after everything."""
-        for key in (str(entry.get("id") or ""),
-                    str(entry.get("title") or "").strip().lower()):
-            if key in recent:
-                return recent[key]
-        return len(recent) + 1
+        def place(entry):
+            for key in (str(entry.get("id") or ""),
+                        str(entry.get("title") or "").strip().lower()):
+                if key in recent:
+                    return recent[key]
+            return len(recent) + 1
 
-    watching.sort(key=_last_opened)
+        entries.sort(key=place)
+
+    _last_opened_first(watching, VIDEO_KINDS)
+    # Reading was left in the file's order until 17 December 2026 (the owner:
+    # "the most recent reading is not coming first to the left like
+    # watching"): One Piece, opened in November, led the one read that night.
+    _last_opened_first(reading, READING_KINDS)
     # Completed at the end of each row, whatever was opened last (the
     # owner, 10 December 2026). Stable, so the rest keep their order.
     watching.sort(key=lambda e: _is_completed(e.get("status")))
@@ -3284,9 +3293,14 @@ def _more_like(title, kind, imdb, url, entry_id=""):
             recs, pending = related.recommendations(entry)
             recs = [e for e in recs if e.get("imdb_id") not in skip]
             skip |= {e.get("imdb_id") for e in recs}
-            also = related.similar_video(entry, skip)
+            also, label = related.similar_video(entry, skip), "You Might Also Like"
+            if entry["imdb_id"] and not (recs or also or pending):
+                kind = entry["type"].strip().title()
+                also = related.popular_video(entry, skip)
+                label = {"Movie": "Popular Movies", "Anime": "Popular Anime"}.get(
+                    kind, "Popular Series")
             tabs = [{"key": "like", "label": "More Like This", "rows": cards(recs)},
-                    {"key": "also", "label": "You Might Also Like", "rows": cards(also)}]
+                    {"key": "also", "label": label, "rows": cards(also)}]
     except Exception:
         logs.exception("Could not build the rows under a title")
     # `sheettabs`, not `tabs`: app.js go() draws Saved/History's own tab row

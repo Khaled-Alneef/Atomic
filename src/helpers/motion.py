@@ -1,0 +1,522 @@
+"""In-between pictures, so a camera move moves at the screen's rate.
+
+The owner, 16 December 2026, the day after scrolling subtitles were fixed
+(helpers/moving_text): "now I want you to solve the video itself smoothness
+issue", naming Attack on Titan S01E02 at 5:25-5:28 and the credits of Tatsuki
+Fujimoto 17-26 S01E02 at 16:55-17:00. Both files were measured frame by frame
+and neither is uneven: a pan of 24-28 pixels a frame that changes by under half
+a pixel from one to the next, and credits at 6.21 every time. What he sees is
+the text's fault again: a picture that stands still for 42ms and then jumps 35
+pixels of his panel. Text could be drawn again at every refresh; a picture has
+no in-between positions to draw, so they are made here.
+
+**Not mpv's own interpolation**, which blends two frames and is the ghosting he
+had removed ("useless!", 27 August 2026), and not SVP, which wants another
+application installed. This is one GPU shader: it keeps the last two frames,
+finds how the camera moved between them, and draws the whole picture where it
+would be at this refresh.
+
+**The picture moves whole or not at all.** A first version ("Full") found how
+every part of it moved and carried each on its own. It scored 45dB on the pan
+and 50 on the credits against frames held back, he called it perfect on anime,
+and it was removed on 16 December 2026 at his word: "it is ruining everything".
+Moving a person apart from what is behind them invents the strip between the
+two, and each way of doing it was seen on The Hobbit in one evening: a blurred
+band, stairs along a hat, holes in it, and a sheet that bent instead of
+tearing but drew the background beside an outline 1.1px the wrong way 24 times a
+second, over 2px on 11% of a band that was a fifth of the picture. None of that last
+one showed in a still. With it off he saw nothing wrong. Do not bring it back.
+
+So nothing here is ever cut or bent. Where one motion does not account for the
+picture (a person fills it, or the camera follows one: FIT, HURT) the film's own
+frames are shown: 1,159 of 1,180 pictures in the three scenes he sent, while a
+pan and a line of credits glide at every refresh and never step backwards.
+People keep the 24 steps they were filmed at, which also answers "why is the
+speed looks like 1.15x ???????": the clock was exact (1.0000x over 22s), and
+people who glide look hurried.
+
+The search is anchored on the pixels of a real frame, both ways; matching
+outwards from the middle let a vector jump clean over a line of credits, black
+on both sides being a perfect match.
+
+**It shows one source frame late**, since a frame cannot be moved towards one
+that has not arrived: the sound and the subtitles are moved by the same 42ms
+(`frame_s`). A fansub sign that follows the picture frame by frame still steps
+24 times a second over a picture that no longer does.
+
+**Compiled out of sight.** The first use used to cost 2.4s of D3D compiling, a
+frozen picture. Loops are kept as loops, and mpv's shader cache keeps the result
+on disk. Sizes and rates are parameters rather than text, so one compile serves
+every video. `warm` runs it in a second copy of the app on windows that are
+never shown, and times the GPU while it is there: 0.3ms of a 4.17ms refresh on
+his RTX 5070 Ti at 1080p. A machine that cannot keep up is left playing as it
+did before."""
+
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+LABEL = "atomicmotion"
+FLAG = "--motion-warm"
+READY_FILE = "motion.json"
+FOLDER = "motion"
+# Bumped with any change to the shader: the compile is then done again.
+VERSION = 6
+# The picture is carried only where the camera's motion accounts for this share
+# of its detail (from none to all of it between the two), and almost nothing in
+# it would be moved worse than the film moves it.
+FIT = (0.7, 0.85)
+HURT = (0.01, 0.04)
+# Film, anime and television. 50 and 60 a second already move.
+MAX_SOURCE_FPS = 31.0
+# A screen under this many refreshes a source frame has little to show.
+MIN_GAIN = 1.8
+# The share of a refresh the shader may take, off the hidden run's timing. The
+# same GPU is also scaling the video, the app's own windows and the desktop.
+GPU_SHARE = 0.6
+WARM_PIXELS = 1920 * 1080
+
+
+# **Loops are kept as loops.** D3D's compiler unrolls them otherwise, and that
+# was most of the compile: 2,360ms -> 719ms told not to, with the same GPU time.
+LOOPS = "#extension GL_EXT_control_flow_attributes : enable\n"
+_LOOP = re.compile(r"\bfor\(")
+
+
+_SAMPLE = """vec4 w4(float f){ float f2=f*f,f3=f2*f; return vec4(-0.5*f3+f2-0.5*f,1.5*f3-2.5*f2+1.0,-1.5*f3+2.0*f2+0.5*f,0.5*f3-0.5*f2); }
+vec3 at(uint i, vec2 q){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b); if(f.x+f.y<0.004) return fr(i,o).rgb;
+  vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0), lo=vec3(9.0), hi=vec3(-9.0);
+  for(int j=0;j<4;j++)for(int k=0;k<4;k++){ vec3 c=fr(i,o+ivec2(k-1,j-1)).rgb; s+=c*x[k]*y[j]; if(j>0&&j<3&&k>0&&k<3){lo=min(lo,c);hi=max(hi,c);} }
+  return clamp(s,lo,hi); }
+"""
+_CAM = """//!BUFFER CAM
+//!VAR vec4 ca
+//!VAR vec4 cb
+//!VAR float carry
+//!VAR float fits
+//!VAR float hurts
+//!VAR uint good
+//!VAR uint x0
+//!VAR uint y0
+//!VAR uint x1
+//!VAR uint y1
+//!STORAGE
+
+"""
+
+
+def _camera(p, LOAD, W, H, W2, H2):
+    """The passes that find how the camera moved, and whether carrying
+    the whole picture that way would serve every part of it, and draw it."""
+    # Black bars do not move with the picture.
+    p("where the picture is",["L1","CAM","ST"],1,1,"NIL4",1,"void hook(){ if(isnew==1u){ x0=99999u; y0=99999u; x1=0u; y1=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }","1 1")
+    p("its edges",["NIL4","L1","CAM","ST"],(W2+7)//8,(H2+7)//8,"NIL5",1,"""void hook(){ if(isnew==0u) return; uvec2 o=gl_GlobalInvocationID.xy; if(o.x>=uint(L1_size.x)||o.y>=uint(L1_size.y)) return; vec2 l=L1_tex((vec2(o)+0.5)*L1_pt).rg;
+  if(max(l.x,l.y)>0.03){ if(o.x<x0) atomicMin(x0,o.x); if(o.y<y0) atomicMin(y0,o.y); if(o.x>x1) atomicMax(x1,o.x); if(o.y>y1) atomicMax(y1,o.y); } }""","1 1 8 8")
+    # One motion for the whole picture: a slide with a zoom and a turn in it,
+    # fitted to 3,072 places by what most of the detail does. Ten rounds, each
+    # listening less to whatever disagrees.
+    p("the camera",["NIL5","M1","L1","CAM","ST"],16,16,"NIL6",1,"""shared float part[3072]; shared float all_[12]; shared vec3 mx, my;
+vec2 model(vec2 z){ vec3 k=vec3(1.0,z); return vec2(dot(mx,k),dot(my,k)); }
+void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5*max(S.x,S.y)); vec2 at_[12]; vec2 v[12]; float w[12]; float seen_[12];
+  vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(hi.x<=lo.x){ lo=vec2(0.0); hi=S; }
+  for(int i=0;i<12;i++){ uint n=me+uint(i)*256u; vec2 q=(lo+(vec2(n%64u,n/64u)+0.5)/vec2(64.0,48.0)*(hi-lo))/S; q=(floor(q*M1_size)+0.5)*M1_pt; vec4 m=M1_tex(q); bool back=(n/64u+n)%2u==1u;
+    vec2 u= back?m.zw:m.xy; vec2 to=q+(back?-u:u)/S; vec4 o=M1_tex(to); bool off=any(lessThan(to*S,lo))||any(greaterThan(to*S,hi)); float gap=length((back?o.xy:o.zw)-u);
+    vec2 a=L1_tex(q+vec2(-2.0,-1.0)*L1_pt).rg,b=L1_tex(q+vec2(1.0,-2.0)*L1_pt).rg,c=L1_tex(q+vec2(2.0,1.0)*L1_pt).rg,e=L1_tex(q+vec2(-1.0,2.0)*L1_pt).rg; vec2 t=max(max(a,b),max(c,e))-min(min(a,b),min(c,e));
+    seen_[i]=off?0.0:smoothstep(0.015,0.08,back?t.y:t.x); w[i]=seen_[i]*(1.0-smoothstep(1.0,2.0+0.04*length(u),gap)); v[i]=u; at_[i]=((q*S+(back?-0.5:0.5)*u)-0.5*S)/R; }
+  float wide=1e6;
+  for(int k=0;k<11;k++){
+    float s[12]; for(int j=0;j<12;j++) s[j]=0.0;
+    for(int i=0;i<12;i++){ float g=w[i]; if(k>0){ vec2 d=v[i]-model(at_[i]); float h=1.0+dot(d,d)/(wide*wide); g/=h*h; } vec3 z=vec3(1.0,at_[i]);
+      s[0]+=g; s[1]+=g*z.y; s[2]+=g*z.z; s[3]+=g*z.y*z.y; s[4]+=g*z.y*z.z; s[5]+=g*z.z*z.z; s[6]+=g*v[i].x; s[7]+=g*v[i].x*z.y; s[8]+=g*v[i].x*z.z; s[9]+=g*v[i].y; s[10]+=g*v[i].y*z.y; s[11]+=g*v[i].y*z.z; }
+    for(int j=0;j<12;j++) part[me*12u+uint(j)]=s[j];
+    barrier(); if(me<12u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*12u+me]; all_[me]=t; }
+    barrier(); if(me==0u){ float e=1e-4+0.01*all_[0]; mat3 A=mat3(all_[0]+1e-4,all_[1],all_[2],all_[1],all_[3]+e,all_[4],all_[2],all_[4],all_[5]+e); mat3 I=inverse(A); mx=I*vec3(all_[6],all_[7],all_[8]); my=I*vec3(all_[9],all_[10],all_[11]); }
+    barrier(); wide= k==0?24.0:max(0.75,wide*0.65); }
+  // Who is served by it, and who would be better left where the film has them.
+  float s0=0.0, s1=0.0, s2=0.0; for(int i=0;i<12;i++){ float d=length(v[i]-model(at_[i])), l=length(v[i]); s0+=seen_[i]; s1+=w[i]*(1.0-smoothstep(0.75+0.02*l,1.5+0.05*l,d)); s2+=w[i]*smoothstep(0.5,1.5,d-l); }
+  part[me*3u]=s0; part[me*3u+1u]=s1; part[me*3u+2u]=s2;
+  barrier(); if(me<3u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*3u+me]; all_[me]=t; }
+  barrier(); if(me==0u&&isnew==1u){ ca=vec4(mx,0.0); cb=vec4(my,0.0); float n=max(all_[0],1e-3); fits=all_[1]/n; hurts=all_[2]/n;
+    float want= all_[0]<4.0||seen<2u?0.0:smoothstep(FIT_LO,FIT_HI,fits)*(1.0-smoothstep(HURT_LO,HURT_HI,hurts)); 
+    // Let go in the middle of a shot, it stays let go until half a second has
+    // been right: coming and going is worse than either. A new shot starts fresh.
+    if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+1u,12u):0u;
+    // Under half a pixel a frame there is nothing to see, and a still shot is
+    // left perfectly still.
+    float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
+    carry= good<12u?min(want,carry):(want<carry?want:min(want,carry+0.25)); }
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])),"16 16")
+    p("draw",["NIL6","F0","F1","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
+  vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
+  if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
+    vec2 z=inverse(mat2(1.0)+(u-0.5)*B)*(x-0.5*S-(u-0.5)*a); vec2 m=a+B*z; z+=0.5*S; vec2 e=z-0.5*m, l=z+0.5*m;
+    bool oe=any(lessThan(e,lo))||any(greaterThan(e,hi)), ol=any(lessThan(l,lo))||any(greaterThan(l,hi)); if(early&&oe&&!ol) early=false; else if(!early&&ol&&!oe) early=true;
+    r=at(early?P:C,clamp(early?e:l,lo+0.5,hi-0.5)); }}
+  imageStore(out_image,o,vec4(r,1.0)); }}""")
+
+
+def build(W, H, step, reach=(8, 5)):
+    """The shader for a W x H working picture, `step` source frames a refresh."""
+    W2,H2,W4,H4,W8,H8,W16,H16=[(n+d-1)//d for d in (2,4,8,16) for n in (W,H)]
+    G=f"""//!PARAM am_w
+//!TYPE DYNAMIC float
+{W}.0
+
+//!PARAM am_h
+//!TYPE DYNAMIC float
+{H}.0
+
+//!PARAM am_step
+//!TYPE DYNAMIC float
+{step:.8f}
+
+//!TEXTURE F0
+//!SIZE {W} {H}
+//!FORMAT rgba16f
+//!STORAGE
+
+//!TEXTURE F1
+//!SIZE {W} {H}
+//!FORMAT rgba16f
+//!STORAGE
+
+//!BUFFER ST
+//!VAR float phase
+//!VAR uint cur
+//!VAR uint isnew
+//!VAR uint diffcnt
+//!VAR uint csum
+//!VAR uint ccnt
+//!VAR uint seen
+//!STORAGE
+
+"""
+    out=[G + _CAM]
+    def p(desc,binds,w,h,save,comps,body,comp="8 8"):
+        s="//!HOOK MAIN\n//!BIND HOOKED\n"+"".join(f"//!BIND {b}\n" for b in binds)
+        if save: s+=f"//!SAVE {save}\n"
+        s+=f"//!WIDTH {w}\n//!HEIGHT {h}\n"
+        s+=f"//!COMPONENTS {comps}\n//!COMPUTE {comp}\n//!DESC atomic motion: {desc}\n"+LOOPS+_LOOP.sub("[[dont_unroll]] for(",body)+"\n"
+        out.append(s)
+    # The picture at the working size: four looks when it is being made smaller.
+    GRAB = """vec3 grab(ivec2 i){ vec2 S=vec2(am_w,am_h), q=(vec2(i)+0.5)/S, k=HOOKED_size/S; if(k.x<1.2) return HOOKED_tex(q).rgb;
+  vec2 o=0.25/S; return 0.25*(HOOKED_tex(q+o).rgb+HOOKED_tex(q-o).rgb+HOOKED_tex(q+vec2(o.x,-o.y)).rgb+HOOKED_tex(q+vec2(-o.x,o.y)).rgb); }
+"""
+    LOAD="vec4 fr(uint i, ivec2 q){ q=clamp(q,ivec2(0),ivec2(int(am_w)-1,int(am_h)-1)); return i==0u?imageLoad(F0,q):imageLoad(F1,q); }\n"
+    p("a new frame?",["F0","F1","ST"],128,128,"NIL",1,LOAD+GRAB+f"""void hook(){{
+  vec2 q=(vec2(gl_GlobalInvocationID.xy)+0.5)/128.0; ivec2 i=ivec2(q*vec2(am_w,am_h));
+  vec3 n=grab(i); vec3 o=fr(cur,i).rgb; vec3 d=abs(n-o);
+  if(max(d.r,max(d.g,d.b))>0.004) atomicAdd(diffcnt,1u);
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }}""","32 32")
+    # The clock runs on through a frame that comes a refresh early or late (a
+    # file's timestamps are whole milliseconds): the end of one pair of frames
+    # and the start of the next are the same picture, so there is a refresh to
+    # give. Started again at each frame, 34 steps in 231 were doubled or lost.
+    p("where between the two",["NIL","ST"],1,1,"NIL2",1,f"""void hook(){{
+  float st=am_step; phase+=st; isnew=0u;
+  if(diffcnt>2u || seen==0u){{ isnew=1u; phase=clamp(phase-1.0,0.0,1.5*st); if(phase>st) phase=max(st,phase-0.1*st); }}
+  else if(phase>1.0+1.5*st){{ isnew=1u; phase-=1.0; }}
+  diffcnt=0u; if(isnew==1u){{ cur=1u-cur; csum=0u; ccnt=0u; }}
+  seen=min(seen+isnew,9u);
+  imageStore(out_image,ivec2(0),vec4(0.0)); }}""","1 1")
+    p("keep it",["NIL2","F0","F1","ST"],(W+7)//8,(H+7)//8,"NIL3",1,GRAB+f"""void hook(){{
+  if(isnew==0u) return; ivec2 i=ivec2(gl_GlobalInvocationID.xy); if(i.x>=int(am_w)||i.y>=int(am_h)) return;
+  vec3 c=grab(i); vec4 v=vec4(c,dot(c,vec3(0.299,0.587,0.114)));
+  if(cur==0u) imageStore(F0,i,v); else imageStore(F1,i,v); }}""","1 1 8 8")
+    p("half",["NIL3","F0","F1","ST"],W2,H2,"L1",2,LOAD+"""void hook(){ ivec2 o=ivec2(gl_GlobalInvocationID.xy),i=o*2; vec2 s=vec2(0.0);
+  for(int y=0;y<2;y++)for(int x=0;x<2;x++) s+=vec2(fr(1u-cur,i+ivec2(x,y)).a,fr(cur,i+ivec2(x,y)).a);
+  imageStore(out_image,o,vec4(s*0.25,0.0,0.0)); }""")
+    for k,w,h in ((2,W4,H4),(3,W8,H8),(4,W16,H16)):
+        a=f"L{k-1}"
+        p(f"1/{2**k}",[a,"ST"],w,h,f"L{k}",2,f"""void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 q=(vec2(o)+0.5)*2.0*{a}_pt;
+  vec2 s={a}_tex(q).rg*0.5; s+=0.125*({a}_tex(q+vec2(1.0,0.0)*{a}_pt).rg+{a}_tex(q-vec2(1.0,0.0)*{a}_pt).rg+{a}_tex(q+vec2(0.0,1.0)*{a}_pt).rg+{a}_tex(q-vec2(0.0,1.0)*{a}_pt).rg);
+  imageStore(out_image,o,vec4(s,0.0,0.0)); }}""")
+    # The search is anchored on real pixels: direction 0 takes a block of the
+    # earlier frame and finds it in the later one, 1 the other way round, both
+    # written as motion earlier -> later. (Matching from the middle instead lets
+    # a vector jump right over a line of credits: black on both sides matches.)
+    def cost(L,r=2,sp="1.0"):
+        n=(2*r+1)**2
+        return f"""float an[{n}]; float act;
+void anchor(vec2 c, int dir){{ int k=0; float m=0.0; for(int y=-{r};y<={r};y++)for(int x=-{r};x<={r};x++){{ vec4 t={L}_tex((c+vec2(x,y)*{sp})*{L}_pt); an[k]= dir==0?t.r:t.g; m+=an[k]; k++; }}
+  m/={n}.0; act=0.0; for(int j=0;j<{n};j++) act+=abs(an[j]-m); act/={n}.0; }}
+float cost(vec2 c, vec2 v, int dir){{ float d[{n}]; float m=0.0; int k=0; vec2 o= dir==0?c+v:c-v;
+  for(int y=-{r};y<={r};y++)for(int x=-{r};x<={r};x++){{ vec4 t={L}_tex((o+vec2(x,y)*{sp})*{L}_pt); d[k]=an[k]-(dir==0?t.g:t.r); m+=d[k]; k++; }}
+  m*=0.6/{n}.0; float s=0.0; for(int j=0;j<{n};j++) s+=abs(d[j]-m); return s/{n}.0+0.15*abs(m); }}
+"""
+    rx,ry=reach
+    p("look everywhere",["L4","ST"],(W16+1)//2,(H16+1)//2,"M4",4,cost("L4")+f"""void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 c=vec2(o)*2.0+1.0; vec4 r=vec4(0.0);
+  for(int d=0;d<2;d++){{ anchor(c,d); float b=1e9; vec2 bv=vec2(0.0);
+  for(int y=-{ry};y<={ry};y++)for(int x=-{rx};x<={rx};x++){{ vec2 v=vec2(x,y); float e=cost(c,v,d)+(x==0&&y==0?-0.0015:0.0004*length(v)); if(e<b){{b=e;bv=v;}} }}
+  if(d==0) r.xy=bv*16.0; else r.zw=bv*16.0; }}
+  imageStore(out_image,o,r); }}""")
+    # One loop over every candidate rather than one per kind: each place that
+    # calls cost() is compiled whole.
+    def refine(L, M, sv, scale, w, h, grid, steps, lam, extra=""):
+        body=cost(L)+f"""void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 c=(vec2(o)+0.5)*{grid}.0; vec2 uv=c*{L}_pt; vec4 r=vec4(0.0);
+  for(int d=0;d<2;d++){{ anchor(c,d); vec2 cand[9]; vec2 mean=vec2(0.0);
+  for(int k=0;k<9;k++){{ vec4 m={M}_tex(uv+vec2(k%3-1,k/3-1)*{M}_pt)/{scale}.0; cand[k]= d==0?m.xy:m.zw; mean+=cand[k]/9.0; }}
+  vec2 bv=vec2(0.0), s0=bv; float b=1e9, st=1.0;
+  for(int i=0;i<{11 + 8 * steps};i++){{ vec2 v=vec2(0.0);
+    if(i>0&&i<10) v=cand[i-1]; else if(i==10) v=mean;
+    else if(i>10){{ int j=(i-11)%8; if(j==0){{ s0=bv; if(i>11) st*=0.5; }} j= j<4?j:j+1; v=s0+vec2(j%3-1,j/3-1)*st; }}
+    float e=cost(c,v,d)+{lam}*length(v-mean); if(e<b){{b=e;bv=v;}} }}
+  {extra}
+  if(d==0) r.xy=bv*{scale}.0; else r.zw=bv*{scale}.0; }}
+  imageStore(out_image,o,r); }}"""
+        p(f"closer, 1/{scale}",[L,M,"ST"],w,h,sv,4,body)
+    refine("L3","M4","M3",8,(W8+1)//2,(H8+1)//2,2,2,"0.0006")
+    refine("L2","M3","M2",4,(W4+1)//2,(H4+1)//2,2,2,"0.0006","atomicAdd(csum,uint(min(b,0.5)*4096.0)); atomicAdd(ccnt,1u);")
+    refine("L1","M2","M1",2,(W2+3)//4,(H2+3)//4,4,3,"0.0008",
+           # Between the half steps: the low point of the curve through three.
+           "float near_[5]; for(int j=0;j<5;j++) near_[j]=cost(c,bv+vec2(j==1?-0.5:(j==2?0.5:0.0),j==3?-0.5:(j==4?0.5:0.0)),d);"
+           " vec2 bend=vec2(near_[1]+near_[2],near_[3]+near_[4])-2.0*near_[0];"
+           " bv+=clamp(0.25*vec2(near_[1]-near_[2],near_[3]-near_[4])/max(bend,vec2(1e-4)),-0.25,0.25);")
+    _camera(p, LOAD, W, H, W2, H2)
+    return "".join(out)
+
+
+def _folder() -> Path:
+    from . import storage
+    return Path(storage.DATA_DIR) / FOLDER
+
+
+def cache_options() -> dict:
+    """mpv options that keep compiled shaders on disk. Every core has them,
+    so the hidden run and the player read the same cache."""
+    try:
+        folder = _folder() / "cache"
+        folder.mkdir(parents=True, exist_ok=True)
+        return {"gpu_shader_cache": True, "gpu_shader_cache_dir": str(folder)}
+    except OSError:
+        return {}
+
+
+def _machine() -> str:
+    return os.environ.get("COMPUTERNAME") or "this machine"
+
+
+def _key() -> str:
+    return f"{VERSION}"
+
+
+def _record() -> dict:
+    """What is known about this machine, {} when the shader must be compiled."""
+    from . import storage
+    record = (storage.load(READY_FILE, {}) or {}).get(_machine()) or {}
+    if record.get("key") != _key():
+        return {}
+    try:
+        if not any((_folder() / "cache").iterdir()):
+            return {}                   # the cache was cleared: 2.4s again
+    except OSError:
+        return {}
+    return record
+
+
+def _keep(record):
+    from . import storage
+    data = storage.load(READY_FILE, {}) or {}
+    data[_machine()] = record
+    storage.save(READY_FILE, data)
+
+
+def enabled() -> bool:
+    from . import app_settings
+    return (os.environ.get("ATOMIC_NO_MOTION") != "1"
+            and app_settings.get_smooth_motion())
+
+
+def ready() -> bool:
+    """Whether it can be switched on without a pause."""
+    return bool(_record())
+
+
+def working_size(width, height, screen_height, screen_width=None) -> tuple:
+    """The size the shader works at: the video's, or what the screen can show
+    of a larger one. By width too: a 3840x1608 film on his 2560x1440 panel was
+    worked at 3438 wide and then shown at 2560."""
+    width, height = int(width), int(height)
+    scale = min(screen_height / height if screen_height else 1.0,
+                screen_width / width if screen_width else 1.0)
+    if scale < 0.91:
+        width, height = round(width * scale), round(height * scale)
+    return width & ~1, height & ~1
+
+
+def plan(width, height, video_fps, display_fps, speed=1.0, screen_height=None,
+         screen_width=None):
+    """How to play this video here: {rate, step, frame_s, size}, or a string
+    saying why it is left as it is."""
+    if not width or not height or not video_fps or not display_fps:
+        return "the video or the screen has not said its rate"
+    speed = max(0.1, float(speed or 1.0))
+    if video_fps > MAX_SOURCE_FPS:
+        return f"{video_fps:.0f} frames a second already"
+    refreshes = display_fps / (video_fps * speed)
+    if refreshes < MIN_GAIN:
+        return f"{refreshes:.1f} refreshes a frame on this screen"
+    record = _record()
+    if not record:
+        return "the shader is not compiled yet"
+    size = working_size(width, height, screen_height, screen_width)
+    pixels = size[0] * size[1]
+    takes = float(record.get("gpu_ms") or 0.0) * pixels / WARM_PIXELS
+    if takes > 1000.0 / display_fps * GPU_SHARE:
+        return (f"the GPU would need {takes:.1f}ms of every "
+                f"{1000.0 / display_fps:.1f}ms")
+    if pixels * display_fps >= _lost_at:
+        return "it lost frames here earlier"
+    return {"rate": display_fps / speed, "step": 1.0 / refreshes,
+            "frame_s": 1.0 / video_fps, "size": size}
+
+
+# The least work it has been seen to lose frames at. For this run of the app
+# only: a game open beside it is the likelier reason, and games are closed.
+_lost_at = float("inf")
+
+
+def too_slow(size, display_fps):
+    """It lost frames at this size and rate: not tried again in this run."""
+    global _lost_at
+    _lost_at = min(_lost_at, size[0] * size[1] * display_fps)
+
+
+def shader_file(size, step) -> str:
+    """The shader on disk for this size. The step is only its first value;
+    `step_option` moves it while it runs."""
+    width, height = size
+    path = _folder() / f"motion-{VERSION}-{width}x{height}.glsl"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        half = path.with_suffix(".tmp")
+        half.write_text(build(width, height, step), encoding="utf-8",
+                        newline="\n")
+        os.replace(half, path)
+    return str(path)
+
+
+def step_option(step) -> str:
+    return f"am_step={step:.8f}"
+
+
+_warming = threading.Lock()
+
+
+def warm(on_done=None):
+    """Compile and time the shader in a second copy of the app, once per
+    version and machine. Returns at once."""
+    if sys.platform != "win32" or not enabled() or ready():
+        return
+    if not _warming.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            from . import logs, storage
+            command = [sys.executable]
+            if not getattr(sys, "frozen", False):
+                command.append(str(Path(__file__).resolve().parent.parent
+                                   / "main.py"))
+            command += [FLAG, str(storage.DATA_DIR)]
+            began = time.monotonic()
+            code = subprocess.run(
+                command, creationflags=0x08000000 | 0x00004000,  # hidden, below normal
+                stdin=subprocess.DEVNULL, timeout=90).returncode
+            record = _record()
+            logs.info(f"motion: shader compiled in {time.monotonic() - began:.1f}s, "
+                      f"{record['gpu_ms']:.2f}ms of GPU a refresh at 1080p"
+                      if record else f"motion: the shader could not be compiled "
+                      f"here (exit {code})")
+            if record and on_done is not None:
+                on_done()
+        except Exception:
+            from . import logs
+            logs.exception("The motion shader could not be prepared")
+        finally:
+            _warming.release()
+
+    threading.Thread(target=run, daemon=True, name="motion-warm").start()
+
+
+# What the hidden run plays: an ordinary picture and an HDR one. Every compiled
+# shader carries constants from the video's and the screen's brightness range
+# (found 16 December 2026: the same bytecode filed under another name on his
+# second monitor), so both are compiled for each screen. Anything else - a
+# screen plugged in later - compiles when it is met, in 0.8s.
+CARDS = ("av://lavfi:testsrc2=s=1920x1080:r=24",
+         "av://lavfi:testsrc2=s=1920x1080:r=24,format=yuv420p10,"
+         "setparams=color_primaries=bt2020:color_trc=smpte2084:"
+         "colorspace=bt2020nc")
+
+
+def warm_main(data_dir) -> int:
+    """The second copy (main.py's --motion-warm branch): no Qt, windows
+    nobody sees, a test card for a video."""
+    import ctypes
+    from ctypes import wintypes
+    from . import storage, video_backend
+    storage.DATA_DIR = Path(data_dir)
+    video_backend._load()
+    import mpv
+    user = ctypes.WinDLL("user32")
+    user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    user.CreateWindowExW.restype = ctypes.c_void_p
+    user.CreateWindowExW.argtypes = (
+        [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4)
+    screens = []
+    visit = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                               ctypes.POINTER(wintypes.RECT), ctypes.c_void_p)
+
+    def seen(_monitor, _dc, rect, _data):
+        screens.append((rect.contents.left, rect.contents.top))
+        return 1
+
+    user.EnumDisplayMonitors(None, None, visit(seen), None)
+    message = wintypes.MSG()
+
+    def wait(seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            while user.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                user.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.01)
+
+    options = {key: value for key, value in video_backend.default_options().items()
+               if key in ("gpu_context", "gpu_shader_cache",
+                          "gpu_shader_cache_dir", "target_colorspace_hint")}
+    taken = []
+    for left, top in screens or [(0, 0)]:
+        # WS_POPUP, NOACTIVATE | TOOLWINDOW, and never shown.
+        window = user.CreateWindowExW(0x08000080, "Static", "", 0x80000000,
+                                      left, top, 1920, 1080, None, None, None, None)
+        handle = mpv.MPV(wid=str(int(window)), ao="null", ytdl=False,
+                         video_sync="display-resample", **options)
+        try:
+            handle["glsl-shaders"] = shader_file((1920, 1080), 0.1)
+            handle["vf"] = f"@{LABEL}:fps=240"
+            for card in CARDS:
+                handle.play(card)
+                wait(0.5)
+                for _ in range(40):
+                    wait(0.25)
+                    try:
+                        passes = [p for p in handle.vo_passes["fresh"]
+                                  if "atomic motion" in p["desc"]]
+                        if passes and (handle.time_pos or 0) > 1.0:
+                            taken.append(sum(p["avg"] for p in passes) / 1e6)
+                            break
+                    except Exception:
+                        continue
+        finally:
+            handle.terminate()
+    if not taken:
+        return 1
+    _keep({"key": _key(), "gpu_ms": round(max(taken), 3),
+           "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+    return 0

@@ -199,6 +199,11 @@ def remember_audio_sync(detail: str):
         logs.exception("Could not remember the video sync mode")
 
 
+def _motion_cache() -> dict:
+    from . import motion
+    return motion.cache_options()
+
+
 def default_options() -> dict:
     """mpv options every player instance starts with.
 
@@ -298,6 +303,10 @@ def default_options() -> dict:
         # Stated rather than left implicit, because "off" is the claim
         # being made and mpv's default is not this file's to assume.
         "interpolation": False,
+        # Compiled shaders are kept on disk, which is what lets helpers/motion
+        # (in-between pictures made from motion, not blended) start without a
+        # 2.4s freeze. It is what replaced the two controls above.
+        **_motion_cache(),
         # Stated rather than left to mpv's probe, which is what Stremio
         # does too. d3d11 is the context d3d11va decoding hands its
         # surfaces to, so choosing anything else costs a copy per frame.

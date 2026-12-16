@@ -1593,6 +1593,7 @@ class _MoreSheet(QObject):
         self._asked_at = 0.0
         self._doc_ok = False          # the document has said `loaded`
         self._waiting = []            # what it is told before that
+        self._rows = None             # how many cards its last draw had
         self._ready_timer = QTimer(self)
         self._ready_timer.setSingleShot(True)
         self._ready_timer.timeout.connect(self._ready)
@@ -1721,11 +1722,7 @@ class _MoreSheet(QObject):
         if self._view is None:
             logs.info("details sheet: no web view to open")
             return
-        fresh = self.url()
-        if fresh != self._url:          # an id resolved after the sheet was made
-            self._url = fresh
-            self._doc_ok = False        # the new document says `loaded` again
-            self._view.show_url(fresh)
+        self.retarget()
         self._asked_at = time.monotonic()
         self._state = "opening"
         try:
@@ -1745,6 +1742,32 @@ class _MoreSheet(QObject):
         self._tell({"sheet": "prep", "under": under})
         self._ready_timer.start(SHEET_READY_WAIT_MS if self._doc_ok
                                 else SHEET_LOAD_WAIT_MS)
+
+    def retarget(self):
+        """Point the sheet at the title as it is known now.
+
+        **It stays the same document.** Only what follows the `#` changes, so
+        Chromium keeps the page and it never says `loaded` again. Waiting for
+        that held every title opened from the Schedule, whose rows carry no id
+        until one is looked up: the scroll sat for 5s, and then a page that had
+        never been told to come in was put over the title. His log, 16 December
+        2026, "the page gets stuck!!!!": `picture in place after 5047ms` and no
+        `sheet move` behind it. So whether it is listening is left as it was,
+        and the id is handed over when it lands (_on_resolved_id) rather than
+        under his scroll."""
+        if self._view is None or self._page._closed:
+            return
+        fresh = self.url()
+        if fresh != self._url:
+            self._url = fresh
+            self._view.show_url(fresh)
+
+    def title_known(self):
+        """The title's details have landed. A sheet drawn before them found no
+        genres to go by and nothing to suggest, so an empty one asks again."""
+        self.retarget()
+        if self._view is not None and not self._rows:
+            self._tell({"redraw": True})
 
     def _tell(self, body):
         """Tell the document, or keep it until the document is listening -
@@ -1871,6 +1894,8 @@ class _MoreSheet(QObject):
             elif action == "key" and body.get("key") == "Alt+Left":
                 self.close()
             elif action == "diag":
+                if body.get("what") == "route drawn":
+                    self._rows = int(body.get("rows") or 0)
                 logs.info("details sheet: " + ", ".join(
                     f"{k}={v}" for k, v in body.items() if k != "action"))
             elif action == "open":
@@ -2625,6 +2650,9 @@ class DetailsPage(GlassPage):
         # download panel and progress syncing all read imdb_id off it,
         # and re-deriving it per feature would be three more lookups.
         self.entry["imdb_id"] = imdb_id
+        sheet = getattr(self, "_sheet", None)
+        if sheet is not None:
+            sheet.retarget()
         # **And now the artwork, which nothing had asked for.** The owner,
         # 4 September 2026: "when I enter the watches from the schedule
         # page the ep list page bg is blurred and the logo does not
@@ -2680,6 +2708,9 @@ class DetailsPage(GlassPage):
             return
         self._finish_refresh()
         self._show_meta(meta)
+        sheet = getattr(self, "_sheet", None)
+        if sheet is not None:
+            sheet.title_known()
 
     def _show_meta(self, meta):
         """Put a Cinemeta answer on the page - the facts, the season

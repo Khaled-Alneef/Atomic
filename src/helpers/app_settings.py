@@ -422,6 +422,22 @@ def get_blur_episode_stills() -> bool:
     return bool(_load().get("blur_episode_stills", False))
 
 
+def get_smooth_motion() -> bool:
+    """Whether camera moves and credits glide at the screen's refresh rate
+    (Settings > Watching, helpers/motion). **On unless he turned it
+    off**: the owner,
+    16 December 2026, "make sure when users update the app they have the setting
+    on Yes by default" (the choices read On and Off since the day after).
+    3.45.1 kept a level here; every one of them but "off" is on."""
+    return _load().get("smooth_motion", True) not in (False, "off")
+
+
+def set_smooth_motion(on: bool):
+    data = _load()
+    data["smooth_motion"] = bool(on)
+    storage.save(SETTINGS_FILE, data)
+
+
 def get_subtitle_font() -> str:
     """The family the player draws subtitles in, or "" for mpv's own and
     each .ass script's own styles (the player's Subtitles panel, Font -
@@ -522,6 +538,26 @@ def music_launch_url(url: str) -> str:
             urllib.parse.urlencode(pairs), parts.fragment))
     except Exception:
         return raw
+
+
+# How long the question on leaving a chapter waits before the music closes by
+# itself (helpers/music_prompt). The owner, 17 December 2026: "starting from 0
+# seconds (directly close the music when leaving the chapter) then 5 seconds up
+# 60 seconds as increments of 5".
+MUSIC_CLOSE_CHOICES = tuple(range(0, 61, 5))
+MUSIC_CLOSE_DEFAULT = 10
+
+
+def get_music_close_seconds() -> int:
+    """Settings > Reading. 0 closes the music at once, with no question."""
+    saved = _load().get("music_close_seconds", MUSIC_CLOSE_DEFAULT)
+    return saved if saved in MUSIC_CLOSE_CHOICES else MUSIC_CLOSE_DEFAULT
+
+
+def set_music_close_seconds(seconds: int):
+    data = _load()
+    data["music_close_seconds"] = int(seconds)
+    storage.save(SETTINGS_FILE, data)
 
 
 def set_manga_music_url(url: str):

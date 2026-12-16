@@ -159,8 +159,7 @@ class WebReader(QWidget):
         # written here: _open_music_quietly opens the URL in a browser
         # window and then tucks and minimises it (there is a great deal
         # of hard-won behaviour in that, down to which order the window
-        # is resolved in), and close_music_now is what the back button
-        # already used.
+        # is resolved in), and leave_music is what every way out calls.
         # Only while a chapter is actually open: the chapter *list*
         # never played it, and WebGenreBrowse borrows this shell with an
         # entry that is a genre name, which is not a title to score.
@@ -476,15 +475,8 @@ class WebReader(QWidget):
         self.close_reader()
 
     def close_reader(self):
-        # The music goes with the reader, exactly as it does on the Qt
-        # one - reader.close_music_now is what its back button calls.
-        if getattr(self, "_music", False):
-            try:
-                from windows import reader as _qt_reader
-                _qt_reader.close_music_now()
-            except Exception:
-                logs.exception("The reading music could not be stopped")
-            self._music = False
+        # Every way out ends here: the bar's chevron, Escape, button 4.
+        window, music, self._music = self.window(), getattr(self, "_music", False), False
         # The view goes down first. Its widget is a native window, and Qt
         # excludes a native child's rectangle from the top-level's own
         # painting - so a reader merely hidden leaves a hole where it was
@@ -498,6 +490,14 @@ class WebReader(QWidget):
             self.closed.emit()
         except RuntimeError:
             pass
+        # Last, so the page underneath is already back when the question
+        # about the music comes up over it.
+        if music:
+            try:
+                from windows import reader as _qt_reader
+                _qt_reader.leave_music(window)
+            except Exception:
+                logs.exception("The reading music could not be stopped")
         self.deleteLater()
 
 

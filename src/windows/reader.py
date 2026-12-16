@@ -66,7 +66,7 @@ from collections import OrderedDict
 
 from PyQt6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer
 
-from helpers import drawn_icons
+from helpers import drawn_icons, music_prompt
 from PyQt6.QtCore import pyqtSignal as Signal
 from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QImage,
                          QPainter, QPixmap)
@@ -4337,12 +4337,10 @@ class ReaderPage(GlassPage):
             return
         self._closed = True
         _release_edge_reach(self.window())
-        # Leaving the reader is leaving the manga - this lands on Home,
-        # not back on the chapter list - so the music goes with it. The
-        # grace period is what keeps it playing while the *details*
-        # chapter list swaps one reader for the next: that reader opens
-        # for the same title inside the window and cancels this.
-        stop_music(_MUSIC_STOP_GRACE_MS)
+        # Asks whether to keep the music on. A reader swapped for the next
+        # by the details chapter list is an answer too: opening one takes
+        # the question down (_open_music_quietly).
+        leave_music(self.window())
         self._save_timer.stop()
         self._write_position()
         self._drop_refresh_toast()
@@ -4447,9 +4445,11 @@ def _origin_page_name(window):
 # ch without leaving, do not close it; close when leaving the whole
 # manga page".
 #
-# So: one music window per entry. Opening a reader for the entry that is
-# already playing does nothing at all; leaving the reader closes the
-# window; opening one again starts it again.
+# So: one music window, and since 17 December 2026 one for *any* title.
+# Leaving the reader asks (leave_music); kept, the music carries on and the
+# next chapter of anything joins it. His words: "if the user keeps the Music
+# and enter another or the same chapter from another or the same readable it
+# should not open a new Music window while the other is already running".
 #
 # `hwnd` is the window the launch actually created, found by the same
 # sweep that minimizes it (_hush_browser_window). It is only ever a
@@ -4459,7 +4459,13 @@ def _origin_page_name(window):
 # playing.
 _music = {"key": None, "hwnd": None, "pid": None, "settled": False,
           "gesture_sent": False, "pressed_at": None, "reviving": False,
-          "launch": 0}
+          "launch": 0, "pending": None}
+
+# A harness's stand-in for the browser: the full path of a program to open
+# instead, taken as already playing, so a test of everything around the music
+# makes no sound, presses no key and takes nobody's foreground (CLAUDE.md
+# rule 14). Never set on his machine.
+_MUSIC_STANDIN = os.environ.get("ATOMIC_MUSIC_STANDIN") or ""
 
 # Every browser pid this session ever spawned for music, so a stuck
 # close can prove a process is ours before ending it - see
@@ -4567,6 +4573,8 @@ def _default_browser_path() -> str:
     to minimize its window (see _hush_browser_window) and, now, to close
     it again (see stop_music)."""
     global _BROWSER_PATH
+    if _MUSIC_STANDIN:
+        return _MUSIC_STANDIN
     cached = _BROWSER_PATH
     if cached is not None:
         return cached
@@ -4958,6 +4966,8 @@ def _window_exe(hwnd) -> str:
 def _browser_is_audible() -> bool:
     """True when the default output device is currently carrying audio
     from the default browser's processes - see _audible."""
+    if _MUSIC_STANDIN:
+        return True
     exe = _default_browser_exe()
     return _audible(exe) if exe else False
 
@@ -5163,6 +5173,8 @@ def _fallback_refront(window):
 
 def _refront(window):
     """Pull Atomic back over whatever just took the foreground."""
+    if _MUSIC_STANDIN:
+        return
     try:
         if window.isMinimized():
             window.showNormal()
@@ -5261,9 +5273,12 @@ def _hush_browser_window(window, was_foreground, launch_id=None,
         return
     import ctypes
     user32 = ctypes.windll.user32
-    deadline = time.monotonic() + _MUSIC_HUSH_S
     state = launch_state if launch_state is not None else {
         "pid": None, "seen": False, "before": set()}
+    # In the state, not a local: a reader opened again before the window has
+    # appeared takes this same watch over and gives it its full time back
+    # (_adopt_launch).
+    state["deadline"] = time.monotonic() + _MUSIC_HUSH_S
 
     def abandoned():
         return launch_id is not None and _music.get("launch") != launch_id
@@ -5308,9 +5323,10 @@ def _hush_browser_window(window, was_foreground, launch_id=None,
                 hwnd = new_music_window()
                 if (hwnd and hwnd != was_foreground
                         and hwnd not in state.get("before", ())):
+                    state["seen"] = True
                     _close_abandoned_music(hwnd)
                     return
-                if time.monotonic() < deadline:
+                if time.monotonic() < state["deadline"]:
                     QTimer.singleShot(_MUSIC_HUSH_STEP_MS, sweep)
                 return
             hwnd = user32.GetForegroundWindow()
@@ -5336,10 +5352,10 @@ def _hush_browser_window(window, was_foreground, launch_id=None,
                                            or _music["pid"])
                 if hwnd and hwnd != was_foreground:
                     first_sighting(hwnd)
-            if time.monotonic() < deadline:
+            if time.monotonic() < state["deadline"]:
                 QTimer.singleShot(_MUSIC_HUSH_STEP_MS, sweep)
         except Exception:
-            pass    # a window that died mid-sweep is not worth a log
+            state["deadline"] = 0   # the watch is over; nothing to take over
 
     QTimer.singleShot(_MUSIC_HUSH_STEP_MS, sweep)
 
@@ -5416,13 +5432,11 @@ def _open_music_quietly(window, entry):
 
     Never raises; no music URL means nothing happens.
 
-    **One window per title, not one per chapter, and no clock in it.**
-    Opening a reader for the title already playing does nothing at all,
-    so turning pages and stepping through chapters never restarts the
-    music or picks another focus fight. Leaving the reader closes it
-    (see stop_music), and opening one again starts it again - which is
-    the behaviour the ten-minute throttle that used to live here got
-    wrong in both directions.
+    **One window, whatever is read in it, and no clock in it.** Opening
+    any reader while the music is up does nothing at all, so it is never
+    restarted, pressed again or opened twice. Leaving the reader asks
+    whether to keep it (leave_music); closed, or shut by hand in the
+    browser meanwhile, the next reader starts it again.
 
     Opened in a browser window of *this app's* making wherever the
     browser is one we know the switch for (_NEW_WINDOW_SWITCH), because
@@ -5431,10 +5445,15 @@ def _open_music_quietly(window, entry):
     owner's other tabs are not ours to take down."""
     key = _music_key(entry)
     _cancel_music_stop()
-    if _music["key"] == key and _music["hwnd"]:
-        return                  # already playing for this title
-    if _music["key"] is not None and _music["key"] != key:
-        stop_music()            # a different title: swap, don't stack
+    # Back in a chapter while the question is still up: the music simply
+    # carries on, and there is nothing left to ask.
+    music_prompt.dismiss()
+    if music_running():
+        _music["key"] = key
+        logs.info("music: already playing; this chapter joins it")
+        return
+    if _adopt_launch(key):
+        return
     try:
         url = app_settings.get_manga_music_url()
     except Exception:
@@ -5449,8 +5468,9 @@ def _open_music_quietly(window, entry):
     # window and close it (see _hush_browser_window's `abandoned`).
     _music["launch"] = _music.get("launch", 0) + 1
     launch_id = _music["launch"]
-    launch_state = {"pid": None, "seen": False,
-                    "before": _top_level_windows()}
+    launch_state = {"id": launch_id, "pid": None, "seen": False,
+                    "deadline": 0, "before": _top_level_windows()}
+    _music["pending"] = launch_state
     # Resolved here, on this thread, before anything else can want it:
     # both the launch below and _hush_browser_window ask for it, and the
     # order they used to ask in is what silenced the first open of every
@@ -5582,6 +5602,65 @@ def _music_key(entry):
     return str(entry.get("id") or (entry.get("title") or "").strip().lower())
 
 
+def music_running() -> bool:
+    """Is the music window this app opened still open? Its window, not its
+    sound: paused by hand is still his music, and shut by hand is not."""
+    hwnd = _music.get("hwnd")
+    if not hwnd or os.name != "nt":
+        return False
+    try:
+        import ctypes
+        if not ctypes.windll.user32.IsWindow(hwnd):
+            return False
+        # Windows reuses handles, and this answer decides what gets closed.
+        return _window_exe(hwnd) in ("", _default_browser_exe())
+    except Exception:
+        return False
+
+
+def _adopt_launch(key) -> bool:
+    """Take over a launch whose window has not appeared yet.
+
+    Out of a chapter and into another inside the second or so a browser needs
+    to open left two music windows up: the first launch was abandoned, but its
+    watch stands down once another launch has the music, so nothing ever closed
+    its window (_hush_browser_window's `abandoned`). One launch, handed over."""
+    state = _music.get("pending")
+    if (not state or state["seen"]
+            or time.monotonic() >= state["deadline"]):
+        return False
+    state["deadline"] = time.monotonic() + _MUSIC_HUSH_S
+    _music["launch"] = state["id"]
+    _music["key"] = key
+    _music["hwnd"] = None
+    _music["pid"] = state["pid"]
+    logs.info("music: still opening; this chapter joins it")
+    return True
+
+
+def leave_music(window):
+    """What every way out of a reader does with the music: the one place
+    both readers call (web_reader.WebReader.close_reader, ReaderPage.leave).
+
+    Running, it is his to decide - "Do you want to keep the music on?" - and
+    it plays on while the question is up. No, and the time running out
+    (Settings > Reading, ten seconds unless he chose another), close it as
+    leaving always has; a time of 0 closes it without asking. Not up yet,
+    there is nothing to ask about and the launch is abandoned, as before."""
+    seconds = app_settings.get_music_close_seconds()
+    if seconds and music_running():
+        try:
+            music_prompt.ask(window, _keep_music, close_music_now, seconds)
+            return
+        except Exception:
+            logs.exception("could not ask about the reading music")
+    close_music_now()
+
+
+def _keep_music():
+    logs.info("music: kept on after leaving the reader")
+
+
 def _cancel_music_stop():
     global _music_stop_timer
     if _music_stop_timer is not None:
@@ -5605,6 +5684,7 @@ def close_music_now():
     forces it in the same breath."""
     hwnd = _music.get("hwnd")
     _cancel_music_stop()
+    music_prompt.dismiss()      # the app closing under the question
     _music["hwnd"] = None
     _music["key"] = None
     _music["pid"] = None

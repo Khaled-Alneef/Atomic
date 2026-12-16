@@ -105,6 +105,17 @@ if "--imdb-index" in sys.argv:
     raise SystemExit(_imdb_ratings.build_main(sys.argv[_flag + 1],
                                               sys.argv[_flag + 2]))
 
+# **The motion shader, compiled in a second copy of the app** on a window that
+# is never shown: 2.4s of D3D compiling that would otherwise freeze the first
+# episode (helpers/motion).
+if "--motion-warm" in sys.argv:
+    _here = Path(__file__).resolve().parent
+    if str(_here) not in sys.path:
+        sys.path.insert(0, str(_here))
+    from helpers import motion as _motion
+    raise SystemExit(_motion.warm_main(
+        sys.argv[sys.argv.index("--motion-warm") + 1]))
+
 from helpers import (app_settings, changes, downloads, frame_pacing, images, layout, logs,
                      notifications,
                      rail_anim, rail_icons, splash, top_nav, window_chrome,
@@ -7291,6 +7302,10 @@ def main():
             torrent_engine.prewarm()
     except Exception:
         logs.exception("Could not warm the torrent session")
+    # The motion shader, compiled once per version while nothing is playing.
+    # Late enough to stay out of the way of the window's own start.
+    from helpers import motion
+    QTimer.singleShot(8000, motion.warm)
     # **No startup work on launch - the entry is touched only when he
     # ticks it.** 27 September 2026: Defender quarantined the installed
     # Atomic.exe as Behavior:Win32/Persistence.A!ml five seconds after a

@@ -72,7 +72,7 @@ from PyQt6.QtWidgets import (
 )
 
 from helpers import (skiptimes, app_settings, artwork, downloads, logs,
-                     mkv_subs, moving_text, net, storage, sub_sync, theme, video_backend,
+                     mkv_subs, motion, moving_text, net, storage, sub_sync, theme, video_backend,
                      watch_marks, window_chrome)
 from helpers import drawn_icons
 from helpers.widgets import (Card, GlassPage, GlyphButton, LogoProgress,
@@ -4092,6 +4092,10 @@ class PlayerPage(GlassPage):
         # does - see _seek_absolute.
         self._pending_start_seek = None
         self._buffering_percent = 0
+        # The in-between pictures while they are being made - see _fit_motion.
+        self._motion = None
+        self._motion_why = None
+        self._motion_shift = 0.0
         # What the presentation has been doing - see _watch_cadence.
         self._cadence_fps = 0.0
         self._cadence_bad = 0
@@ -6144,6 +6148,13 @@ class PlayerPage(GlassPage):
                      "sub-text/ass-full"):
             self.handle.observe_property(name, self._mpv_property)
         self._scroll_frames = False         # a new core has no filter
+        self._motion = None                 # nor this one (_fit_motion)
+        self._motion_why = None
+        # Shown one source frame late, so the sound waits for it - and before
+        # the file is opened: moved at the first frame, mpv took 33s to bring
+        # the two together again (16 December 2026).
+        self._shift_for_motion(
+            1.0 / 23.976 if motion.enabled() and motion.ready() else 0.0)
         self.handle.register_event_callback(self._mpv_event)
         # **Whatever this episode was left set to, before any of the
         # three are pushed at mpv** - the owner's ask, 28 August 2026.
@@ -9738,6 +9749,8 @@ class PlayerPage(GlassPage):
                 self.handle["speed"] = speed
             except Exception:
                 logs.exception("Speed change failed")
+            self._speed = speed
+            self._fit_motion()
         # Reflected immediately rather than waiting for mpv's property
         # callback, so the panel's number follows the slider under the
         # finger instead of a beat behind it.
@@ -10165,6 +10178,7 @@ class PlayerPage(GlassPage):
                 self._runaway_gap = 0.0
                 self._runaway_bad = 0
                 self._begin_smooth_sync()
+                self._fit_motion()
                 # The seek index parsed now, off this thread, so the
                 # first arrow press does not pay for it - see
                 # torrent_engine._cue_table.
@@ -10663,7 +10677,7 @@ class PlayerPage(GlassPage):
         lost = ((dropped or 0) - self._cadence_frames_lost[0]
                 + (delayed or 0) - self._cadence_frames_lost[1])
         self._cadence_frames_lost = (dropped or 0, delayed or 0)
-        if getattr(self, "_scroll_frames", False):
+        if getattr(self, "_scroll_frames", False) or self._motion:
             return      # a frame a refresh: one lost is 4-6ms, not 42
         bad = moved > CADENCE_FPS_DRIFT or lost >= CADENCE_LOST_FRAMES
         self._cadence_bad = self._cadence_bad + 1 if bad else 0
@@ -10683,8 +10697,8 @@ class PlayerPage(GlassPage):
     def _on_subtitle_lines(self, lines):
         """Give a line that scrolls across the screen a position for every
         refresh, and take that back when it has gone (helpers/moving_text)."""
-        if self.handle is None:
-            return
+        if self.handle is None or self._motion:
+            return      # every refresh is drawn already (_fit_motion)
         wanted = moving_text.scrolls(lines, self._mpv_text("sub-ass-extradata", "")) \
             if lines and "\\move(" in str(lines) else False
         if wanted == getattr(self, "_scroll_frames", False):
@@ -10707,6 +10721,100 @@ class PlayerPage(GlassPage):
             self._scroll_frames = wanted
         except Exception:
             logs.exception("Could not change the rate subtitles are drawn at")
+
+    def _shift_for_motion(self, seconds):
+        """The sound and the subtitles `seconds` later, with the picture."""
+        self._motion_shift = seconds
+        try:
+            self.handle["audio-delay"] = seconds
+        except Exception:
+            logs.exception("Could not move the sound with the picture")
+
+    def _fit_motion(self):
+        """Make the pictures in between, at the rate this screen shows them
+        (helpers/motion) - or not, where there is nothing to gain or the GPU
+        cannot. Asked at the first frame of a file, when the speed changes and
+        at every save tick, which is what follows the window to a screen of
+        another rate and catches a shader that has just been compiled."""
+        if self._closing or self.handle is None or self._awaiting_first_frame:
+            return
+        try:
+            display = self._mpv_number("display-fps")
+            plan = "switched off" if not motion.enabled() else motion.plan(
+                self._mpv_number("video-params/w"),
+                self._mpv_number("video-params/h"),
+                self._mpv_number("container-fps"), display,
+                getattr(self, "_speed", 1.0),
+                self._mpv_number("display-height"),
+                self._mpv_number("display-width"))
+            if isinstance(plan, str):
+                if plan != self._motion_why:
+                    logs.info(f"motion: off - {plan}")
+                self._motion_why = plan
+                self._drop_motion()
+                return
+            was, self._motion_why = self._motion, None
+            if was and was["size"] == plan["size"] and \
+                    abs(was["rate"] - plan["rate"]) < 0.01 * plan["rate"] and \
+                    abs(was["step"] - plan["step"]) < 0.001 * plan["step"]:
+                return
+            if self._scroll_frames:
+                self.handle.command_async("vf", "remove", f"@{moving_text.LABEL}")
+                self._scroll_frames = False
+            self.handle["glsl-shader-opts"] = motion.step_option(
+                plan["step"])
+            if not was or was["size"] != plan["size"]:
+                self.handle["glsl-shaders"] = motion.shader_file(
+                    plan["size"], plan["step"])
+            self.handle.command_async(
+                "vf", "add", f"@{motion.LABEL}:fps={plan['rate']:.4f}")
+            self._motion = dict(plan, display=display)
+            if abs(self._motion_shift - plan["frame_s"]) > 0.0005:
+                self._shift_for_motion(plan["frame_s"])
+                self._apply_sub_delay()
+            self._motion_lost = None
+            self._motion_bad = 0
+            if getattr(self, "_motion_watch", None) is None:
+                self._motion_watch = QTimer(self)
+                self._motion_watch.setInterval(1000)
+                self._motion_watch.timeout.connect(self._watch_motion)
+            self._motion_watch.start()
+            logs.info(f"motion: on - {plan['size'][0]}x{plan['size'][1]}, "
+                      f"{1.0 / plan['step']:.2f} pictures a source frame at "
+                      f"{display:.0f}Hz")
+        except Exception:
+            logs.exception("Could not set up the in-between pictures")
+
+    def _drop_motion(self):
+        """Back to the source's own frames."""
+        if self._motion_shift:
+            self._shift_for_motion(0.0)
+            self._apply_sub_delay()
+        if not self._motion:
+            return
+        self._motion = None
+        self._motion_watch.stop()
+        self.handle.command_async("vf", "remove", f"@{motion.LABEL}")
+        self.handle["glsl-shaders"] = ""
+
+    def _watch_motion(self):
+        """Leave it when the GPU cannot keep up after all (a game open beside
+        the player): two seconds running with a sixth of the frames lost."""
+        if self._closing or self.handle is None or not self._motion:
+            return
+        lost = ((self._mpv_number("frame-drop-count") or 0)
+                + (self._mpv_number("vo-delayed-frame-count") or 0))
+        before, self._motion_lost = self._motion_lost, lost
+        if before is None:
+            return
+        bad = lost - before > self._motion["display"] / 6.0
+        self._motion_bad = self._motion_bad + 1 if bad else 0
+        if self._motion_bad < 2:
+            return
+        logs.info(f"motion: {lost - before:.0f} frames lost in a second, twice "
+                  f"running - leaving it off until Atomic is opened again")
+        motion.too_slow(self._motion["size"], self._motion["display"])
+        self._fit_motion()
 
     def _picture_runs(self, limit, window, blink=None):
         """Whether the picture is advancing faster than the clock: its rate
@@ -10903,6 +11011,7 @@ class PlayerPage(GlassPage):
     def _save_position(self):
         self._watch_runaway()
         self._watch_cadence()
+        self._fit_motion()
         if self._closing:
             return
         self._store_position()
@@ -11722,9 +11831,11 @@ class PlayerPage(GlassPage):
         said out loud once rather than logged into nothing."""
         if self.handle is None:
             return
+        # What mpv is told is the viewer's delay and the picture's own.
+        wanted = self._sub_delay + getattr(self, "_motion_shift", 0.0)
         for prop in ("sub-delay", "secondary-sub-delay"):
             try:
-                self.handle[prop] = self._sub_delay
+                self.handle[prop] = wanted
             except Exception:
                 # secondary-sub-delay does not exist on every mpv; the
                 # primary is the one that must not fail quietly.
@@ -11734,11 +11845,11 @@ class PlayerPage(GlassPage):
             actual = float(self.handle["sub-delay"])
         except Exception:
             return
-        if abs(actual - self._sub_delay) < 0.001 or self._delay_warned:
+        if abs(actual - wanted) < 0.001 or self._delay_warned:
             return
         self._delay_warned = True
         logs.warning(f"mpv kept sub-delay at {actual:.2f} after being asked"
-                     f" for {self._sub_delay:.2f}")
+                     f" for {wanted:.2f}")
         show_toast(self._toast_anchor(), "This Player Refused the Subtitle Delay")
 
     def _apply_sub_style(self):
@@ -12343,7 +12454,9 @@ class PlayerPage(GlassPage):
         than a zero that looks like a measurement."""
         width = self._mpv_number("width")
         height = self._mpv_number("height")
-        fps = (self._mpv_number("estimated-vf-fps")
+        # The release's own rate: what comes out of the filters is the screen's
+        # while the pictures in between are being made (_fit_motion).
+        fps = ((None if self._motion else self._mpv_number("estimated-vf-fps"))
                or self._mpv_number("container-fps"))
         # **Two frame rates, not one, and conflating them cost a bug
         # report.** The owner, 25 August 2026: "the vid player frames are

@@ -1539,3 +1539,51 @@ Photographed on the frozen build: Series › Completed, Collections › Plan to
 Watch, Clear All Filters. **Any element given `display` and then hidden with
 the `hidden` attribute needs its own `[hidden]` rule** - `.homepick[hidden]`
 was already one; the filter's rows were the ones nobody had looked at.
+
+## A camera move is drawn at the screen's rate (16 December 2026)
+
+`helpers/motion` (read its docstring first): a GPU shader that makes the
+pictures between two source frames, Settings > Watching > Smooth motion, On or
+Off, On by default. His two scenes were even in the file and evenly held on
+screen; 24 positions a second was the whole complaint. What the next person
+needs:
+
+- **The picture moves whole, as the camera moved, or not at all. Do not bring
+  back anything that moves its parts.** "Full" did, for anime, and was removed at
+  his word the same day: "it is ruining everything". Moving a person apart from
+  what is behind them invents the strip between the two: a band, stairs along a
+  hat, holes in it (1:45:18 of The Hobbit: The Battle of the Five Armies), then a
+  sheet that could not tear but dragged the background beside every outline 1.1px
+  the wrong way 24 times a second. One motion is fitted to the whole picture and
+  used only where it accounts for it (FIT) and serves nobody worse than the film
+  does (HURT).
+- **A still cannot acquit a moving picture.** One of his pictures was the film's
+  own frame to 2.6 levels and he was told the film did it; with smoothing off it
+  went away. Ask "does it go away with it off?" before calling it the film's.
+- **Score it, do not watch it.** Hold back real frames, have the shader make them
+  again and compare (ffmpeg's `libplacebo` filter runs the same file offline:
+  `custom_shader_path=`). To ask whether it left a shot alone, compare each
+  picture with the film's own frames.
+- **"It looks 1.15x" was not the speed.** Picture 1.0000x and sound 1.0005x at
+  240Hz over 22s: people who glide look hurried. Measure the clock first.
+- **The compiled shader is filed per screen and per brightness range**, so a
+  warm cache on one monitor is cold on the other. `motion.warm_main` covers
+  every screen, in SDR and HDR.
+- The shader's clock must run on through a frame that comes a refresh early or
+  late; started again at each frame it hiccuped 34 times in 231.
+- mpv's `--geometry=-1920+0` is measured from the right-hand edge: a bench window
+  meant for the second monitor covered part of his. Make the window yourself at
+  the monitor's own rectangle and hand mpv its `wid`.
+
+## The sheet stays one document when its title is (16 December 2026)
+
+"when I go to schedule page and click on some watch and scroll down it does not
+show the suggestion, the page gets stuck!!!!". A Schedule row has no id until
+one is looked up, so the sheet's address changed under his scroll - but only
+after the `#`, which is the same document, and it never says `loaded` twice.
+The host waited 5s for that and then showed a page that had never been told to
+come in (`picture in place after 5047ms` with no `sheet move` in his log).
+`_MoreSheet.retarget` leaves `_doc_ok` alone and runs when the id lands;
+`title_known` asks an empty sheet again once the genres are in. **A test title
+must resolve its id a moment after the page opens**: one that never does, or
+that had it already, passes on the broken build.
