@@ -351,6 +351,34 @@ def similar_video(entry, skip=()):
     return out
 
 
+def popular_video(entry, skip=()):
+    """The best rated of the same kind, for a title nothing is like: a new
+    season TMDB recommends nothing for and whose genres match no row (The
+    Prince of Tennis II's, off the Schedule, 16 December 2026) had an empty
+    page under it."""
+    kind = {"movie": "movie", "movies": "movie", "anime": "anime"}.get(_kind(entry), "series")
+    imdb = str(entry.get("imdb_id") or "")
+    try:
+        from . import anime_genres, catalog_index
+        with catalog_index._lock:
+            rows = list((catalog_index._load().get(kind) or {}).values())
+    except Exception:
+        return []
+    out = []
+    for row in sorted(rows, key=_rating, reverse=True):
+        other = str(row.get("imdb_id") or "")
+        if not other or other == imdb or other in skip:
+            continue
+        if kind == "anime" and not anime_genres.extra(row.get("title")):
+            continue                    # see similar_video: Western animation
+        row = dict(row)
+        row.setdefault("type", {"movie": "Movie", "anime": "Anime"}.get(kind, "Series"))
+        out.append(row)
+        if len(out) == ROW_MAX:
+            break
+    return out
+
+
 def similar_reading(entry, skip=()):
     """Reading-index rows of the same medium, ranked by shared genres."""
     from . import discover, reading_index

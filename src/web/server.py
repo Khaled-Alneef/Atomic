@@ -3284,9 +3284,14 @@ def _more_like(title, kind, imdb, url, entry_id=""):
             recs, pending = related.recommendations(entry)
             recs = [e for e in recs if e.get("imdb_id") not in skip]
             skip |= {e.get("imdb_id") for e in recs}
-            also = related.similar_video(entry, skip)
+            also, label = related.similar_video(entry, skip), "You Might Also Like"
+            if entry["imdb_id"] and not (recs or also or pending):
+                kind = entry["type"].strip().title()
+                also = related.popular_video(entry, skip)
+                label = {"Movie": "Popular Movies", "Anime": "Popular Anime"}.get(
+                    kind, "Popular Series")
             tabs = [{"key": "like", "label": "More Like This", "rows": cards(recs)},
-                    {"key": "also", "label": "You Might Also Like", "rows": cards(also)}]
+                    {"key": "also", "label": label, "rows": cards(also)}]
     except Exception:
         logs.exception("Could not build the rows under a title")
     # `sheettabs`, not `tabs`: app.js go() draws Saved/History's own tab row

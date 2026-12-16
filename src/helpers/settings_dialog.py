@@ -1335,14 +1335,25 @@ class SettingsDialog(QDialog):
 
         form.addSpacing(20)
         form.addWidget(QLabel("Picture", objectName="SectionTitle"))
+        motion_row = QHBoxLayout()
+        motion_row.addWidget(QLabel("Smooth motion"))
+        self.smooth_motion_combo = smooth_combo(QComboBox())
+        for value, label in (("auto", "Automatic (recommended)"), ("full", "Full"),
+                             ("light", "Light"), ("off", "Off")):
+            self.smooth_motion_combo.addItem(label, value)
+        self.smooth_motion_combo.setCurrentIndex(max(
+            0, self.smooth_motion_combo.findData(app_settings.get_smooth_motion())))
+        self.smooth_motion_combo.currentIndexChanged.connect(
+            self._save_smooth_motion)
+        motion_row.addWidget(self.smooth_motion_combo)
+        motion_row.addStretch()
+        form.addLayout(motion_row)
         motion_hint = QLabel(
-            "Off by default, and off is what most people want. The player "
-            "already locks every frame to your screen's refresh rate, which "
-            "is what stops panning judder - that is always on and is not "
-            "this setting. This one is different: it blends frames to "
-            "invent motion the release never had, so 24fps film looks like "
-            "video. Some people like it; it is the “soap opera” "
-            "look. Takes effect the next time something is played.",
+            "Moving shots glide at your screen's refresh rate instead of "
+            "stepping 24 times a second. Full smooths everything that moves. "
+            "Light smooths camera moves and credits, and leaves people as they "
+            "were filmed. Automatic is Full for anime and Light for films and "
+            "series. Off is the video exactly as it was made.",
             objectName="Muted",
         )
         motion_hint.setWordWrap(True)
@@ -1898,6 +1909,10 @@ class SettingsDialog(QDialog):
 
     def _toggle_fullscreen_on_startup(self, checked):
         app_settings.set_fullscreen_on_startup(checked)
+
+    def _save_smooth_motion(self, index):
+        app_settings.set_smooth_motion(
+            self.smooth_motion_combo.itemData(index) or "auto")
 
     def _save_resolution(self, index):
         value = self.resolution_combo.itemData(index)

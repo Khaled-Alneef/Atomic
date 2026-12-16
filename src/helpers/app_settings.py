@@ -422,6 +422,24 @@ def get_blur_episode_stills() -> bool:
     return bool(_load().get("blur_episode_stills", False))
 
 
+def get_smooth_motion() -> str:
+    """How far the player carries moving shots between the film's own frames
+    (Settings > Watching, helpers/motion.LEVELS). **Defaults to "auto"**: the
+    owner asked for the judder to be solved, 16 December 2026, not for a switch
+    to find. The choice is there because the look is taste. The first builds
+    kept a True/False here."""
+    level = _load().get("smooth_motion", "auto")
+    if isinstance(level, bool):
+        return "auto" if level else "off"
+    return level if level in ("auto", "full", "light", "off") else "auto"
+
+
+def set_smooth_motion(level: str):
+    data = _load()
+    data["smooth_motion"] = str(level)
+    storage.save(SETTINGS_FILE, data)
+
+
 def get_subtitle_font() -> str:
     """The family the player draws subtitles in, or "" for mpv's own and
     each .ass script's own styles (the player's Subtitles panel, Font -

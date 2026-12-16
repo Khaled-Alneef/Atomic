@@ -1539,3 +1539,83 @@ Photographed on the frozen build: Series › Completed, Collections › Plan to
 Watch, Clear All Filters. **Any element given `display` and then hidden with
 the `hidden` attribute needs its own `[hidden]` rule** - `.homepick[hidden]`
 was already one; the filter's rows were the ones nobody had looked at.
+
+## A moving shot is drawn at the screen's rate (16 December 2026)
+
+`helpers/motion` (read its docstring first): a GPU shader that makes the
+pictures between two source frames, on by default, Settings > Watching >
+Smooth motion. His two scenes were even in the file and evenly held on screen;
+24 positions a second was the whole complaint. What the next person needs:
+
+- **Score it, do not watch it.** Throw away every second source frame, have the
+  shader make it again, compare with the real one (ffmpeg's `libplacebo` filter
+  runs the same file offline: `custom_shader_path=`). Pan 45.0 dB, credits 50.1;
+  the frame repeated scores 17.9 and 20.8. Then look at the worst pictures from
+  other shows: a missed cut and torn cartoon outlines were both found there, not
+  in his scenes.
+- **Doubt is cheap, but only where there is something to doubt.** The strip of
+  background coming out or going under beside anything that moves never
+  matches. Taken for doubt, it left a band 60-100px wide round every moving
+  person stepping at 24 a second in a picture that glided: the owner's "boarder
+  like blurred around him" (The Hobbit: The Battle of the Five Armies, 1:45:05).
+  It is drawn from the one frame that has it. What is really doubtful is where
+  *neither* frame confirms the other. No single picture shows this fault;
+  paint the doubt red over the picture and it is the first thing seen.
+- **Check the fastest part of a shot, not the calm part.** The band was fixed and
+  shown on 1:45:05, and his next picture was the camera whipping at 1:45:09,
+  with stairs along the hat. `flick.py`'s measure (a pixel that jumps away and
+  back inside three refreshes) says what a still cannot.
+- **Put his screenshot beside the film's own frame first.** His picture of the
+  hat at 1:45:05 matched a made one to 2.0 levels, and the pale patch in it was
+  in the untouched frame, in the 1080p copy and the 4K one.
+- **Tried and taken out:** letting an outline's pixel use a frame only where that
+  spot belonged to the same motion there. Five versions, 7.444-7.448% wrong
+  round him against 7.446% without: each swapped one faint line for another.
+  What does move it is how far the pictures are carried (`REACH`, since removed): glitching
+  pixels round him per 10,000 are 10.6 at 1.0, 8.8 at 0.5, 4.7 at 0.35, 2.4 at
+  0.25.
+- **For films the picture moves whole or not at all** (`build(camera=True)`,
+  Light). Four reports in one evening on The Hobbit, each a different face of
+  one fact: anything that moves a person apart from what is behind them invents
+  the strip between the two. Layers gave a band, stairs, then holes in a hat as
+  he lunged (1:45:18); a sheet that could not tear dragged the background beside
+  an outline 1.1px the wrong way 24 times a second (0.2-0.3px elsewhere). One
+  motion is fitted to the whole picture and used only where it accounts for it
+  (FIT) and serves nobody worse than the film does (HURT): 1,159 of 1,180
+  pictures of his scenes are now the film's own, pans and credits still glide,
+  and it costs 0.3ms against 1. Anime keeps Full and can still show a hole.
+- **A still cannot acquit a moving picture.** His last picture was the film's own
+  frame to 2.6 levels and he was told the film did it; with smoothing off it went
+  away. Ask "does it go away with it off?" before calling it the film's.
+- **`flick`'s count did not see the holes**: 11.69 with them, 11.67 without. To
+  ask whether a picture tears, draw the carry itself and measure its slope
+  (`1 + d carry/dx`, 0 is a fold); to ask whether it is right, keep every
+  fourth real frame and score the quarter positions.
+- **"It looks 1.15x" was not the speed.** Picture 1.0000x and sound 1.0005x at
+  240Hz over 22s. Full smoothing makes filmed people look hurried, so films and
+  series are Light (`motion.light`), anime Full. Measure the clock first, and
+  do not "fix" the speed.
+- **Every change to the picks is looked at on Family Guy S13E15 at 7:00** as well
+  as on a film: three of the eight steps of that fix made the film better and
+  the cartoon fall apart.
+- **The compiled shader is filed per screen and per brightness range**, so a
+  warm cache on one monitor is cold on the other. `motion.warm_main` covers
+  every screen, in SDR and HDR.
+- The shader's clock must run on through a frame that comes a refresh early or
+  late; started again at each frame it hiccuped 34 times in 231.
+- mpv's `--geometry=-1920+0` is measured from the right-hand edge: a bench window
+  meant for the second monitor covered part of his. Make the window yourself at
+  the monitor's own rectangle and hand mpv its `wid`.
+
+## The sheet stays one document when its title is (16 December 2026)
+
+"when I go to schedule page and click on some watch and scroll down it does not
+show the suggestion, the page gets stuck!!!!". A Schedule row has no id until
+one is looked up, so the sheet's address changed under his scroll - but only
+after the `#`, which is the same document, and it never says `loaded` twice.
+The host waited 5s for that and then showed a page that had never been told to
+come in (`picture in place after 5047ms` with no `sheet move` in his log).
+`_MoreSheet.retarget` leaves `_doc_ok` alone and runs when the id lands;
+`title_known` asks an empty sheet again once the genres are in. **A test title
+must resolve its id a moment after the page opens**: one that never does, or
+that had it already, passes on the broken build.
