@@ -1521,7 +1521,8 @@ def _open_manga_entry(parent, entry):
     if not opened_url:
         return False
     music_url = app_settings.get_manga_music_url()
-    if music_url:
+    from windows import reader
+    if music_url and not reader.music_running():    # one music window, ever
         # The same launch form the reader uses. Opened raw here until 23
         # August 2026, so the identical link autoplayed from the reader
         # and sat waiting for a click from this door.

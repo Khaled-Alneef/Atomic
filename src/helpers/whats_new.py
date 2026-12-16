@@ -30,6 +30,23 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.46": [
+        "Camera moves and rolling credits now glide at your screen's own "
+        "refresh rate instead of stepping 24 times a second, and people stay "
+        "as they were filmed. It is on by default: Settings > Watching > "
+        "Smooth motion.",
+        "Leaving a chapter while the reading music plays now asks whether to "
+        "keep it on, with the seconds left shown as it counts down. Keep it, "
+        "and the next chapter of anything carries on with the same music.",
+        "Choose how long that question waits in Settings > Reading, from 5 to "
+        "60 seconds, or 0 to close the music at once without asking.",
+        "Leaving a chapter and coming straight back no longer opens the "
+        "reading music twice.",
+        "The Reading row on Home now starts with what you read last, the way "
+        "Watching does.",
+        "A title opened from the Schedule shows its suggestions when you "
+        "scroll down, instead of getting stuck.",
+    ],
     "3.45": [
         "Subtitle lines that scroll across the screen now glide instead of "
         "jumping and doubling: they are redrawn at your screen's own "

@@ -1410,6 +1410,30 @@ class SettingsDialog(QDialog):
         manga_music_hint.setWordWrap(True)
         form.addWidget(manga_music_hint)
 
+        form.addSpacing(10)
+        close_row = QHBoxLayout()
+        close_row.addWidget(QLabel("Music auto close countdown duration"))
+        self.music_close_combo = smooth_combo(QComboBox())
+        # Thirteen rows scroll, and the bar takes its width out of them: at
+        # the list's own width every one read "10 ...nds".
+        self.music_close_combo.setMinimumWidth(150)
+        for seconds in app_settings.MUSIC_CLOSE_CHOICES:
+            self.music_close_combo.addItem(f"{seconds} seconds", seconds)
+        self.music_close_combo.setCurrentIndex(
+            self.music_close_combo.findData(app_settings.get_music_close_seconds()))
+        self.music_close_combo.currentIndexChanged.connect(self._save_music_close)
+        close_row.addWidget(self.music_close_combo)
+        close_row.addStretch(1)
+        form.addLayout(close_row)
+        close_hint = QLabel(
+            "When you leave a chapter you are asked whether to keep the music "
+            "on. With no answer it closes after this long. 0 seconds closes "
+            "it directly, without asking.",
+            objectName="Muted",
+        )
+        close_hint.setWordWrap(True)
+        form.addWidget(close_hint)
+
         form.addStretch()
         return page
 
@@ -1919,6 +1943,9 @@ class SettingsDialog(QDialog):
         value = self.resolution_combo.itemData(index)
         if value:
             app_settings.set_preferred_resolution(value)
+
+    def _save_music_close(self, index):
+        app_settings.set_music_close_seconds(self.music_close_combo.itemData(index))
 
     def _save_manga_music_url(self):
         app_settings.set_manga_music_url(self.manga_music_edit.text().strip())

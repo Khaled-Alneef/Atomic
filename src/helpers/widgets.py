@@ -760,6 +760,34 @@ def _toast_anchor_window(widget):
 STICKY_TOAST_MAX_MS = 120_000
 
 
+# A window standing in the toasts' corner (music_prompt), or None. A toast that
+# comes up meanwhile - the undo offer of a Remove pressed right after leaving a
+# chapter - stands above it, not over its buttons.
+_corner_holder = None
+
+
+def hold_corner(widget):
+    global _corner_holder
+    _corner_holder = widget
+
+
+def release_corner(widget):
+    """Only by whoever holds it: one fading out must not take it from the next."""
+    global _corner_holder
+    if _corner_holder is widget:
+        _corner_holder = None
+
+
+def _above_corner(y, height, gap=12) -> int:
+    """`y`, or high enough to clear whatever holds the corner."""
+    try:
+        if _corner_holder is not None and _corner_holder.isVisible():
+            return min(y, _corner_holder.geometry().top() - gap - height)
+    except RuntimeError:
+        pass
+    return y
+
+
 class Toast(QLabel):
     """A small, self-dismissing confirmation message in the bottom-right
     corner of the app's main window - for lightweight feedback (e.g.
@@ -849,6 +877,7 @@ class Toast(QLabel):
             area = screen.availableGeometry()
             x = max(area.left(), min(x, area.right() - size.width()))
             y = max(area.top(), min(y, area.bottom() - size.height()))
+        y = _above_corner(y, size.height())
         # One step, not a resize and then a move: a longer message grew to
         # the right from the old corner first, off the window's edge and
         # 120px onto the next monitor (caught by the test rig's guard, 15

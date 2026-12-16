@@ -540,6 +540,26 @@ def music_launch_url(url: str) -> str:
         return raw
 
 
+# How long the question on leaving a chapter waits before the music closes by
+# itself (helpers/music_prompt). The owner, 17 December 2026: "starting from 0
+# seconds (directly close the music when leaving the chapter) then 5 seconds up
+# 60 seconds as increments of 5".
+MUSIC_CLOSE_CHOICES = tuple(range(0, 61, 5))
+MUSIC_CLOSE_DEFAULT = 10
+
+
+def get_music_close_seconds() -> int:
+    """Settings > Reading. 0 closes the music at once, with no question."""
+    saved = _load().get("music_close_seconds", MUSIC_CLOSE_DEFAULT)
+    return saved if saved in MUSIC_CLOSE_CHOICES else MUSIC_CLOSE_DEFAULT
+
+
+def set_music_close_seconds(seconds: int):
+    data = _load()
+    data["music_close_seconds"] = int(seconds)
+    storage.save(SETTINGS_FILE, data)
+
+
 def set_manga_music_url(url: str):
     data = _load()
     data["manga_music_url"] = url or ""
