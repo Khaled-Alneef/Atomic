@@ -4384,6 +4384,7 @@ class PlayerPage(GlassPage):
         # again from AniSkip when that answers. See _refresh_skip_button.
         self._skips = []
         self._story_chapters = []
+        self._chapter_spans = []
         # A resolution the user pinned by hand (see _switch_stream). It
         # holds for the whole episode now, not just until the pick loads.
         self._requested_quality = None
@@ -6373,6 +6374,7 @@ class PlayerPage(GlassPage):
         # the middle of this one.
         self._skips = []
         self._story_chapters = []
+        self._chapter_spans = []
         self._skips_asked = False
         # Whether the crowd lookup has reported for this episode - see
         # _current_skip, which holds a 0:00 chapter opening until it has.
@@ -14461,7 +14463,8 @@ class PlayerPage(GlassPage):
         # report diagnosable from the log instead of from a guess.
         try:
             logs.info("chapter markers: " + (", ".join(
-                repr(str(c.get("title") or "")) for c in chapters) or "none"))
+                f"{str(c.get('title') or '')!r}@{float(c.get('time') or 0.0):.1f}"
+                for c in chapters) or "none"))
         except Exception:
             pass
         # **Where the release says the story is.** A chapter that names
@@ -14480,6 +14483,9 @@ class PlayerPage(GlassPage):
         self._story_chapters = ([(start, end) for section, start, end in named
                                  if not section and end > start]
                                 if any(section for section, _s, _e in named) else [])
+        # What an opening's end may be read off - skiptimes.snap_to_chapters.
+        self._chapter_spans = [(start, end) for _n, start, end in named
+                               if (start, end) not in self._story_chapters]
         for index, chapter in enumerate(chapters):
             title = str(chapter.get("title") or "").strip().lower()
             if not title:
@@ -14570,6 +14576,7 @@ class PlayerPage(GlassPage):
             return
         title = (self.entry or {}).get("title") or ""
         season, episode, run = self.season, self.episode, self._run
+        spans = list(getattr(self, "_chapter_spans", None) or [])
         try:
             from windows import tracker
             imdb = tracker._entry_imdb_id(self.entry) or _imdb_of(self.entry)
@@ -14581,6 +14588,11 @@ class PlayerPage(GlassPage):
                 found = skiptimes.fetch(title, season=season, episode=episode,
                                         episode_length=self._duration or 0.0,
                                         imdb=imdb or "")
+                # Family Guy S14E01: two databases, both half the intro.
+                # The file's chapter is asked first, it costs nothing.
+                found = skiptimes.season_length(
+                    skiptimes.snap_to_chapters(found, spans),
+                    imdb, season, episode)
             except Exception:
                 found = []
             # **Emitted even when it found nothing, and that is the

@@ -140,6 +140,38 @@ OPENING_MAX_POSITION = 0.85
 # that overlap - see _resolve_overlaps.
 CANONICAL_SPAN_S = {OPENING: 90.0, ENDING: 90.0, RECAP: 45.0}
 
+# **How far an opening may be lengthened, and by what.** His report, 19
+# December 2026: *"why is family guy ep skipped only half of the intro?"*
+# S14E01 was offered 0.0-19.2; the real one, read off the frames of the
+# file he played, is 0.0-31.0 (the dance, the title card at 30s).
+#
+# IntroDB's Family Guy rows are one machine upload: seasons 13-15 stamped
+# between 18:22:48 and 18:22:59 of 8 April 2026, one submission each, and
+# 32 of those 54 say 15.1-15.3. Six episodes checked by frame (S13E02/07/10,
+# S14E03/04/06) are all still mid-dance there, and the two fetched far
+# enough end at 30. TheIntroDB says 29.9-30.8 where somebody corrected it and
+# repeats the 15.2 where nobody has - so "two sources agree" was one bad
+# number twice. The two ways out, neither of which trusts that number:
+#
+# * snap_to_chapters: the file's own chapter starting where the opening
+#   starts says where it ends (31.0-31.5 in all seven files).
+# * season_length: without chapters (the Netflix release has none), the
+#   length neighbouring episodes agree on.
+#
+# The limits are S03E16's: opening 0.0-31.0, first chapter 0.0-286. An
+# unlimited rule skips four minutes of story there.
+EXTEND_MAX_S = 20.0
+SNAP_START_S = 3.0
+SNAP_CHAPTER_MAX_S = 100.0
+# Each side. TheIntroDB allows 30 requests in 10s (its x-ratelimit headers),
+# so one lookup is at most 11 of them; a refusal leaves the number as it was.
+NEIGHBOURS = 5
+NEIGHBOUR_AGREE_S = 1.5
+NEIGHBOUR_GAIN_S = 5.0
+BATCH_STAMP_S = 3.0
+
+_stamps = {}            # (imdb, season, episode) -> IntroDB's updated_at
+_openings = {}          # (source, imdb, season, episode) -> opening length
 _mal_cache = {}
 _skip_cache = {}
 _lock = threading.Lock()
@@ -330,6 +362,8 @@ def _clean(intervals, episode_length=0.0, resolve=True):
                    "source": row.get("source") or ""}
         if row.get("sources"):
             cleaned["sources"] = list(row["sources"])
+        if row.get("snapped"):
+            cleaned["snapped"] = row["snapped"]
         out.append(cleaned)
     out.sort(key=lambda row: row["start"])
     return _resolve_overlaps(out) if resolve else out
@@ -487,6 +521,9 @@ def _introdb(imdb, season, episode, timeout):
             continue
         rows.append({"type": kind, "source": "introdb",
                      "start": item.get("start_sec"), "end": item.get("end_sec")})
+        if kind == OPENING:
+            _stamps[(imdb, int(season or 1), int(episode))] = (
+                str(item.get("updated_at") or ""), item.get("submission_count"))
     return rows, bool(body.get("no_intro"))
 
 
@@ -598,11 +635,105 @@ def _ask_all(title, imdb, season, episode, episode_length, timeout):
     return rows, no_intro, said
 
 
+def snap_to_chapters(rows, chapters):
+    """Openings that stop inside the chapter they start with, carried to
+    that chapter's end. `chapters` is [(start, end)], without the ones the
+    file itself names as story. See EXTEND_MAX_S for why and the limits."""
+    out = []
+    for row in rows or []:
+        row = dict(row)
+        if row.get("type") == OPENING:
+            start, end = float(row["start"]), float(row["end"])
+            for a, b in chapters or []:
+                if (abs(a - start) <= SNAP_START_S
+                        and b - a <= SNAP_CHAPTER_MAX_S
+                        and 0.0 < b - end <= EXTEND_MAX_S):
+                    row.update(end=b, snapped="chapter")
+                    break
+        out.append(row)
+    return out
+
+
+def _opening_length(source, imdb, season, episode, timeout):
+    """One source's opening length for an episode, or None. Kept for the
+    session, failures excepted: the next episode asks about the same ones."""
+    key = (source, imdb, season, episode)
+    if key in _openings:
+        return _openings[key]
+    try:
+        rows = (_theintrodb(imdb, season, episode, 0.0, timeout)
+                if source == "theintrodb"
+                else _introdb(imdb, season, episode, timeout)[0])
+    except Exception:
+        return None
+    spans = [float(r["end"]) - float(r["start"]) for r in rows
+             if r["type"] == OPENING and r["start"] is not None
+             and r["end"] is not None]
+    _openings[key] = max(spans) if spans else None
+    return _openings[key]
+
+
+def _stamp_seconds(value):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def season_length(rows, imdb, season, episode, timeout=DEFAULT_TIMEOUT):
+    """Openings known only from a bulk upload, lengthened to what the
+    neighbouring episodes agree on. Touches nothing unless IntroDB's row
+    here was stamped within BATCH_STAMP_S of the next or previous
+    episode's, no other kind of source named it, and two or more
+    neighbours in TheIntroDB agree on one at least NEIGHBOUR_GAIN_S longer
+    (which a copy of IntroDB's number never is). Never raises; a worker's call, up to a dozen requests."""
+    from concurrent.futures import ThreadPoolExecutor
+    out = [dict(row) for row in rows or []]
+    imdb = str(imdb or "").strip().lower()
+    season, episode = int(season or 1), int(episode or 0)
+    target = next((r for r in out if r.get("type") == OPENING
+                   and "introdb" in (r.get("sources") or [])
+                   and "aniskip" not in r["sources"]
+                   and not r.get("snapped")), None)
+    stamp, count = _stamps.get((imdb, season, episode), ("", 0))
+    here = _stamp_seconds(stamp)
+    span = float(target["end"]) - float(target["start"]) if target else 0.0
+    if not target or here is None or (count or 0) > 1:
+        return out
+    beside = [e for e in (episode - 1, episode + 1) if e > 0]
+    around = [e for e in range(episode - NEIGHBOURS, episode + NEIGHBOURS + 1)
+              if e > 0 and e != episode]
+    try:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda e: _opening_length(
+                "introdb", imdb, season, e, timeout), beside))
+            stamps = [_stamp_seconds(_stamps.get((imdb, season, e), ("",))[0])
+                      for e in beside]
+            if not any(x is not None and abs(x - here) <= BATCH_STAMP_S
+                       for x in stamps):
+                return out
+            lengths = list(pool.map(lambda e: _opening_length(
+                "theintrodb", imdb, season, e, timeout), around))
+    except Exception:
+        return out
+    longer = sorted(x for x in lengths
+                    if x and NEIGHBOUR_GAIN_S <= x - span <= EXTEND_MAX_S)
+    groups = [[y for y in longer if abs(y - x) <= NEIGHBOUR_AGREE_S]
+              for x in longer]
+    best = max(groups, key=len, default=[])
+    if len(best) >= 2:
+        target.update(end=float(target["start"]) + best[len(best) // 2],
+                      snapped="season")
+    return out
+
+
 def describe(rows) -> str:
     """The kept intervals for the log, e.g. "op 44.6-134.6 [aniskip,introdb]"."""
     return ", ".join(
         f"{row['type']} {float(row['start']):.1f}-{float(row['end']):.1f}"
         f" [{','.join(row.get('sources') or [row.get('source') or '?'])}]"
+        + (f" (end from the {row['snapped']})" if row.get("snapped") else "")
         for row in rows) or "nothing"
 
 

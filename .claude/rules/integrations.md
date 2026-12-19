@@ -1794,3 +1794,17 @@ as season 1 because it aired first, so every JJK season-1 episode asked AniSkip
 about a trailer. Promo titles (PV/CM/Trailer/Teaser/Promo) are skipped now.
 Frozen build, a copy of his data: `skip offer: ed 1325.0-1415.0 [chapters]
 (refused as story: op 201.0-291.0 [aniskip])`.
+
+**Two databases agreeing can be one bad number twice** (the same evening: *"why
+is family guy ep skipped only half of the intro?"*). S14E01 was offered 0-19.2;
+its frames say 0-31. IntroDB's Family Guy rows are one machine upload (seasons
+13-15 stamped within 11s, 32 of 54 at 15.1-15.3, about half the real length) and
+TheIntroDB repeats them where nobody corrected it. Six more episodes checked by
+frame were all mid-dance at 15.2. `skiptimes.snap_to_chapters` ends an opening
+where the file's chapter it starts with ends (chapter under 100s, at most 20s
+added: S03E16's first chapter runs 286s over a 31s opening), and for a file with
+no chapters `season_length` takes the length two or more neighbours agree on,
+only when IntroDB's row is from such an upload. Sixteen episodes of fifteen other
+shows unchanged. TheIntroDB allows 30 requests per 10s; a test burst that passes
+it reads as "no neighbours". The log's `chapter markers` line carries times now.
+Frozen build: pressed at about 0:06, landed on the first shot after the title card.
