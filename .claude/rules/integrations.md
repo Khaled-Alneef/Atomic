@@ -1766,3 +1766,31 @@ also list first! both!". What is in place, all in `sub_sync`/`player`:
   file per session and remembers a 429 per host; the fit pass asks SubDL for 3
   rows at most and never after a refusal. Do not widen that without a quota
   measurement.
+
+## Skip times: three databases at once, and the file's chapters refuse a lone one (19 December 2026)
+
+His report: *"the intro detection seems not correct"* on Studio Apartment, Good
+Lighting, Angel Included. S01E01. Measured on his cached EMBER file (chapters
+Intro 0-126 / Main EP 126-1325 / ED / PV): AniSkip's only submission put the
+opening at 200.97-290.97 (Towa and Shintaro's first conversation), TheIntroDB
+filed the ending credits 1324.95-1421 as the "intro", IntroDB had nothing, and
+the episode has **no opening song** - 0:00-2:06 is a spoken prologue under the
+staff credits. AniSkip was asked first and alone, so nothing could contradict it.
+
+`skiptimes._ask_all` now asks AniSkip (MAL id), **TheIntroDB**
+(`api.theintrodb.org/v2/media`, TMDB numbering - answers "Failed to resolve
+episode mapping" rather than a wrong episode where Cinemeta's numbers differ) and
+**IntroDB** (`api.introdb.app/segments`, IMDb numbering, has `no_intro`) in
+parallel; both new ones are keyless, IMDb-keyed, 0.2-0.4s, and cover live action.
+`_merge` marks an interval two sources overlap on (`sources`); `player._on_skips`
+refuses a lone-source interval lying mostly inside a chapter that names no
+section, in a file that names its sections. An opening past 85% of the runtime is
+the credits (`OPENING_MAX_POSITION`). Agreement where they are right: JJK S01E03
+op 191.7 / 192.2 / 192.0s, Demon Slayer S01E05 44.2 / 45.4 / 44.6s. The old
+`api.theintrodb.com` host is dead and gone from the code.
+
+Found on the way: `mal_id` took **"Jujutsu Kaisen PV"** (2018 promo, MAL 38777)
+as season 1 because it aired first, so every JJK season-1 episode asked AniSkip
+about a trailer. Promo titles (PV/CM/Trailer/Teaser/Promo) are skipped now.
+Frozen build, a copy of his data: `skip offer: ed 1325.0-1415.0 [chapters]
+(refused as story: op 201.0-291.0 [aniskip])`.
