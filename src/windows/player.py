@@ -417,7 +417,9 @@ SUB_POS_OFFSET_MIN, SUB_POS_OFFSET_MAX, SUB_POS_OFFSET_STEP = -60, 10, 2
 #     them;
 #   * **AniSkip**, keyed by MyAnimeList id - verified live, Demon Slayer
 #     ep5 answers op 44.2-134.2s and ed 1290.6-1380.6s;
-#   * **TheIntroDB**, wired but unreachable from here (no DNS).
+#   * **TheIntroDB** and **IntroDB**, keyed by IMDb id, asked beside
+#     AniSkip; an interval two of them agree on outranks the chapter
+#     names, a lone one does not (see _on_skips).
 #
 # A chapter whose title contains one of these is that kind of chapter.
 # Matched on whole words where the word is short ("op", "ed"), or the
@@ -4381,6 +4383,8 @@ class PlayerPage(GlassPage):
         # Filled from mpv's own chapters the moment a file loads, and
         # again from AniSkip when that answers. See _refresh_skip_button.
         self._skips = []
+        self._story_chapters = []
+        self._chapter_spans = []
         # A resolution the user pinned by hand (see _switch_stream). It
         # holds for the whole episode now, not just until the pick loads.
         self._requested_quality = None
@@ -6369,6 +6373,8 @@ class PlayerPage(GlassPage):
         # AniSkip row - keeping the last one's would offer to skip into
         # the middle of this one.
         self._skips = []
+        self._story_chapters = []
+        self._chapter_spans = []
         self._skips_asked = False
         # Whether the crowd lookup has reported for this episode - see
         # _current_skip, which holds a 0:00 chapter opening until it has.
@@ -14457,9 +14463,29 @@ class PlayerPage(GlassPage):
         # report diagnosable from the log instead of from a guess.
         try:
             logs.info("chapter markers: " + (", ".join(
-                repr(str(c.get("title") or "")) for c in chapters) or "none"))
+                f"{str(c.get('title') or '')!r}@{float(c.get('time') or 0.0):.1f}"
+                for c in chapters) or "none"))
         except Exception:
             pass
+        # **Where the release says the story is.** A chapter that names
+        # no section ("Main EP", "Part A", "Episode") is story - but only
+        # in a file that names its sections at all; a release chaptered
+        # "Chapter 1..12" has said nothing about where its opening is.
+        # _on_skips refuses a lone crowd interval that sits inside one.
+        named = []
+        for index, chapter in enumerate(chapters):
+            words = set(re.findall(r"[a-z]+", str(chapter.get("title") or "").lower()))
+            start = float(chapter.get("time") or 0.0)
+            end = (float(chapters[index + 1].get("time") or 0.0)
+                   if index + 1 < len(chapters) else float(self._duration or 0.0))
+            named.append((bool(words & set(_CHAPTER_OPENING + _CHAPTER_ENDING
+                                           + _CHAPTER_RECAP)), start, end))
+        self._story_chapters = ([(start, end) for section, start, end in named
+                                 if not section and end > start]
+                                if any(section for section, _s, _e in named) else [])
+        # What an opening's end may be read off - skiptimes.snap_to_chapters.
+        self._chapter_spans = [(start, end) for _n, start, end in named
+                               if (start, end) not in self._story_chapters]
         for index, chapter in enumerate(chapters):
             title = str(chapter.get("title") or "").strip().lower()
             if not title:
@@ -14550,11 +14576,23 @@ class PlayerPage(GlassPage):
             return
         title = (self.entry or {}).get("title") or ""
         season, episode, run = self.season, self.episode, self._run
+        spans = list(getattr(self, "_chapter_spans", None) or [])
+        try:
+            from windows import tracker
+            imdb = tracker._entry_imdb_id(self.entry) or _imdb_of(self.entry)
+        except Exception:
+            imdb = _imdb_of(self.entry)
 
         def worker():
             try:
                 found = skiptimes.fetch(title, season=season, episode=episode,
-                                        episode_length=self._duration or 0.0)
+                                        episode_length=self._duration or 0.0,
+                                        imdb=imdb or "")
+                # Family Guy S14E01: two databases, both half the intro.
+                # The file's chapter is asked first, it costs nothing.
+                found = skiptimes.season_length(
+                    skiptimes.snap_to_chapters(found, spans),
+                    imdb, season, episode)
             except Exception:
                 found = []
             # **Emitted even when it found nothing, and that is the
@@ -14646,6 +14684,32 @@ class PlayerPage(GlassPage):
         # and answers nothing at all there, so `crowd` is empty and
         # every chapter marker stands exactly as before.
         crowd_kinds = {row.get("type") for row in found}
+        # **The release's chapters can refuse a lone crowd interval**
+        # (19 December 2026). His Studio Apartment S01E01, EMBER, chapters
+        # Intro 0-126 / Main EP 126-1325 / ED / PV: AniSkip's one
+        # submission put the opening at 200.97-290.97 - inside "Main EP",
+        # over Towa and Shintaro's first conversation - and it was the only
+        # source that answered, so "Skip Intro" went up over the story.
+        # A release that names its sections has said where the story is;
+        # an interval only one database knows, lying mostly inside a story
+        # chapter, is that database being wrong about this episode. Two
+        # sources agreeing outrank the chapter names (`sources`), and a
+        # file with no section names refuses nothing.
+        refused = []
+        story = list(getattr(self, "_story_chapters", None) or [])
+        if self._duration:
+            found = skiptimes._clean(found, self._duration, resolve=False)
+        if story:
+            judged = []
+            for row in found:
+                start, end = float(row.get("start") or 0.0), float(row.get("end") or 0.0)
+                inside = sum(max(0.0, min(end, b) - max(start, a)) for a, b in story)
+                if (len(row.get("sources") or []) < 2 and end > start
+                        and inside > (end - start) * 0.5):
+                    refused.append(row)
+                    continue
+                judged.append(row)
+            found = judged
         crowd_openings = [row for row in found
                           if row.get("type") == skiptimes.OPENING]
         kept = []
@@ -14670,6 +14734,12 @@ class PlayerPage(GlassPage):
         # see skiptimes._resolve_overlaps for the measured pairs.
         self._skips = skiptimes._resolve_overlaps(
             sorted(kept, key=lambda row: float(row.get("start") or 0.0)))
+        try:
+            logs.info("skip offer: " + skiptimes.describe(self._skips)
+                      + (" (refused as story: " + skiptimes.describe(refused) + ")"
+                         if refused else ""))
+        except Exception:
+            pass
         # What the crowd gave, and what survived being merged with the
         # file's own chapters - the two halves of "why was there no Skip
         # Intro". See skiptimes._aniskip for the raw answer.

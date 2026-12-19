@@ -35,6 +35,19 @@ People keep the 24 steps they were filmed at, which also answers "why is the
 speed looks like 1.15x ???????": the clock was exact (1.0000x over 22s), and
 people who glide look hurried.
 
+**A credit roll is two frames mixed, and a run is not let go on one frame's
+noise** (19 December 2026, "sometimes I feel like it speeds up the scene, also
+... a flicker especially on the ending credits like the Handyman Saitou"). The
+flicker was the switch from one frame to the next at the middle of each one,
+where a line of text changed shape at once (the draw pass says how much), and a
+carry that dipped for one frame when sparse credits blipped across FIT or HURT:
+the text glided short and jumped the rest. Over his ED's minute that was 282
+jolts; it is 16, 12 of them the renderer's first second. The speed was measured
+and is not the clock: his log holds display-resample at vsync-ratio 1.0 on every
+file, and over E01's 34,093 frames no carried glide moved faster than the film
+around it (none over 1.5x its pace). What did change pace was the carry coming
+and going, steps to a glide and back - 8.6 times a minute on E01, 3.8 now.
+
 The search is anchored on the pixels of a real frame, both ways; matching
 outwards from the middle let a vector jump clean over a line of credits, black
 on both sides being a perfect match.
@@ -65,7 +78,7 @@ FLAG = "--motion-warm"
 READY_FILE = "motion.json"
 FOLDER = "motion"
 # Bumped with any change to the shader: the compile is then done again.
-VERSION = 6
+VERSION = 7
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -88,8 +101,8 @@ _LOOP = re.compile(r"\bfor\(")
 
 
 _SAMPLE = """vec4 w4(float f){ float f2=f*f,f3=f2*f; return vec4(-0.5*f3+f2-0.5*f,1.5*f3-2.5*f2+1.0,-1.5*f3+2.0*f2+0.5*f,0.5*f3-0.5*f2); }
-vec3 at(uint i, vec2 q){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b); if(f.x+f.y<0.004) return fr(i,o).rgb;
-  vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0), lo=vec3(9.0), hi=vec3(-9.0);
+vec3 at(uint i, vec2 q, out vec3 lo, out vec3 hi){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b);
+  vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0); lo=vec3(9.0); hi=vec3(-9.0);
   for(int j=0;j<4;j++)for(int k=0;k<4;k++){ vec3 c=fr(i,o+ivec2(k-1,j-1)).rgb; s+=c*x[k]*y[j]; if(j>0&&j<3&&k>0&&k<3){lo=min(lo,c);hi=max(hi,c);} }
   return clamp(s,lo,hi); }
 """
@@ -140,8 +153,17 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
   float s0=0.0, s1=0.0, s2=0.0; for(int i=0;i<12;i++){ float d=length(v[i]-model(at_[i])), l=length(v[i]); s0+=seen_[i]; s1+=w[i]*(1.0-smoothstep(0.75+0.02*l,1.5+0.05*l,d)); s2+=w[i]*smoothstep(0.5,1.5,d-l); }
   part[me*3u]=s0; part[me*3u+1u]=s1; part[me*3u+2u]=s2;
   barrier(); if(me<3u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*3u+me]; all_[me]=t; }
-  barrier(); if(me==0u&&isnew==1u){ ca=vec4(mx,0.0); cb=vec4(my,0.0); float n=max(all_[0],1e-3); fits=all_[1]/n; hurts=all_[2]/n;
-    float want= all_[0]<4.0||seen<2u?0.0:smoothstep(FIT_LO,FIT_HI,fits)*(1.0-smoothstep(HURT_LO,HURT_HI,hurts)); 
+  barrier(); if(me==0u&&isnew==1u){ vec3 qa=ca.xyz, qb=cb.xyz; float qf=fits, qh=hurts; ca=vec4(mx,0.0); cb=vec4(my,0.0); float n=max(all_[0],1e-3); fits=all_[1]/n; hurts=all_[2]/n;
+    // A carried run whose camera moves as it did a frame ago is judged by the
+    // better of this frame and the last, on the same bars. Sparse credits
+    // blip across them for one frame (fits 0.79-0.83, hurts 0.016-0.023 on
+    // Handyman Saitou's ED, the roll at 10.3px every frame), and each blip
+    // was a carry of 0.58-0.78: the text glided short and jumped the rest
+    // mid-frame, 51 times in a minute. A person coming in is let go one
+    // frame later at most.
+    float moved=0.0, gap_=0.0; for(int i=0;i<4;i++){ vec3 k=vec3(1.0,i%2==0?-1.0:1.0,i<2?-0.5:0.5); vec2 now=model(k.yz); moved=max(moved,length(now)); gap_=max(gap_,length(now-vec2(dot(qa,k),dot(qb,k)))); }
+    bool run= good==12u&&carry>0.99&&gap_<0.5+0.03*moved;
+    float want= all_[0]<4.0||seen<2u?0.0:smoothstep(FIT_LO,FIT_HI,run?max(fits,qf):fits)*(1.0-smoothstep(HURT_LO,HURT_HI,run?min(hurts,qh):hurts));
     // Let go in the middle of a shot, it stays let go until half a second has
     // been right: coming and going is worse than either. A new shot starts fresh.
     if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+1u,12u):0u;
@@ -150,12 +172,26 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
     carry= good<12u?min(want,carry):(want<carry?want:min(want,carry+0.25)); }
   imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])),"16 16")
+    # Both frames are carried to the same moment and mixed by how far along it
+    # is; the one of less weight is first held to what the other has within a
+    # pixel, so a part the camera does not account for cannot leave a ghost.
+    # Taking the earlier frame and then the later one, switched at the middle,
+    # changed the letters' shape at once 24 times a second (19 December 2026,
+    # "a flicker especially on the ending credits ... clearer on the English
+    # words"): Handyman Saitou's ED rolls 10.38px a frame, so each frame draws
+    # every stroke at another sub-pixel phase - 0.78 levels apart at their best
+    # alignment against 0.15 of noise. The refresh after the switch was 1.2-1.4
+    # off what the move explained, against 0.22 around it; mixed, 0.36 against
+    # 0.30. Remade frames (every other one held back): 40.1 -> 41.9dB on the
+    # credits, the worst 22.0 -> 36.3, and five pans the same or better.
     p("draw",["NIL6","F0","F1","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
   if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
     vec2 z=inverse(mat2(1.0)+(u-0.5)*B)*(x-0.5*S-(u-0.5)*a); vec2 m=a+B*z; z+=0.5*S; vec2 e=z-0.5*m, l=z+0.5*m;
-    bool oe=any(lessThan(e,lo))||any(greaterThan(e,hi)), ol=any(lessThan(l,lo))||any(greaterThan(l,hi)); if(early&&oe&&!ol) early=false; else if(!early&&ol&&!oe) early=true;
-    r=at(early?P:C,clamp(early?e:l,lo+0.5,hi-0.5)); }}
+    bool oe=any(lessThan(e,lo))||any(greaterThan(e,hi)), ol=any(lessThan(l,lo))||any(greaterThan(l,hi));
+    vec3 pl,ph,cl,ch; vec3 a_=at(P,clamp(e,lo+0.5,hi-0.5),pl,ph), b_=at(C,clamp(l,lo+0.5,hi-0.5),cl,ch);
+    float k= oe&&!ol?1.0:(ol&&!oe?0.0:u);
+    r= k<0.5?mix(a_,clamp(b_,pl,ph),k):mix(clamp(a_,cl,ch),b_,k); }}
   imageStore(out_image,o,vec4(r,1.0)); }}""")
 
 

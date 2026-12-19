@@ -1,8 +1,8 @@
 """Where an episode's opening, ending and recap are, so the player can
 offer to skip them.
 
-Three sources, asked in this order, and they are genuinely different
-kinds of answer rather than one with backups:
+Four sources, and they are genuinely different kinds of answer rather
+than one with backups:
 
   * **The release's own chapter markers.** Free, instant, offline, and
     exactly right when present - a lot of fansub mkvs carry chapters
@@ -14,11 +14,43 @@ kinds of answer rather than one with backups:
     episode number. Verified live 21 August 2026: Demon Slayer
     (mal 38000) episode 5 answers `op 44.2 -> 134.2` and
     `ed 1290.6 -> 1380.6` in 1.7s. It needs no key.
-  * **TheIntroDB.** Asked for by name and wired up below, but it is
-    **dark from this machine and says so honestly**: measured the same
-    day, `api.theintrodb.com` has no DNS record at all (getaddrinfo
-    fails) and `theintrodb.com` times out before TLS. If it comes back,
-    this asks it without any other change.
+  * **TheIntroDB** (`api.theintrodb.org/v2/media`, keyless) and
+    **IntroDB** (`api.introdb.app/segments`, keyless), both keyed by
+    **IMDb id**, so they answer for live action too, which AniSkip
+    never could. They are asked beside AniSkip, never after it.
+
+**Why all three at once, and why agreement counts** (19 December 2026).
+His report: *"the intro detection seems not correct"* on Studio
+Apartment, Good Lighting, Angel Included. S01E01. Measured on his own
+cached EMBER file and the three databases:
+
+    AniSkip       op     200.97 -> 290.97   one submission, 1419.9s cut
+    TheIntroDB    intro 1324.95 -> 1421.00  (the ending credits)
+    IntroDB       nothing
+    the file      Intro 0 -> 126, Main EP 126 -> 1325, ED, PV
+
+and the episode itself, read off its frames and its English track:
+**there is no opening song in episode 1**. 0:00-2:06 is a spoken
+prologue with the staff credits drawn over it, ending on the title
+card; 3:21-4:51 is dialogue (Towa and Shintaro introducing themselves).
+So the one source that answered put "Skip Intro" over the story, a
+second source called the credits an intro, and the file's chapters were
+the only thing that knew where the story was. AniSkip being first and
+alone was the whole failure: nothing could contradict it.
+
+Now each source is asked in parallel, an interval two sources agree on
+(any overlap, same kind) is `confirmed`, and a lone one has to survive
+the checks the player makes against the file's chapters. On the titles
+where the sources were compared they agree closely when they are right:
+Jujutsu Kaisen S01E03's opening is 191.7 / 192.2 / 192.0s, Demon Slayer
+S01E05's 44.2 / 45.4 / 44.6s.
+
+**TheIntroDB numbers episodes the TMDB way, IntroDB the IMDb way** -
+the same as Cinemeta, which is what `season`/`episode` here are. Where
+the two differ (JJK S2E1 is TMDB's S1E25) TheIntroDB answers "Failed to
+resolve episode mapping" rather than the wrong episode, so asking it
+with Cinemeta's numbers is safe. The old `api.theintrodb.com` host has
+no DNS record and is gone from here.
 
 The MAL id comes from AniList, which this app already talks to -
 `Media.idMal` on a title search. Cached per title, because it never
@@ -29,6 +61,7 @@ button, never an error and never a wrong seek.
 """
 
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -41,9 +74,10 @@ _UA = "Atomic/1.0"
 DEFAULT_TIMEOUT = 8
 
 ANISKIP_URL = "https://api.aniskip.com/v2/skip-times"
-# Wired, unreachable from here (see the module docstring). Left as a
-# constant so turning it back on is one line if it ever resolves.
-INTRODB_URL = "https://api.theintrodb.com/v1"
+# Both keyed by IMDb id and keyless - see the module docstring. 0.3-0.4s
+# each from here, 19 December 2026.
+THEINTRODB_URL = "https://api.theintrodb.org/v2/media"
+INTRODB_URL = "https://api.introdb.app/segments"
 
 # What this app calls each kind, whatever a source calls it.
 OPENING = "op"
@@ -91,6 +125,14 @@ MAX_SPAN_S = 150.0
 # useful would throw away real data.
 ENDING_MIN_POSITION = 0.5
 RECAP_MAX_POSITION = 0.35
+# **An "opening" in the last stretch of the file is the credits filed
+# under the wrong name.** TheIntroDB answered Studio Apartment S01E01
+# with an intro at 1324.95 -> 1421.00 of a 1420s file - 93% in, exactly
+# the file's own "ED" chapter (19 December 2026). The rule openings had
+# no position check for still holds at the head: Demon Slayer's double
+# length premiere has its OP at 44%. 0.85 is far past that and well
+# inside every ending measured (89.7 - 94.6%).
+OPENING_MAX_POSITION = 0.85
 
 # How long each kind actually runs, from the 18 openings / 20 endings
 # measured 22 August 2026 (both median 90.0s) and the recaps measured
@@ -98,6 +140,38 @@ RECAP_MAX_POSITION = 0.35
 # that overlap - see _resolve_overlaps.
 CANONICAL_SPAN_S = {OPENING: 90.0, ENDING: 90.0, RECAP: 45.0}
 
+# **How far an opening may be lengthened, and by what.** His report, 19
+# December 2026: *"why is family guy ep skipped only half of the intro?"*
+# S14E01 was offered 0.0-19.2; the real one, read off the frames of the
+# file he played, is 0.0-31.0 (the dance, the title card at 30s).
+#
+# IntroDB's Family Guy rows are one machine upload: seasons 13-15 stamped
+# between 18:22:48 and 18:22:59 of 8 April 2026, one submission each, and
+# 32 of those 54 say 15.1-15.3. Six episodes checked by frame (S13E02/07/10,
+# S14E03/04/06) are all still mid-dance there, and the two fetched far
+# enough end at 30. TheIntroDB says 29.9-30.8 where somebody corrected it and
+# repeats the 15.2 where nobody has - so "two sources agree" was one bad
+# number twice. The two ways out, neither of which trusts that number:
+#
+# * snap_to_chapters: the file's own chapter starting where the opening
+#   starts says where it ends (31.0-31.5 in all seven files).
+# * season_length: without chapters (the Netflix release has none), the
+#   length neighbouring episodes agree on.
+#
+# The limits are S03E16's: opening 0.0-31.0, first chapter 0.0-286. An
+# unlimited rule skips four minutes of story there.
+EXTEND_MAX_S = 20.0
+SNAP_START_S = 3.0
+SNAP_CHAPTER_MAX_S = 100.0
+# Each side. TheIntroDB allows 30 requests in 10s (its x-ratelimit headers),
+# so one lookup is at most 11 of them; a refusal leaves the number as it was.
+NEIGHBOURS = 5
+NEIGHBOUR_AGREE_S = 1.5
+NEIGHBOUR_GAIN_S = 5.0
+BATCH_STAMP_S = 3.0
+
+_stamps = {}            # (imdb, season, episode) -> IntroDB's updated_at
+_openings = {}          # (source, imdb, season, episode) -> opening length
 _mal_cache = {}
 _skip_cache = {}
 _lock = threading.Lock()
@@ -110,6 +184,10 @@ def _get_json(url, timeout):
     deadline = net.deadline_in(timeout)
     with net.urlopen(request, timeout=timeout) as response:
         return json.loads(net.read_text(response, deadline))
+
+
+_PROMO_WORDS = re.compile(
+    r"\b(PV|CM|CMs|Trailer|Teaser|Promo|Promotional)\b", re.I)
 
 
 def mal_id(title: str, timeout: float = DEFAULT_TIMEOUT, season=None):
@@ -168,6 +246,15 @@ def mal_id(title: str, timeout: float = DEFAULT_TIMEOUT, season=None):
         matches = []
         for media in rows:
             names = [n for n in (media.get("title") or {}).values() if n]
+            # **A promo is not a season.** AniList files trailers as
+            # ONAs under the show's own name, and the season order below
+            # is by start date, so a promo that aired first *was* season
+            # 1: "Jujutsu Kaisen PV" (2018, 3 episodes, MAL 38777) took
+            # the slot of the 2020 series (40748), and AniSkip was asked
+            # about a trailer for every season-1 episode - 404, no
+            # button (19 December 2026). Matched on whole words only.
+            if any(_PROMO_WORDS.search(name) for name in names):
+                continue
             if media.get("idMal") and any(
                     title_match.similarity(title, name) >= 0.7
                     for name in names):
@@ -233,9 +320,12 @@ def _is_placeholder_opening(kind, start, span) -> bool:
             and abs(span - PLACEHOLDER_SPAN_S) < PLACEHOLDER_SPAN_EPSILON_S)
 
 
-def _clean(intervals, episode_length=0.0):
+def _clean(intervals, episode_length=0.0, resolve=True):
     """Drop what cannot be a real opening/ending/recap, resolve crowd
-    entries that contradict each other, and sort by start."""
+    entries that contradict each other, and sort by start.
+
+    `resolve=False` keeps overlapping rows from different sources apart,
+    so _merge can count how many sources agree before choosing one."""
     out = []
     length = float(episode_length or 0.0)
     for row in intervals or []:
@@ -266,10 +356,17 @@ def _clean(intervals, episode_length=0.0):
                 continue
             if kind == RECAP and where > RECAP_MAX_POSITION:
                 continue
-        out.append({"type": kind, "start": start, "end": end,
-                    "source": row.get("source") or ""})
+            if kind == OPENING and where > OPENING_MAX_POSITION:
+                continue
+        cleaned = {"type": kind, "start": start, "end": end,
+                   "source": row.get("source") or ""}
+        if row.get("sources"):
+            cleaned["sources"] = list(row["sources"])
+        if row.get("snapped"):
+            cleaned["snapped"] = row["snapped"]
+        out.append(cleaned)
     out.sort(key=lambda row: row["start"])
-    return _resolve_overlaps(out)
+    return _resolve_overlaps(out) if resolve else out
 
 
 def _resolve_overlaps(rows):
@@ -371,61 +468,308 @@ def _aniskip(mal, episode, episode_length, timeout):
     return rows
 
 
-def _introdb(title, season, episode, timeout):
-    """TheIntroDB. Returns [] here - see the module docstring - but the
-    shape is real, so a working host needs no other change."""
-    url = (f"{INTRODB_URL}/timestamps?"
-           + urllib.parse.urlencode({"title": title, "season": season or 1,
-                                     "episode": episode or 1}))
-    body = _get_json(url, timeout)
+def _ms(value):
+    try:
+        return None if value is None else float(value) / 1000.0
+    except (TypeError, ValueError):
+        return None
+
+
+def _theintrodb(imdb, season, episode, episode_length, timeout):
+    """TheIntroDB v2: {"intro": [{start_ms, end_ms}], "recap": [...],
+    "credits": [...], "preview": [...]}, one list per kind. A start of
+    null is the head of the file and an end of null is its end (seen on
+    credits and previews); the end needs the runtime, so without one a
+    row with no end is left out. "preview" is not a kind here - the tail
+    already offers the next episode."""
+    url = THEINTRODB_URL + "?" + urllib.parse.urlencode(
+        {"imdb_id": imdb, "season": int(season or 1), "episode": int(episode)})
+    try:
+        body = _get_json(url, timeout)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return []           # "no submissions for this media"
+        raise
     rows = []
-    for row in (body or {}).get("timestamps") or []:
-        kind = str(row.get("type") or "").lower()
-        if kind in ("intro", "opening", "op"):
-            kind = OPENING
-        elif kind in ("outro", "credits", "ending", "ed"):
-            kind = ENDING
-        elif kind == "recap":
-            kind = RECAP
-        else:
-            continue
-        rows.append({"type": kind, "source": "theintrodb",
-                     "start": row.get("start"), "end": row.get("end")})
+    length = float(episode_length or 0.0)
+    for name, kind in (("intro", OPENING), ("recap", RECAP), ("credits", ENDING)):
+        for item in (body or {}).get(name) or []:
+            start = _ms(item.get("start_ms"))
+            end = _ms(item.get("end_ms"))
+            start = 0.0 if start is None else start
+            if end is None:
+                if not length:
+                    continue
+                end = length
+            rows.append({"type": kind, "source": "theintrodb",
+                         "start": start, "end": end})
     return rows
 
 
+def _introdb(imdb, season, episode, timeout):
+    """IntroDB: {"intro": {start_sec, end_sec, submission_count}, "recap",
+    "outro", ..., "no_intro": bool}. Returns (rows, no_intro): no_intro
+    is IntroDB saying outright that this episode has no opening, which
+    is the only source that can say so - see _merge."""
+    url = INTRODB_URL + "?" + urllib.parse.urlencode(
+        {"imdb_id": imdb, "season": int(season or 1), "episode": int(episode)})
+    body = _get_json(url, timeout) or {}
+    rows = []
+    for name, kind in (("intro", OPENING), ("recap", RECAP), ("outro", ENDING)):
+        item = body.get(name)
+        if not isinstance(item, dict):
+            continue
+        rows.append({"type": kind, "source": "introdb",
+                     "start": item.get("start_sec"), "end": item.get("end_sec")})
+        if kind == OPENING:
+            _stamps[(imdb, int(season or 1), int(episode))] = (
+                str(item.get("updated_at") or ""), item.get("submission_count"))
+    return rows, bool(body.get("no_intro"))
+
+
+def _merge(rows, no_intro=False):
+    """One interval per kind per stretch of the episode, carrying which
+    sources named it (`sources`).
+
+    Same-kind rows that overlap are one cluster; the cluster keeps the
+    row whose length is nearest what that kind runs (the measured rule
+    of _resolve_overlaps) and the set of distinct sources in it. Where
+    two clusters of one kind overlap after that, the one more sources
+    name wins, then the canonical length.
+
+    Two lone-source rows are refused here because a second source has
+    already contradicted them:
+
+    * IntroDB's `no_intro` against a single source's opening.
+    * A single source's row that sits mostly (over half its length)
+      inside a confirmed row of **another** kind. TheIntroDB answered
+      Demon Slayer S01E05 with a recap 0.02 -> 134.99 over an opening
+      the other two put at 44.6 -> 134.6, so "Skip Recap" at 0:00 would
+      have thrown away the cold open. A real recap ends where the
+      opening begins; it does not run through it."""
+    clusters = []
+    for row in sorted(rows, key=lambda r: r["start"]):
+        home = None
+        for cluster in clusters:
+            if cluster["type"] == row["type"] and any(
+                    row["start"] < other["end"] and other["start"] < row["end"]
+                    for other in cluster["rows"]):
+                home = cluster
+                break
+        if home is None:
+            clusters.append({"type": row["type"], "rows": [row]})
+        else:
+            home["rows"].append(row)
+    merged = []
+    for cluster in clusters:
+        want = CANONICAL_SPAN_S.get(cluster["type"], 90.0)
+        best = min(cluster["rows"],
+                   key=lambda r: abs((r["end"] - r["start"]) - want))
+        sources = sorted({r.get("source") or "" for r in cluster["rows"]} - {""})
+        merged.append(dict(best, sources=sources))
+    kept = []
+    for row in sorted(merged, key=lambda r: (-len(r["sources"]), r["start"])):
+        if no_intro and row["type"] == OPENING and len(row["sources"]) < 2:
+            continue
+        if len(row["sources"]) < 2:
+            span = row["end"] - row["start"]
+            inside = max((min(row["end"], o["end"]) - max(row["start"], o["start"])
+                          for o in kept if o["type"] != row["type"]
+                          and len(o["sources"]) >= 2), default=0.0)
+            if span > 0 and inside > span * 0.5:
+                continue
+        if any(o["type"] == row["type"] and row["start"] < o["end"]
+               and o["start"] < row["end"] for o in kept):
+            continue
+        kept.append(row)
+    kept.sort(key=lambda r: r["start"])
+    return kept
+
+
+def _ask_all(title, imdb, season, episode, episode_length, timeout):
+    """Every crowd source at once, under one deadline. Returns
+    (rows, no_intro, said) - `said` is one word per source for the log:
+    how many rows it gave, or why it gave none."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def aniskip():
+        mal = mal_id(title, timeout, season=season)
+        if not mal:
+            return [], "no MAL id"
+        try:
+            return _aniskip(mal, episode, episode_length, timeout), f"mal {mal}"
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return [], f"mal {mal}, none"
+            raise
+
+    def theintrodb():
+        if not imdb:
+            return [], "no IMDb id"
+        return _theintrodb(imdb, season, episode, episode_length, timeout), ""
+
+    def introdb():
+        if not imdb:
+            return ([], False), "no IMDb id"
+        return _introdb(imdb, season, episode, timeout), ""
+
+    jobs = {"aniskip": aniskip, "theintrodb": theintrodb, "introdb": introdb}
+    rows, no_intro, said = [], False, []
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        futures = {name: pool.submit(job) for name, job in jobs.items()}
+        for name, future in futures.items():
+            try:
+                answer, note = future.result(timeout=timeout * 2 + 2)
+            except Exception as error:
+                said.append(f"{name} failed ({type(error).__name__})")
+                continue
+            if name == "introdb":
+                answer, no_intro = answer
+            rows.extend(answer)
+            words = f"{len(answer)} row(s)"
+            if note:
+                words += f", {note}"
+            if name == "introdb" and no_intro:
+                words += ", says no intro"
+            said.append(f"{name} {words}")
+    return rows, no_intro, said
+
+
+def snap_to_chapters(rows, chapters):
+    """Openings that stop inside the chapter they start with, carried to
+    that chapter's end. `chapters` is [(start, end)], without the ones the
+    file itself names as story. See EXTEND_MAX_S for why and the limits."""
+    out = []
+    for row in rows or []:
+        row = dict(row)
+        if row.get("type") == OPENING:
+            start, end = float(row["start"]), float(row["end"])
+            for a, b in chapters or []:
+                if (abs(a - start) <= SNAP_START_S
+                        and b - a <= SNAP_CHAPTER_MAX_S
+                        and 0.0 < b - end <= EXTEND_MAX_S):
+                    row.update(end=b, snapped="chapter")
+                    break
+        out.append(row)
+    return out
+
+
+def _opening_length(source, imdb, season, episode, timeout):
+    """One source's opening length for an episode, or None. Kept for the
+    session, failures excepted: the next episode asks about the same ones."""
+    key = (source, imdb, season, episode)
+    if key in _openings:
+        return _openings[key]
+    try:
+        rows = (_theintrodb(imdb, season, episode, 0.0, timeout)
+                if source == "theintrodb"
+                else _introdb(imdb, season, episode, timeout)[0])
+    except Exception:
+        return None
+    spans = [float(r["end"]) - float(r["start"]) for r in rows
+             if r["type"] == OPENING and r["start"] is not None
+             and r["end"] is not None]
+    _openings[key] = max(spans) if spans else None
+    return _openings[key]
+
+
+def _stamp_seconds(value):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def season_length(rows, imdb, season, episode, timeout=DEFAULT_TIMEOUT):
+    """Openings known only from a bulk upload, lengthened to what the
+    neighbouring episodes agree on. Touches nothing unless IntroDB's row
+    here was stamped within BATCH_STAMP_S of the next or previous
+    episode's, no other kind of source named it, and two or more
+    neighbours in TheIntroDB agree on one at least NEIGHBOUR_GAIN_S longer
+    (which a copy of IntroDB's number never is). Never raises; a worker's call, up to a dozen requests."""
+    from concurrent.futures import ThreadPoolExecutor
+    out = [dict(row) for row in rows or []]
+    imdb = str(imdb or "").strip().lower()
+    season, episode = int(season or 1), int(episode or 0)
+    target = next((r for r in out if r.get("type") == OPENING
+                   and "introdb" in (r.get("sources") or [])
+                   and "aniskip" not in r["sources"]
+                   and not r.get("snapped")), None)
+    stamp, count = _stamps.get((imdb, season, episode), ("", 0))
+    here = _stamp_seconds(stamp)
+    span = float(target["end"]) - float(target["start"]) if target else 0.0
+    if not target or here is None or (count or 0) > 1:
+        return out
+    beside = [e for e in (episode - 1, episode + 1) if e > 0]
+    around = [e for e in range(episode - NEIGHBOURS, episode + NEIGHBOURS + 1)
+              if e > 0 and e != episode]
+    try:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda e: _opening_length(
+                "introdb", imdb, season, e, timeout), beside))
+            stamps = [_stamp_seconds(_stamps.get((imdb, season, e), ("",))[0])
+                      for e in beside]
+            if not any(x is not None and abs(x - here) <= BATCH_STAMP_S
+                       for x in stamps):
+                return out
+            lengths = list(pool.map(lambda e: _opening_length(
+                "theintrodb", imdb, season, e, timeout), around))
+    except Exception:
+        return out
+    longer = sorted(x for x in lengths
+                    if x and NEIGHBOUR_GAIN_S <= x - span <= EXTEND_MAX_S)
+    groups = [[y for y in longer if abs(y - x) <= NEIGHBOUR_AGREE_S]
+              for x in longer]
+    best = max(groups, key=len, default=[])
+    if len(best) >= 2:
+        target.update(end=float(target["start"]) + best[len(best) // 2],
+                      snapped="season")
+    return out
+
+
+def describe(rows) -> str:
+    """The kept intervals for the log, e.g. "op 44.6-134.6 [aniskip,introdb]"."""
+    return ", ".join(
+        f"{row['type']} {float(row['start']):.1f}-{float(row['end']):.1f}"
+        f" [{','.join(row.get('sources') or [row.get('source') or '?'])}]"
+        + (f" (end from the {row['snapped']})" if row.get("snapped") else "")
+        for row in rows) or "nothing"
+
+
 def fetch(title: str, season=None, episode=None, episode_length: float = 0.0,
-          timeout: float = DEFAULT_TIMEOUT) -> list:
+          timeout: float = DEFAULT_TIMEOUT, imdb: str = "") -> list:
     """Skip intervals for one episode, as
-    [{"type": "op"/"ed"/"recap", "start": s, "end": s, "source": ...}].
+    [{"type": "op"/"ed"/"recap", "start": s, "end": s, "source": ...,
+      "sources": [every source that named it]}].
 
     Never raises and never blocks the UI thread - call it from a worker.
-    An empty list is the normal answer for anything that is not anime,
+    An empty list is the normal answer when no source knows the episode,
     and the player simply shows no button."""
     if not episode:
         return []
-    key = ((title or "").lower(), int(season or 0), int(episode))
+    imdb = str(imdb or "").strip().lower()
+    key = ((title or "").lower(), imdb, int(season or 0), int(episode))
     now = time.monotonic()
     with _lock:
         row = _skip_cache.get(key)
         if row and now - row[0] < CACHE_TTL_S:
             return [dict(x) for x in row[1]]
 
-    rows = []
-    mal = mal_id(title, timeout, season=season)
-    if mal:
-        try:
-            rows = _aniskip(mal, episode, episode_length, timeout)
-        except Exception:
-            rows = []
-    if not rows:
-        try:
-            rows = _introdb(title, season, episode, timeout)
-        except Exception:
-            rows = []
-    cleaned = _clean(rows, episode_length)
+    try:
+        rows, no_intro, said = _ask_all(title, imdb, season, episode,
+                                        episode_length, timeout)
+    except Exception:
+        rows, no_intro, said = [], False, ["lookup failed"]
+    cleaned = _merge(_clean(rows, episode_length, resolve=False),
+                     no_intro=no_intro)
     if first_episode(season, episode):
         cleaned = [row for row in cleaned if row["type"] != RECAP]
+    try:
+        logs.info(f"skip times: {title} S{int(season or 0):02d}E{int(episode):02d}"
+                  f" - {'; '.join(said)} -> {describe(cleaned)}")
+    except Exception:
+        pass
     with _lock:
         _skip_cache[key] = (time.monotonic(), [dict(x) for x in cleaned])
     return cleaned
