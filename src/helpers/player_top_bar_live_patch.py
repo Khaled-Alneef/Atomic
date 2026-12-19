@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 
 _INSTALLED = False
 _PATCHED = set()
@@ -42,6 +43,9 @@ ULW_ALPHA = 0x00000002
 AC_SRC_OVER = 0x00
 AC_SRC_ALPHA = 0x01
 BI_RGB = 0
+
+# The longest the bars' own timer waits for a moving seek preview (_bar_tick).
+BAR_WAIT_S = 0.5
 
 # Hold Space for 2x (see _patch's _space_pressed). 350ms: a tap is well
 # under 200ms, and a hold is meant to start soon after the finger rests.
@@ -307,7 +311,7 @@ def _layered_children(page):
     be taken down by hand when the page goes."""
     found = []
     for name in ("top_bar", "controls", "backdrop", "status", "skip_btn",
-                 "_episode_bar", "_panel"):
+                 "_episode_bar", "_panel", "_seek_preview_window"):
         child = getattr(page, name, None)
         if child is not None:
             found.append(child)
@@ -1012,7 +1016,20 @@ def _patch(player) -> None:
     # The page's own timers' slots (build_top_bar, _space_pressed): class
     # attributes, so a connection holds the page weakly and the function
     # lives as long as the class.
-    Page._atomic_bar_tick = lambda self: refresh_live_bar(player, self)
+    def _bar_tick(self):
+        # **The seek bar's picture is moving: the slow content can wait.** One
+        # composition of both bars is 2-5ms on a 1080p window, a whole refresh
+        # of a 240Hz panel, seven times a second under a thing the eye is
+        # following. Enter, Leave and a press still land at once (_Recompose).
+        preview = getattr(self, "_seek_preview", None)
+        now = time.monotonic()
+        if (preview is not None and preview.moving()
+                and now - getattr(self, "_atomic_bar_at", 0.0) < BAR_WAIT_S):
+            return
+        self._atomic_bar_at = now
+        refresh_live_bar(player, self)
+
+    Page._atomic_bar_tick = _bar_tick
 
     def _hold_tick(self):
         state = getattr(self, "_atomic_space", None)

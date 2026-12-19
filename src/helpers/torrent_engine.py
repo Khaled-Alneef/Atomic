@@ -1000,6 +1000,11 @@ class _Torrent:
         # stream server's waits and await_start, hence the lock.
         self._deadlined = set()
         self._deadline_lock = threading.Lock()
+        # (pieces, until when) asked for by the seek bar's pictures - see
+        # want_previews.
+        self._preview = ((), 0.0)
+        # Whether playback's urgent pieces are wanted beside them.
+        self._preview_beside = False
 
     # -- geometry -----------------------------------------------------
     @property
@@ -1644,6 +1649,65 @@ class _Torrent:
         except Exception:
             return None
 
+    # -- the seek bar's pictures (helpers/seek_preview) ----------------
+    def peek(self, offset, length) -> bytes:
+        """Bytes from `offset` as far as they are on disk, up to `length` -
+        short or empty at the first missing piece. Reads only: no window
+        moves, nothing is asked of the swarm.
+
+        From the file, with libtorrent asked only for a piece whose blocks
+        are not all written yet (read_piece has why): its answer is the
+        whole piece, up to 16MB copied for a 256KB read."""
+        size = self.file_size()
+        offset = max(0, int(offset))
+        end = min(size, offset + int(length))
+        piece_length, base = self.piece_length(), self.file_offset()
+        out = bytearray()
+        # By its extended name: a release that repeats its own in its folders
+        # passes Windows' 260 characters (Dune: Part Two, 300), where a plain
+        # open says there is no such file - and the film plays all the same,
+        # its stream falling back on libtorrent.
+        path = os.path.abspath(self.file_path())
+        if os.name == "nt" and not path.startswith("\\\\"):
+            path = "\\\\?\\" + path
+        with open(path, "rb") as handle:
+            while offset < end:
+                piece = self.piece_at(offset)
+                if not self.have(piece):
+                    break
+                start = piece * piece_length - base
+                stop = min(end, start + piece_length)
+                handle.seek(offset)
+                data = handle.read(stop - offset)
+                if len(data) != stop - offset or _zero_block(data, offset, start):
+                    blob = self.read_piece(piece, timeout=2.0)
+                    if blob is not None:
+                        data = blob[offset - start:stop - start]
+                if not data:
+                    break
+                out += data
+                offset += len(data)
+        return bytes(out)
+
+    def _preview_span(self, seconds):
+        """The pieces holding the keyframe picture at `seconds`, or None
+        without a parsed index. One frame's worth of bytes: a second or so
+        of the film, within PREVIEW_RUN_MIN and PREVIEW_RUN_MAX."""
+        offset = self.indexed_byte(max(0.0, float(seconds)))
+        if offset is None:
+            return None
+        size = self.file_size()
+        run = min(PREVIEW_RUN_MAX, max(PREVIEW_RUN_MIN, size // 5000))
+        first = self.piece_at(min(max(int(offset), 0), size - 1))
+        last = self.piece_at(min(int(offset) + run, size - 1))
+        return range(first, last + 1)
+
+    def _preview_pieces(self):
+        pieces, until = self._preview
+        if not pieces or time.monotonic() > until:
+            return []
+        return [p for p in pieces if not self.have(p)]
+
     def set_start_seconds(self, seconds):
         """Say where playback will begin, in seconds into the file.
 
@@ -2065,6 +2129,29 @@ class _Torrent:
                 if 0 <= piece < total_pieces:
                     priorities[piece] = 7
 
+            # The pieces of the seek bar's pictures, **alone, for as long as
+            # playback has enough in hand** (want_previews decides that,
+            # several times a second). Beside the window it never came:
+            # at 7 with a deadline of its own it was not asked for once in
+            # 14s, the one peer's queue always being full of the window's
+            # pieces (19 December 2026, real engine, one seeder at 1.5MB/s).
+            #
+            # **On a swarm much faster than the film, beside the urgent band**
+            # instead: the peers the band does not need fetch the pictures,
+            # and the run ahead of the playhead goes on growing meanwhile.
+            hovered = ([] if resuming or seat_pending or self.warming
+                       else self._preview_pieces())
+            if hovered:
+                priorities = [0] * total_pieces
+                bands, urgent_bands = urgent_bands, []
+                for first, last in (bands if self._preview_beside else ()):
+                    last = min(last, first + urgent_count - 1)
+                    urgent_bands.append((first, last))
+                    for piece in range(first, last + 1):
+                        priorities[piece] = 7
+                for piece in hovered:
+                    priorities[piece] = 7
+
             # **The rest of this file stays wanted, at priority 1** - and
             # that is what `download_whole`'s docstring has always
             # claimed streaming does, while this array was built as
@@ -2222,6 +2309,8 @@ class _Torrent:
             start_base = 600 if resuming else 1600
             for index, piece in enumerate(start_band):
                 deadlines.append((piece, start_base + index * 200))
+            for index, piece in enumerate(hovered):
+                deadlines.append((piece, 500 + index * 200))
             # The index and the seat band are also inside the urgent bands
             # at times; the last deadline listed for a piece is its own,
             # as it was when each one was written over the one before.
@@ -4126,6 +4215,163 @@ def stats(info_hash: str) -> dict:
         return {}
 
 
+# **The seek bar's pictures of the parts the swarm has not sent** (19 December
+# 2026). While a torrent streams, only a window around the playhead is on disk,
+# so most of the bar has nothing to show without this.
+#
+# **Fetched before they are pointed at.** The first version asked for a position
+# once the pointer rested there, and the owner's word for it was "super slow".
+# His Black Clover S02E12, real swarm, 205 peers: 1.5-2.0s a picture and none
+# at all in the first 10s, with 10MB/s arriving and 0.5MB to fetch - the wait is
+# the peers' queues, about 3s of requests already sent, and every new position
+# paid it again. So a spread of positions over the whole film (storyboard) is
+# wanted together, and the queue is paid for once.
+#
+# Only with enough in hand. From a swarm PREVIEW_FAST times the film's own rate
+# they come beside playback's urgent pieces (_apply_windows). From a slower one
+# they come instead of them, so playback keeps its reserve plus twice what they
+# cost at the present rate; an idle swarm (its window full) reads 0B/s, so a
+# slow one is assumed.
+PREVIEW_AHEAD_S = 20.0
+PREVIEW_AHEAD_FAST_S = 10.0
+PREVIEW_FAST = 2.0
+PREVIEW_RATE_FLOOR = 300 * 1024
+# How much is wanted at once, in seconds of the present rate: enough that the
+# peers never run dry between two asks, little enough that a position pointed
+# at is not behind much.
+PREVIEW_BATCH_S = 1.5
+# How long one request holds; it is renewed while there is something to fetch.
+PREVIEW_HOLD_S = 1.5
+PREVIEW_RUN_MIN = 512 * 1024
+PREVIEW_RUN_MAX = 4 * 1024 * 1024
+# The storyboard: a picture every STORY_STEP_S at best, and never more than this
+# share of the film (or these bytes) fetched for it - on 16MB pieces every
+# picture is 16MB.
+STORY_STEP_S = 8.0
+STORY_MAX_PICTURES = 200
+STORY_SHARE = 0.15
+STORY_MIN_BYTES = 64 * 1024 * 1024
+STORY_MAX_BYTES = 400 * 1024 * 1024
+
+
+def playing_index(info_hash: str):
+    """Which file of the torrent is being played."""
+    torrent = _torrents.get((info_hash or "").lower())
+    return None if torrent is None else torrent.file_index
+
+
+def preview_ready(info_hash: str, seconds) -> bool:
+    """Whether the picture at `seconds` can be read off the disk now."""
+    torrent = _torrents.get((info_hash or "").lower())
+    if torrent is None or torrent.file_index is None:
+        return False
+    try:
+        span = torrent._preview_span(seconds)
+        if span is None:        # no index: only a whole file can say yes
+            span = range(torrent.piece_at(0),
+                         torrent.piece_at(torrent.file_size() - 1) + 1)
+        return all(torrent.have(piece) for piece in span)
+    except Exception:
+        return False
+
+
+def end_preview(info_hash: str) -> None:
+    """The picture arrived or is no longer wanted: the window is playback's
+    again now, not at the ticker's next second."""
+    torrent = _torrents.get((info_hash or "").lower())
+    if torrent is not None and torrent._preview[0]:
+        torrent._preview = ((), 0.0)
+        torrent.refresh_windows()
+
+
+def spread(count: int):
+    """0..count-1 coarse to fine: however few of them are done, what is done
+    covers the whole range."""
+    stride, seen = 1, set()
+    while stride < count:
+        stride *= 2
+    while stride:
+        for slot in range(0, count, stride):
+            if slot not in seen:
+                seen.add(slot)
+                yield slot
+        stride //= 2
+
+
+def storyboard(info_hash: str, duration: float):
+    """The positions worth having a picture of, coarse to fine: the first few
+    already cover the whole bar. None until the seek index is parsed."""
+    torrent = _torrents.get((info_hash or "").lower())
+    if torrent is None or torrent.file_index is None or duration <= 0:
+        return None
+    try:
+        if torrent._parsed_index() is None:
+            return None
+        allowed = min(STORY_MAX_BYTES, max(
+            STORY_MIN_BYTES, int(torrent.file_size() * STORY_SHARE)))
+        step = max(STORY_STEP_S, duration / STORY_MAX_PICTURES)
+        times, pieces = [], set()
+        for slot in spread(max(1, int(duration / step))):
+            at = (slot + 0.5) * step
+            more = pieces | set(torrent._preview_span(at))
+            if len(more) * torrent.piece_length() > allowed:
+                break
+            pieces = more
+            times.append(at)
+        return times
+    except Exception:
+        return None
+
+
+def want_previews(info_hash: str, times, position) -> bool:
+    """Ask the swarm for the pictures at `times`, the first one first, while the
+    film plays at `position` - as many as playback can spare. False when it can
+    spare none, or nothing of them is missing."""
+    torrent = _torrents.get((info_hash or "").lower())
+    if torrent is None or torrent.file_index is None:
+        return False
+    try:
+        if torrent.want_whole or torrent.warming or torrent._start_pieces():
+            end_preview(info_hash)
+            return False
+        held = on_disk(info_hash, from_seconds=float(position))
+        if "reach_seconds" not in held:
+            return False
+        now = payload_rate(info_hash)
+        rate = max(now, PREVIEW_RATE_FLOOR)
+        size = torrent.file_size()
+        film = size / max(torrent.indexed_time(size) or 1.0, 1.0)
+        beside, spare = now >= PREVIEW_FAST * film, float("inf")
+        if held["reach_seconds"] is not None:
+            ahead = held["reach_seconds"] - float(position)
+            if not beside:
+                spare = ahead - PREVIEW_AHEAD_S
+            elif ahead < PREVIEW_AHEAD_FAST_S:
+                spare = 0.0
+        wanted = []
+        for seconds in times:
+            span = torrent._preview_span(seconds)
+            if span is None:
+                break
+            more = [p for p in span if p not in wanted and not torrent.have(p)]
+            cost = (len(wanted) + len(more)) * torrent.piece_length() / rate
+            if 2.0 * cost > spare or (wanted and cost > PREVIEW_BATCH_S):
+                break
+            wanted += more
+        if not wanted:
+            end_preview(info_hash)
+            return False
+        fresh = (torrent._preview[0] != tuple(wanted)
+                 or torrent._preview_beside != beside)
+        torrent._preview_beside = beside
+        torrent._preview = (tuple(wanted), time.monotonic() + PREVIEW_HOLD_S)
+        if fresh:
+            torrent.refresh_windows()
+        return True
+    except Exception:
+        return False
+
+
 def payload_rate(info_hash: str) -> int:
     """Bytes of *payload* a second this swarm is delivering right now -
     libtorrent's own smoothed figure, protocol chatter excluded. 0 for a
@@ -4635,6 +4881,9 @@ class _Handler(BaseHTTPRequestHandler):
         if end < start:
             end = size - 1
         length = end - start + 1
+        if self.path.endswith("?peek=1"):
+            self._serve_peek(torrent, start, min(length, PEEK_MAX_BYTES), size)
+            return
 
         self.send_response(206 if header else 200)
         self.send_header("Content-Type", "video/x-matroska"
@@ -4965,6 +5214,30 @@ class _Handler(BaseHTTPRequestHandler):
                 torrent.end_read(reader)
             except Exception:
                 pass
+
+
+    def _serve_peek(self, torrent, start, length, size):
+        """A bounded range for the seek bar's pictures: what is on disk of
+        it, and 416 when nothing is. Never aims the download - that is what
+        tells it from a reader playing the film (_Torrent.peek)."""
+        try:
+            data = torrent.peek(start, length)
+        except Exception:
+            data = b""
+        try:
+            self.send_response(206 if data else 416)
+            self.send_header("Content-Length", str(len(data)))
+            if data:
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{start + len(data) - 1}/{size}")
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass        # the pointer moved on and the reader with it
+
+
+# More than the preview process ever asks for at once (READ_BLOCK).
+PEEK_MAX_BYTES = 1024 * 1024
 
 
 class _LocalHTTPServer(ThreadingHTTPServer):

@@ -91,6 +91,18 @@ if "--mpv-host" in sys.argv:
     _mpv_proxy.serve(sys.argv[_flag + 1], sys.argv[_flag + 2])
     raise SystemExit(0)
 
+# **The pictures over the seek bar, taken by a second mpv** that has no window
+# and no sound (helpers/seek_preview), for the reasons --mpv-host has.
+if "--preview-host" in sys.argv:
+    _here = Path(__file__).resolve().parent
+    if str(_here) not in sys.path:
+        sys.path.insert(0, str(_here))
+    from helpers import crash_log as _crash_log
+    _crash_log.arm("preview")
+    from helpers import seek_preview as _seek_preview
+    _seek_preview.serve(sys.argv[sys.argv.index("--preview-host") + 1])
+    raise SystemExit(0)
+
 # **The IMDb ratings index, built in a second copy of the app.** Twelve
 # seconds of parsing ten million lines (helpers/imdb_ratings has the
 # measurement) would hold the GIL in the window's process and stall

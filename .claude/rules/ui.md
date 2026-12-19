@@ -1587,3 +1587,72 @@ come in (`picture in place after 5047ms` with no `sheet move` in his log).
 `title_known` asks an empty sheet again once the genres are in. **A test title
 must resolve its id a moment after the page opens**: one that never does, or
 that had it already, passes on the broken build.
+
+## The picture over the seek bar (19 December 2026)
+
+His ask: *"shows a small images from the seeker hovered seconds, and make it
+smooth as hell"*. `helpers/seek_preview` takes the pictures in a process of its
+own (`--preview-host`, a second mpv with no window); `helpers/seek_preview_window`
+draws them. It replaced the strip's tooltip. Their docstrings have the numbers;
+what cost time, so it is not paid again:
+
+- **PyQt takes any memory handed to QImage as read-only.** Painting a DIB's own
+  bits goes to a private copy and the window stays blank with every call
+  answering success. Paint a QImage and copy it across.
+- **python-mpv copies a stream read into mpv a byte at a time in Python**, and an
+  MP4 is asked for in reads of up to 16.8MB: 751-823ms a picture, 15-26ms with
+  one memmove and a capped read (`seek_preview._register_stream`).
+- **A vblank clock's first tick has no elapsed time.** "Nothing moved, so stop"
+  must not be asked on it.
+- **A torrent's pictures are fetched before they are pointed at.** The first build
+  asked for a position when the pointer rested there, and his word was "super
+  slow". His log: 22ms to take a picture, so the swarm was the wait. On his Black
+  Clover S02E12 (0.5MB pieces, ~200 peers, 10MB/s): 1.5-2.0s each and none in the
+  first 10s - every position paid the ~3s of requests the peers already held.
+  `torrent_engine.storyboard` plans a spread over the film (coarse to fine, capped
+  at STORY_SHARE of it) wanted from the first frame: 50 of 50 hovers had a picture
+  at once after 12s of playing, 144 pictures in 30s, playback never late.
+- **A Real-Debrid link closes the connection after every answer**: about 1s a
+  read, so 1.4-2.6s a picture one after another ("really slow on the movie I
+  played"). `seek_preview._LinkStream` reads the file's index from its head and
+  tail in one round, from the moment the film is opened, then keyframes over ten
+  connections. **The read ends when the keyframe is whole**; a guess from the
+  film's rate was 4MB a picture on a 48GB remux and an 80GB 4K,
+  where a keyframe is 218-486KB and 0.9-1.5MB. Opening 7.7s and 21s -> 2.8 and
+  2.3s, 37 pictures -> 100 in 15s. **Few connections, not many**: after several
+  hundred in about a minute every read stalled, so there is a ceiling a minute
+  and a pause after failures. Never test that limit on his account. Several
+  ranges in one request, and "the last N bytes", are both misread by the server.
+- **Dolby Vision gave no picture at all**, silently: mpv reports the matrix as
+  "dolbyvision" and zscale has "no path between colorspaces". The base layer's
+  colours are stated in front of the filter (`_HDR`).
+- **An MP4's reader remembers an end it has met**: 39 of 40 pictures of an MP4
+  torrent were the film's last frame. So every MP4 picture goes by way of 0:00
+  (10ms), and once more by way of a picture far off when it comes back astray.
+  Blank bytes in place of an end were tried: the decoder dropped the good frame
+  with the bad, 10 in 40 of a RARBG x265. An MP4's index has decoding times, up
+  to 0.25s before the frame is shown, hence `_LinkIndex.aim`. Check any change
+  here against the same pictures from the whole file: a wrong picture looks like
+  a working one.
+- **A stand-in from anywhere looks broken**: one picture had come, and The Holiday
+  showed it at 0:13, 1:12 and 1:58. STAND_IN_SHARE of the film at most.
+- **Test on films he has not watched, through the app's own choice of source.**
+  Real-Debrid refuses many (451, and the same release differently minutes apart),
+  so they come as whatever torrent or MP4 wins; five of them found four faults
+  that the films in his History had not.
+- **A pack's file does not begin where its pieces do**: a read aligned to 256KB
+  can begin in a missing piece with the picture in the next one.
+- A film played before has its pictures in `seek_previews/` (120MB at most).
+- **They must not cost the playback anything.** Beside its urgent pieces on a
+  swarm 3x the film's rate, instead of its window (with reserve in hand) on a
+  slower one: one peer at 1.5MB/s never sent a piece wanted beside the window.
+  One local seeder at 0.8 and 1.5MB/s, with and without pictures: 0.00s late.
+- The bars' 150ms timer is 2-5ms a composition, a refresh of a 240Hz panel; it
+  waits up to BAR_WAIT_S while the picture moves. Frames over a 6s sweep: 99th
+  percentile 8.8ms -> 6.7ms, median 4.2ms.
+- **The rig cannot hover** (a posted move is followed by a Leave: the real pointer
+  is elsewhere), so the sweep was sent inside a source run and the screen sampled
+  from outside.
+- **A resumed torrent has no opening on disk**, only the header and the seat, so
+  the pictures' mpv opens at the playhead; at 0:00 it answered "did not open" on
+  the frozen build (Family Guy S09E05) where every local clip had worked.
