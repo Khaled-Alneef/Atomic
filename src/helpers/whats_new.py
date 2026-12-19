@@ -30,6 +30,17 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.48": [
+        "Point at the seek bar and a small picture of that moment appears "
+        "above it, with the time. It follows the pointer, works while you "
+        "drag, and settles on the exact second when you rest.",
+        "The pictures are collected across the whole film or episode while it "
+        "plays, so most are ready before you point at them. A title you come "
+        "back to has them as soon as it opens.",
+        "On a torrent with few peers the pictures take longer to arrive, and "
+        "until then you see the time alone: what you are watching always "
+        "comes first.",
+    ],
     "3.47": [
         "Skip Intro now works on many ordinary series too, not only anime, "
         "wherever an intro is known for the episode.",

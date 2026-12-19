@@ -53,6 +53,7 @@ import inspect
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -284,6 +285,8 @@ SEEK_BUFFER_MARGIN_S = 1.0
 # column of a 2560px strip moves for any real episode, and the read is
 # one libtorrent call.
 DISK_REACH_POLL_MS = 1000
+# How long after the first frame the seek bar's pictures get their process.
+SEEK_PREVIEW_DELAY_MS = 500
 # The engine's hash, out of the url mpv is given: the engine's own
 # http://127.0.0.1:PORT/HASH/N or the atomic:// copy of it.
 _ENGINE_URL_HASH = re.compile(r"127\.0\.0\.1:\d+/([0-9a-fA-F]{40})/")
@@ -2937,6 +2940,10 @@ class SeekBar(QWidget):
     is staring at this bar."""
 
     seeked = Signal(float)          # absolute seconds
+    # The pointer over the strip: its x in this widget, and the seconds there.
+    # What the picture over the bar follows (helpers/seek_preview_window).
+    hovered = Signal(float, float)
+    unhovered = Signal()
 
     BAR_HEIGHT = 5
     KNOB_RADIUS = 7
@@ -2972,12 +2979,26 @@ class SeekBar(QWidget):
     def enterEvent(self, event):
         self._hover = True
         self.update()
+        self._say_hover(event.position().x())
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hover = False
         self.update()
+        if not self._dragging:
+            self.unhovered.emit()
         super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        # The bars going away under a still pointer send no Leave of their own.
+        self.unhovered.emit()
+        super().hideEvent(event)
+
+    def _say_hover(self, x):
+        if self._duration > 0:
+            left, span = self._track_span()
+            fraction = self._fraction_at(x)
+            self.hovered.emit(left + span * fraction, fraction * self._duration)
 
     def set_duration(self, value):
         self._duration = float(value or 0.0)
@@ -3080,15 +3101,15 @@ class SeekBar(QWidget):
         if self._dragging and self._duration > 0:
             self._position = self._fraction_at(event.position().x()) * self._duration
             self.update()
-        if self._duration > 0:
-            self.setToolTip(_format_time(
-                self._fraction_at(event.position().x()) * self._duration))
+        self._say_hover(event.position().x())
 
     def mouseReleaseEvent(self, event):
         if not self._dragging:
             return
         self._dragging = False
         self.seeked.emit(self._position)
+        if not self.rect().contains(event.position().toPoint()):
+            self.unhovered.emit()       # let go of off the strip
 
 
 class PlayPauseButton(QPushButton):
@@ -4904,6 +4925,9 @@ class PlayerPage(GlassPage):
                 f" background: transparent;")
         self.seek_bar = SeekBar()
         self.seek_bar.seeked.connect(self._seek_absolute)
+        self._seek_preview = None
+        self.seek_bar.hovered.connect(self._seek_hover)
+        self.seek_bar.unhovered.connect(self._seek_hover_end)
         seek_row.addWidget(self.pos_label)
         seek_row.addWidget(self.seek_bar, stretch=1)
         seek_row.addWidget(self.dur_label)
@@ -9226,6 +9250,8 @@ class PlayerPage(GlassPage):
         # play is protected inside _release_prewarmed.)
         self._release_prewarmed(keep=(self._prewarm_hash,))
         self._awaiting_first_frame = True
+        if self._seek_preview is not None:
+            self._seek_preview.reset()      # the old file's pictures
         # A new wait starts with no seek owed - a target left
         # over from the last episode must never land on this one.
         self._pending_start_seek = None
@@ -9441,6 +9467,45 @@ class PlayerPage(GlassPage):
         self._layout_overlays()
         button.show()
         button.raise_()
+
+    # ---- the picture over the seek bar (helpers/seek_preview) ---------
+    def _start_seek_preview(self):
+        """Point the pictures at the file on screen. Safe to call again: the
+        same file changes nothing."""
+        if self._closing or self.handle is None or not self._playing_path:
+            return
+        # A debrid link from the moment it is opened: a large film takes 5-9s to
+        # its first frame, and reading its index side by side is ready by then.
+        # A torrent's pieces are all the opening's until there is a picture.
+        if (self._awaiting_first_frame
+                and not self._playing_path.startswith("atomicd://")):
+            return
+        try:
+            if self._seek_preview is None:
+                from helpers import seek_preview_window
+                self._seek_preview = seek_preview_window.SeekPreview(
+                    sys.modules[__name__], self)
+                # By this name for player_top_bar_live_patch._layered_children.
+                self._seek_preview_window = self._seek_preview.widget
+            self._seek_preview.play(self._playing_path)
+        except Exception:
+            logs.exception("the seek preview could not start")
+
+    def _seek_hover(self, x, seconds):
+        self._start_seek_preview()
+        if self._seek_preview is None or self._awaiting_first_frame:
+            return
+        # Not over the loading artwork: a window drawn per pixel is a solid box
+        # on anything Qt paints (player_top_bar_live_patch._VolumeOsd).
+        if self.backdrop.isVisible() and not self.backdrop.stalled():
+            self._seek_preview.leave()
+            return
+        corner = self.seek_bar.mapTo(self, QPoint(0, 0))
+        self._seek_preview.hover(corner.x() + x, corner.y(), seconds)
+
+    def _seek_hover_end(self):
+        if self._seek_preview is not None:
+            self._seek_preview.leave()
 
     def _seek_absolute(self, seconds, resuming=False):
         if self.handle is None:
@@ -10189,6 +10254,9 @@ class PlayerPage(GlassPage):
                 # first arrow press does not pay for it - see
                 # torrent_engine._cue_table.
                 self._warm_seek_index()
+                # Its process up before the first hover, and clear of the
+                # opening seconds.
+                QTimer.singleShot(SEEK_PREVIEW_DELAY_MS, self._start_seek_preview)
                 for delay in RUNAWAY_EARLY_MS:
                     QTimer.singleShot(delay, self._watch_runaway)
                 if BARE_PLAYER:
@@ -10270,6 +10338,7 @@ class PlayerPage(GlassPage):
             # measured again (a no-op while the search is running, or
             # when the file is the one already measured).
             self._maybe_start_fit()
+            self._start_seek_preview()
         elif name == "duration" and value:
             self._duration = float(value)
             self.seek_bar.set_duration(self._duration)
@@ -15488,6 +15557,8 @@ class PlayerPage(GlassPage):
         self._mouse_timer.stop()
         self._save_timer.stop()
         self._loading_delay.stop()
+        if self._seek_preview is not None:
+            self._seek_preview.close()
         self._close_panel()
         # A sticky subtitle toast outlives this page otherwise - it is
         # parented to the window, and nothing would ever finish it. The
