@@ -30,6 +30,17 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.47": [
+        "Skip Intro now works on many ordinary series too, not only anime, "
+        "wherever an intro is known for the episode.",
+        "Skip Intro checks several sources and the video's own chapters "
+        "before it shows, so it should no longer appear over the story when "
+        "an episode has no intro.",
+        "Skip Intro goes to the end of the intro instead of stopping halfway "
+        "through it, as it could on Family Guy.",
+        "With Smooth motion on, rolling credits no longer flicker, and camera "
+        "moves hold their glide instead of dropping out for a moment.",
+    ],
     "3.46": [
         "Camera moves and rolling credits now glide at your screen's own "
         "refresh rate instead of stepping 24 times a second, and people stay "
