@@ -95,6 +95,13 @@ Create` so the app has no right to the foreground, pins the pid, marks the
 window topmost with NOACTIVATE, and starts a guard process. The guard ends the
 app the moment it holds the foreground or shows a window off that monitor, and
 says so in `rig_guard.txt`. Clicking the test window yourself trips it too.
+The app is created suspended and runs only once the guard is watching; if the
+guard cannot watch, the app is never run. A foreground change Windows announced
+while another program still held the foreground is written to `rig_guard.txt`
+with the window's name and does not end the run: four `Qt6111QWindowIcon` lines
+in the first two seconds are Atomic's normal start (measured 19 December 2026,
+the owner's browser holding the foreground throughout). "stopped the app" is the
+line that means it was taken.
 
 - **Coordinates are for the window on the test monitor** (1920x1080 at 100%
   here, not his 2578x1398), so read them off a shot of this run.

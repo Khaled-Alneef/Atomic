@@ -27,9 +27,18 @@ Atomic open on the 2K panel:
                                until ATOMIC_NO_SPLASH
 
 `launch` starts a guard beside the app, which ends it the moment it holds the
-foreground or shows a window anywhere but the monitor it was given.
+foreground or shows a window anywhere but the monitor it was given. The app is
+created suspended and let go only when the guard says it is watching, and the
+guard is told of every foreground change rather than only looking (19 December
+2026, "fix the guard to watch from the moment it launches"): it used to begin
+0.10-0.15s after the app did, and looked only every 10ms.
+
+**An announced change is not a held foreground.** Atomic's start announces four
+in its first two seconds, two for its window and two for hidden ones; polled
+every 1ms through all four, the owner's browser held the foreground throughout.
+So those are written down and do not end a run.
 """
-import ctypes, ctypes.wintypes as w, json, os, subprocess, sys, tempfile, time
+import ctypes, ctypes.wintypes as w, json, os, subprocess, sys, tempfile, threading, time
 u = ctypes.windll.user32
 try:
     u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -59,6 +68,15 @@ k32.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
 k32.QueryFullProcessImageNameW.argtypes = [
     w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
 k32.CreateToolhelp32Snapshot.restype = w.HANDLE
+ntdll = ctypes.windll.ntdll
+ntdll.NtResumeProcess.argtypes = [w.HANDLE]
+_WINEVENT = ctypes.WINFUNCTYPE(None, w.HANDLE, w.DWORD, w.HWND, w.LONG, w.LONG, w.DWORD, w.DWORD)
+u.SetWinEventHook.restype = w.HANDLE
+u.SetWinEventHook.argtypes = [w.DWORD, w.DWORD, w.HMODULE, _WINEVENT, w.DWORD, w.DWORD, w.UINT]
+u.PeekMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
+u.DispatchMessageW.argtypes = [ctypes.POINTER(w.MSG)]
+EVENT_SYSTEM_FOREGROUND = 3
+PROCESS_SUSPEND_RESUME = 0x0800
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_TERMINATE = 0x0001
 HWND_TOPMOST = -1
@@ -381,7 +399,12 @@ def _family(root):
 def guard(pid, allowed):
     """Runs beside the app for as long as it lives. Ends it the moment it holds
     the foreground or shows a window off the monitor it was given, and leaves
-    the reason in rig_guard.txt, which the rig's commands print."""
+    the reason in rig_guard.txt, which the rig's commands print.
+
+    Says "armed" on stdout once it is watching; `launch` lets the app run then.
+    A foreground change to one of the app's windows that was already over when
+    it was looked at is written down with the window's name, and does not end
+    the run: nothing held the foreground by then."""
     try:
         os.remove(_GUARD_FILE)
     except OSError:
@@ -415,23 +438,78 @@ def guard(pid, allowed):
                            f"{allowed} (class {cls.value!r}, {_owning_exe_name(h)}, pid {owner.value})")
         return True
 
+    def foreground():
+        owner = w.DWORD(0)
+        u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(owner))
+        return owner.value
+
+    @_WINEVENT
+    def changed(_hook, _event, h, _object, _child, _thread, _ms):
+        nonlocal family, read_at
+        owner = w.DWORD(0)
+        u.GetWindowThreadProcessId(h, ctypes.byref(owner))
+        if owner.value not in family:
+            family, read_at = _family(pid), time.time()     # a child just started
+            if owner.value not in family:
+                return
+        holder = foreground()
+        cls = ctypes.create_unicode_buffer(128)
+        u.GetClassNameW(h, cls, 128)
+        what = f"(class {cls.value!r}, {_owning_exe_name(h)}, pid {owner.value})"
+        if holder in family:
+            bad.append(f"the foreground {what}")
+        else:
+            with open(_GUARD_FILE, "a", encoding="utf-8") as f:
+                f.write(f"+{time.time() - t0:.2f}s: a foreground change to {what}, over when looked at\n")
+
+    if not u.SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, changed, 0, 0, 0):
+        sys.exit("the foreground could not be watched")
+    message = w.MSG()
+    armed = False
     while _alive(pid):
         now = time.time()
         if now - read_at > 0.5:
             family, read_at = _family(pid), now
         u.EnumWindows(cb, 0)
-        owner = w.DWORD(0)
-        u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(owner))
-        if owner.value in family:
+        if foreground() in family:
             bad.append("the foreground")
         if bad:
-            open(_GUARD_FILE, "w", encoding="utf-8").write(f"stopped the app at +{now - t0:.2f}s: it took {bad[0]}")
+            with open(_GUARD_FILE, "a", encoding="utf-8") as f:
+                f.write(f"stopped the app at +{time.time() - t0:.2f}s: it took {bad[0]}\n")
             handle = k32.OpenProcess(PROCESS_TERMINATE, False, pid)
             if handle:
                 k32.TerminateProcess(handle, 1); k32.CloseHandle(handle)
             close()
             return
-        time.sleep(0.01)
+        if not armed:
+            armed = True
+            t0 = time.time()
+            print("armed", flush=True)
+        # Woken by a foreground change at once, and every 10ms without one.
+        u.MsgWaitForMultipleObjects(0, None, False, 10, 0x04FF)
+        while u.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+            u.DispatchMessageW(ctypes.byref(message))
+
+
+def _let_go(pid, monitor_rect):
+    """The guard beside a process that was created suspended, and the process
+    set running only once the guard is watching it. Ends it if that fails."""
+    beside = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_guard", str(pid)] + [str(v) for v in monitor_rect],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        creationflags=0x00000008 | 0x00000200)   # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    said = []
+    reader = threading.Thread(target=lambda: said.append(beside.stdout.readline().strip()), daemon=True)
+    reader.start()
+    reader.join(15)
+    handle = k32.OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, False, pid)
+    if said == ["armed"] and handle and ntdll.NtResumeProcess(handle) == 0:
+        k32.CloseHandle(handle)
+        return
+    if handle:
+        k32.TerminateProcess(handle, 1); k32.CloseHandle(handle)
+    beside.kill()
+    sys.exit("launch failed: the guard was not watching, so the app was never run")
 
 
 def launch(exe, appdata):
@@ -484,7 +562,7 @@ def launch(exe, appdata):
     envfile = os.path.join(tempfile.gettempdir(), f"rig_env_{os.getpid()}.json")
     json.dump([f"{a}={b}" for a, b in env.items()], open(envfile, "w", encoding="utf-8"))
     ps = ("$e = [string[]](Get-Content -Raw '" + envfile + "' | ConvertFrom-Json); "
-          "$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{EnvironmentVariables=$e}; "
+          "$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{EnvironmentVariables=$e; CreateFlags=[uint32]4}; "
           "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='"
           + line + "'; CurrentDirectory='" + os.path.dirname(exe)
           + "'; ProcessStartupInformation=[CimInstance]$si}; "
@@ -498,9 +576,7 @@ def launch(exe, appdata):
     if rc != "0":
         sys.exit("launch failed: " + out.stdout + out.stderr)
     open(_PID_FILE, "w").write(pid)
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), "_guard", pid] + [str(v) for v in monitor[0]],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=0x00000008 | 0x00000200)   # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    _let_go(int(pid), monitor[0])
     f = wait(60)
     if not f:
         _say_guard()
@@ -509,6 +585,7 @@ def launch(exe, appdata):
     # NOACTIVATE so being on top costs nobody the keyboard.
     u.SetWindowPos(f[0], w.HWND(HWND_TOPMOST), 0, 0, 0, 0, SWP_KEEP_FOCUS)
     print("window:", f, "on monitor", monitor[0])
+    _say_guard()
 
 
 if __name__ == "__main__":
