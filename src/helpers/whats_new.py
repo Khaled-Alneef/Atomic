@@ -30,6 +30,14 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.50": [
+        "Smooth motion keeps fast camera pans and tilts gliding. It used to "
+        "give up on the fastest ones and show the video's own steps, which is "
+        "where they stuttered most.",
+        "Shots with depth, such as a camera tilting over a town while the "
+        "clouds and the trees move at slightly different speeds, now glide "
+        "all the way through instead of jolting partway.",
+    ],
     "3.49": [
         "Arabic subtitles from SubSource: paste its free key in Settings > "
         "API Keys and its translations appear in the player. Where one file "
