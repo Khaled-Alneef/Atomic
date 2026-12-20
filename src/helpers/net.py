@@ -681,7 +681,13 @@ def urlopen(request, timeout=None, **kwargs):
             _release(key, conn, raw)
             if not location:
                 break
+            came_from = _url_host(url)
             url = urllib.parse.urljoin(url, location)
+            # An API key belongs to the host it was issued for, not to
+            # whichever file host that one redirects a download to.
+            if _url_host(url) != came_from:
+                headers = {k: v for k, v in headers.items()
+                           if k.lower() != "x-api-key"}
             # 303, and the 301/302 every browser treats as one, become a
             # GET with no body - urllib's own HTTPRedirectHandler does
             # the same, and a POST replayed against the redirect target

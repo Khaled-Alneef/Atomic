@@ -860,6 +860,7 @@ def settings():
     # Reported as set or not set, never shown: a page that prints the
     # owner's key is a page that leaks it.
     for name, getter in (("TMDB", "get_tmdb_key"), ("SubDL", "get_subdl_key"),
+                         ("SubSource", "get_subsource_key"),
                          ("Debrid", "get_debrid_key")):
         fn = getattr(aps, getter, None)
         if callable(fn):

@@ -1808,3 +1808,26 @@ only when IntroDB's row is from such an upload. Sixteen episodes of fifteen othe
 shows unchanged. TheIntroDB allows 30 requests per 10s; a test burst that passes
 it reads as "no neighbours". The log's `chapter markers` line carries times now.
 Frozen build: pressed at about 0:06, landed on the first shot after the title card.
+
+## SubSource is a source, and SubtitleCat answers again (20 December 2026)
+
+His report: I Parry Everything had Arabic from SubDL alone, and SubDL had spent
+its downloads for the day (429 until midnight UTC). OpenSubtitles holds Arabic for
+episodes 11 and 12, AnimeTosho's 86 release pages none, SubSource all 12.
+
+- **SubSource** (`subtitles._subsource`, key in Settings, free: 60 requests a
+  minute, 1,800 an hour, 7,200 a day). One entry per season, every episode's rows together, so the
+  episode is read from the release names; a zip of a season is opened at the
+  episode wanted (`_member_for`, the row's `want`). Checked live: each pack's
+  episode has the same lines as the single file for it. Rows imported from
+  Subscene have no file count. Where a season has its own entry, S02E10 is never
+  the "tenth ever" (Breaking Bad S02E03 is). One Piece is one entry of 20 pages:
+  8 are read and the list is kept 10 minutes. **A test that asks for twelve
+  episodes at once passes 60 a minute**, and reads as "no rows".
+- **SubtitleCat had matched nothing** since its page went from a table to
+  `<span>Arabic</span> ... id="download_ar"`. A result "translated from Arabic" or
+  "Aragonese" (its mislabel) has a person's Arabic as its `-orig.srt`. It ranks
+  last now, and a machine translation never leads a person's among rows that fit,
+  except the one the episode was last watched with (`_sub_kept_id`): the record does not
+  say whether that was his pick.
+- `subtitles.search` logs a source that raises. Two had died there in silence.

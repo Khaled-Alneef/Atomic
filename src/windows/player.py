@@ -7022,6 +7022,8 @@ class PlayerPage(GlassPage):
             f"{result.get('source')} {result.get('lang')} "
             f"{result.get('release') or result.get('name') or '?'}"
             f"{'' if not stored.get('release') else (' - SAME ROW' if same_row else ' - A DIFFERENT ROW')}")
+        if same_row:
+            self._sub_kept_id = subtitles_module.row_identity(result.get("url"))
         self._pick_subtitle(result, provider=provider, label=label,
                             automatic=True)
 
@@ -7706,6 +7708,8 @@ class PlayerPage(GlassPage):
         self._fit_pick_url = ""
         self._sub_hand_pick = False
         self._sub_row = None
+        # The file this episode was last watched with, once it is back on.
+        self._sub_kept_id = ""
 
     def _fit_of(self, item):
         """The fit pass's verdict on one row, or None if not measured."""
@@ -7717,15 +7721,20 @@ class PlayerPage(GlassPage):
     def _fit_sorted(self, items):
         """The rows made for this file first (best first), then the rows
         not measured, then those timed for another version - each group
-        in the search's own order."""
+        in the search's own order.
+
+        A machine translation is timed off the English it was made from,
+        so it fits as well as anything (SubtitleCat, 20 December 2026):
+        among the rows that fit, a person's translation leads it."""
         def key(pair):
             index, item = pair
             verdict = self._fit_of(item)
             if verdict is None:
-                return (1, 0.0, index)
+                return (1, 0, 0.0, index)
             if verdict.get("fits"):
-                return (0, -float(verdict.get("share") or 0.0), index)
-            return (2, 0.0, index)
+                return (0, 1 if item.get("translated") else 0,
+                        -float(verdict.get("share") or 0.0), index)
+            return (2, 0, 0.0, index)
         return [item for _index, item in sorted(enumerate(items), key=key)]
 
     def _renumber_arabic(self):
@@ -7927,7 +7936,13 @@ class PlayerPage(GlassPage):
                     subtitles_module.row_identity(best.get("url")):
                 return False
             mine = self._fit_of(current) or {}
-            if mine.get("fits") and mine.get("share", 0.0) >= \
+            # A machine translation gives way to a person's that fits -
+            # unless it is the one this episode was last watched with,
+            # which may have been his choice (the record does not say).
+            machine = (current.get("translated") and not best.get("translated")
+                       and subtitles_module.row_identity(current.get("url"))
+                       != getattr(self, "_sub_kept_id", ""))
+            if mine.get("fits") and not machine and mine.get("share", 0.0) >= \
                     self._fit_of(best)["share"] - self.FIT_BETTER:
                 return False
         target = best or ranked[0]
