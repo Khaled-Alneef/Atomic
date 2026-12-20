@@ -1569,6 +1569,15 @@ needs:
 - **The compiled shader is filed per screen and per brightness range**, so a
   warm cache on one monitor is cold on the other. `motion.warm_main` covers
   every screen, in SDR and HDR.
+- **A refusal is checked against the file before it is believed** (20 December
+  2026). "It stutters on this scene" was a rigid 30px tilt the shader had found
+  to 0.3px and then refused, because its vote over block vectors falls as the
+  camera speeds up. Read its own decision off the picture (write `carry`, `fits`
+  and the rest into a corner of the draw pass, run it through ffmpeg's
+  libplacebo, read the corner back) before tuning anything. What decides now
+  is also whether the motion reproduces the next frame (SHOWN, STILL_BETTER),
+  and the answer is the larger of the two tests, so nothing the vote carried
+  can be lost.
 - The shader's clock must run on through a frame that comes a refresh early or
   late; started again at each frame it hiccuped 34 times in 231.
 - mpv's `--geometry=-1920+0` is measured from the right-hand edge: a bench window

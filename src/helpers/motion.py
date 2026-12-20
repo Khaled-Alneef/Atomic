@@ -48,6 +48,43 @@ file, and over E01's 34,093 frames no carried glide moved faster than the film
 around it (none over 1.5x its pace). What did change pace was the carry coming
 and going, steps to a glide and back - 8.6 times a minute on E01, 3.8 now.
 
+**A rigid move is let through on whether it reproduces the frame, not only on
+a vote** (20 December 2026: "in 12:10 to 12:12 there was an animation that
+seemed really stuttering while moving, and this happens a lot more than you
+think", I Parry Everything S01E03 on the AMZN WEB-DL). The file was even: 24
+distinct frames a second, timestamps 41/42ms, one camera tilt of 30.0-30.6px a
+frame easing to 4.8px, the two halves of the picture within 0.1px of each
+other. The camera was found to the same 0.3px. It was refused anyway: FIT counts
+block vectors that agree with the camera, the search gets noisier as the camera
+gets faster, and fits read 0.62-0.78 against 0.85, so for 2.2s of the tilt the
+screen held each frame 9 refreshes and jumped 30px on the tenth, 52 times. The
+fast moves are the ones that judder worst, and they were the ones it let go.
+Now the earlier frame is moved by the camera and laid on the later one; where
+that matches 95% of the detail and standing still would have matched next to
+none of it better (SHOWN, STILL_BETTER), the picture is carried whichever way
+the vote went. On the tilt: 656 of 673 refreshes move, the largest step 4.1px.
+Over a minute each of four episodes, every picture the vote carried is still
+carried and 2.6-20x as many moving-camera pictures are; frames held back and
+remade score 42.4 -> 48.3dB (E03), 39.3 -> 43.1 (E01), 43.8 -> 44.8 (Silicon
+Valley S06) where the two differ. A person pasted over a 20px pan, held still or
+walking the other way, is refused down to 5% of the picture; walking with it, the
+picture is rigid and is carried.
+
+**Matched within a pixel or two, not exactly** (21 December 2026, "on 12:51 to
+12:54 there is a stutter happens twice"). That shot tilts over a town whose
+clouds, castle and trees move up to 0.9px a frame apart; the exact match read
+0.87-0.91 and the carry fell to 0.09 and 0.36 twice, steps of up to 4.9px among
+refreshes that move under one. Each place may now be found within 0.5px plus 2%
+of the motion of where the camera puts it: the carry holds at 0.98-1.00 through
+both, the largest step in the shot is 1.0px, and the pasted person is refused as
+before - his own motion is tens of pixels, not one.
+
+**A website shows the same 24 frames.** The scene is 24 pictures a second
+wherever it plays; a browser holds each for 10 refreshes of a 240Hz panel as
+mpv does under display-resample (counted on this panel, 4 September 2026:
+0.2-1.0% of frames uneven). Nothing in the player made this scene step; what
+was wrong is that the shader that exists to take the steps away gave up on it.
+
 The search is anchored on the pixels of a real frame, both ways; matching
 outwards from the middle let a vector jump clean over a line of credits, black
 on both sides being a perfect match.
@@ -78,12 +115,17 @@ FLAG = "--motion-warm"
 READY_FILE = "motion.json"
 FOLDER = "motion"
 # Bumped with any change to the shader: the compile is then done again.
-VERSION = 7
+VERSION = 9
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
 FIT = (0.7, 0.85)
 HURT = (0.01, 0.04)
+# Or where moving the earlier frame by that motion reproduces the later one
+# over this share of its detail, and standing still would have reproduced
+# almost none of it better (see "does the motion reproduce the frame").
+SHOWN = (0.90, 0.95)
+STILL_BETTER = (0.005, 0.015)
 # Film, anime and television. 50 and 60 a second already move.
 MAX_SOURCE_FPS = 31.0
 # A screen under this many refreshes a source frame has little to show.
@@ -132,7 +174,7 @@ def _camera(p, LOAD, W, H, W2, H2):
     # One motion for the whole picture: a slide with a zoom and a turn in it,
     # fitted to 3,072 places by what most of the detail does. Ten rounds, each
     # listening less to whatever disagrees.
-    p("the camera",["NIL5","M1","L1","CAM","ST"],16,16,"NIL6",1,"""shared float part[3072]; shared float all_[12]; shared vec3 mx, my;
+    p("the camera",["NIL5","M1","L1","CAM","ST"],16,16,"NIL6",1,"""shared float part[3072]; shared float all_[12]; shared vec3 mx, my; shared float pshown, pstill;
 vec2 model(vec2 z){ vec3 k=vec3(1.0,z); return vec2(dot(mx,k),dot(my,k)); }
 void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5*max(S.x,S.y)); vec2 at_[12]; vec2 v[12]; float w[12]; float seen_[12];
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(hi.x<=lo.x){ lo=vec2(0.0); hi=S; }
@@ -149,6 +191,37 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     barrier(); if(me<12u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*12u+me]; all_[me]=t; }
     barrier(); if(me==0u){ float e=1e-4+0.01*all_[0]; mat3 A=mat3(all_[0]+1e-4,all_[1],all_[2],all_[1],all_[3]+e,all_[4],all_[2],all_[4],all_[5]+e); mat3 I=inverse(A); mx=I*vec3(all_[6],all_[7],all_[8]); my=I*vec3(all_[9],all_[10],all_[11]); }
     barrier(); wide= k==0?24.0:max(0.75,wide*0.65); }
+  // **Does the motion reproduce the frame?** (20 December 2026.) The vote
+  // below counts block vectors that agree with the camera, and they get
+  // noisier as the camera gets faster: I Parry Everything S01E03 12:10-12:13
+  // is one rigid tilt of 30.0-30.6px a frame, the camera found to 0.3px of the
+  // file's own (30.1-30.4), and fits read 0.62-0.78 against FIT_HI 0.85 - so
+  // 2.2s of it were the film's 24 steps of 30px, the stutter he saw. Here the
+  // earlier frame is moved by the camera and laid on the later one: 0.95-0.96
+  // of the detail lands within a fraction of its own contrast, and standing
+  // still would have matched 0.2-0.5% of it better. A person walking against
+  // the camera is detail it does not reproduce, so this cannot carry what the
+  // vote refused for that reason.
+  { float n=0.0, shown=0.0, still=0.0;
+  for(int i=0;i<12;i++){ vec2 mid=at_[i]*R+0.5*S, mv=model(at_[i]), e=mid-0.5*mv, l=mid+0.5*mv;
+    if(any(lessThan(min(e,l),lo+6.0))||any(greaterThan(max(e,l),hi-6.0))) continue;
+    // Within a pixel or two of where the camera puts it, and more the faster it
+    // goes: 12:51-12:54 of the same episode is a tilt over a town whose clouds,
+    // castle and trees move at speeds up to 0.9px a frame apart, and asking for
+    // the exact place read 0.87-0.91 there - two let-gos, twice a 25px step.
+    // Carried, a part a pixel off is a pixel soft at the half-way picture.
+    float dm=9.0, d0=0.0, a0=9.0, a1=-9.0, g=0.5+0.02*length(mv);
+    for(int j=0;j<9;j++){ vec2 h=vec2(j%3-1,j/3-1)*g; float d=0.0;
+      for(int k=0;k<5;k++){ vec2 o=vec2(k==1?-4.0:(k==2?4.0:0.0),k==3?-4.0:(k==4?4.0:0.0));
+        float a=L1_tex((e+o)/S).r, b=L1_tex((l+h+o)/S).g; d+=abs(a-b);
+        if(j==4){ d0+=abs(L1_tex((mid+o)/S).r-L1_tex((mid+o)/S).g); a0=min(a0,min(a,b)); a1=max(a1,max(a,b)); } }
+      dm=min(dm,d); }
+    dm*=0.2; d0*=0.2; float r=a1-a0, k=smoothstep(0.015,0.08,r);
+    n+=k; shown+=k*float(dm<0.01+0.15*r); still+=k*float(d0<0.5*dm&&dm>0.02+0.15*r); }
+  part[me*3u]=n; part[me*3u+1u]=shown; part[me*3u+2u]=still;
+  barrier(); if(me<3u){ float t=0.0; for(uint j=0u;j<256u;j++) t+=part[j*3u+me]; all_[me]=t; }
+  barrier(); if(me==0u){ float t=max(all_[0],1e-3); pshown= all_[0]<4.0?0.0:all_[1]/t; pstill=all_[2]/t; }
+  barrier(); }
   // Who is served by it, and who would be better left where the film has them.
   float s0=0.0, s1=0.0, s2=0.0; for(int i=0;i<12;i++){ float d=length(v[i]-model(at_[i])), l=length(v[i]); s0+=seen_[i]; s1+=w[i]*(1.0-smoothstep(0.75+0.02*l,1.5+0.05*l,d)); s2+=w[i]*smoothstep(0.5,1.5,d-l); }
   part[me*3u]=s0; part[me*3u+1u]=s1; part[me*3u+2u]=s2;
@@ -163,7 +236,8 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     // frame later at most.
     float moved=0.0, gap_=0.0; for(int i=0;i<4;i++){ vec3 k=vec3(1.0,i%2==0?-1.0:1.0,i<2?-0.5:0.5); vec2 now=model(k.yz); moved=max(moved,length(now)); gap_=max(gap_,length(now-vec2(dot(qa,k),dot(qb,k)))); }
     bool run= good==12u&&carry>0.99&&gap_<0.5+0.03*moved;
-    float want= all_[0]<4.0||seen<2u?0.0:smoothstep(FIT_LO,FIT_HI,run?max(fits,qf):fits)*(1.0-smoothstep(HURT_LO,HURT_HI,run?min(hurts,qh):hurts));
+    float want= all_[0]<4.0||seen<2u?0.0:max(smoothstep(FIT_LO,FIT_HI,run?max(fits,qf):fits)*(1.0-smoothstep(HURT_LO,HURT_HI,run?min(hurts,qh):hurts)),
+      smoothstep(SHOWN_LO,SHOWN_HI,pshown)*(1.0-smoothstep(STILL_LO,STILL_HI,pstill)));
     // Let go in the middle of a shot, it stays let go until half a second has
     // been right: coming and going is worse than either. A new shot starts fresh.
     if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+1u,12u):0u;
@@ -171,7 +245,7 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     // left perfectly still.
     float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
     carry= good<12u?min(want,carry):(want<carry?want:min(want,carry+0.25)); }
-  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])),"16 16")
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])),"16 16")
     # Both frames are carried to the same moment and mixed by how far along it
     # is; the one of less weight is first held to what the other has within a
     # pixel, so a part the camera does not account for cannot leave a ghost.
