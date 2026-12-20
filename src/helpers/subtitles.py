@@ -11,7 +11,8 @@ Every keyless Arabic subtitle source that could be found was probed live:
     AnimeTosho              answers - anime releases, not a subtitle
                             site, but it indexes Arabic-subbed releases
     Podnapisi               DNS failure from here
-    SubSource               every documented endpoint 404s
+    SubSource               every documented endpoint 404s (since then it
+                            has a keyed API - see _subsource)
     My-Subs                 404
     SubDL addon             DNS failure
     Wizdom                  400
@@ -42,6 +43,7 @@ still answer.
 
 import concurrent.futures
 import gzip
+import html
 import io
 import json
 import lzma
@@ -96,15 +98,22 @@ MAX_SUBTITLE_BYTES = 8_000_000
 MAX_LOCAL_SUBTITLE_BYTES = 128_000_000
 
 
-def _headers(referer=None) -> dict:
+def _headers(referer=None, url="") -> dict:
     headers = {"User-Agent": _UA, "Accept": "*/*"}
     if referer:
         headers["Referer"] = referer
+    # SubSource wants the key on the download as well as the search. It is
+    # added here, by address, so it never travels in a row - rows are
+    # remembered in player_state.json and queued in downloads.json.
+    if str(url).startswith(_SS_API + "/"):
+        key = app_settings.get_subsource_key()
+        if key:
+            headers["X-API-Key"] = key
     return headers
 
 
 def _get_bytes(url, timeout, referer=None, max_bytes=net.MAX_RESPONSE_BYTES):
-    request = urllib.request.Request(url, headers=_headers(referer))
+    request = urllib.request.Request(url, headers=_headers(referer, url))
     deadline = net.deadline_in(timeout)
     with net.urlopen(request, timeout=timeout) as response:
         return net.read_bytes(response, deadline, max_bytes)
@@ -177,13 +186,41 @@ def decode(raw: bytes) -> str:
     return best
 
 
-def _unpack(raw: bytes, name_hint: str = "", limit: int = MAX_SUBTITLE_BYTES) -> bytes:
+def _member_for(members, want):
+    """The members of a season's zip that are the wanted episode.
+
+    `want` is (season, episode, broadcast number or None). A member's own
+    name decides, by the reader the rows are checked with; a bare "08-ar"
+    or "01" is read as its number. Empty when none of several says it is
+    this episode - the largest file of a season is some other episode, and
+    a wrong subtitle is worse than none."""
+    if len(members) < 2:
+        return members
+    season, episode, overall = want
+    numbers = {int(episode)} | ({int(overall)} if overall else set())
+    picked = []
+    for member in members:
+        name = os.path.splitext(os.path.basename(member.filename))[0]
+        if _names_an_episode(name):
+            if not _names_other_episode(name, season, episode, overall):
+                picked.append(member)
+            continue
+        digits = re.findall(r"\d+", name)
+        if len(digits) == 1 and int(digits[0]) in numbers:
+            picked.append(member)
+    return picked
+
+
+def _unpack(raw: bytes, name_hint: str = "", limit: int = MAX_SUBTITLE_BYTES,
+            want=None) -> bytes:
     """The subtitle out of whatever container it arrived in.
 
     These sources hand back .zip and .gz as often as a bare file, and a
     zip routinely holds a sample video or several releases' subtitles -
     so the largest subtitle-looking member is the one taken, not the
-    first. `limit` is read_file's larger cap for a file off this disk."""
+    first. `limit` is read_file's larger cap for a file off this disk.
+    `want` names the episode to take out of a season's zip (_member_for);
+    nothing comes back when the zip does not hold it."""
     if raw[:2] == b"\x1f\x8b":
         try:
             return gzip.decompress(raw)[:limit]
@@ -207,6 +244,10 @@ def _unpack(raw: bytes, name_hint: str = "", limit: int = MAX_SUBTITLE_BYTES) ->
                            and m.file_size <= limit]
                 if not members:
                     return raw
+                if want:
+                    members = _member_for(members, want)
+                    if not members:
+                        return b""
                 member = max(members, key=lambda m: m.file_size)
                 with archive.open(member) as handle:
                     return handle.read(limit)
@@ -435,9 +476,39 @@ def _opensubtitles_org(query, deadline) -> list:
 
 
 _SC_RESULT_RE = re.compile(r'href="(subs/[^"]+\.html)"[^>]*>(.*?)</a>', re.S | re.I)
-_SC_ROW_RE = re.compile(
-    r'<td[^>]*>\s*([A-Za-z؀-ۿ ]{2,24})\s*</td>.{0,400}?href="([^"]+\.srt)"',
-    re.S | re.I)
+# **The page moved and this source answered nothing for every title.**
+# Found 20 December 2026 on I Parry Everything S01E01: the table this used
+# to read (<td>Arabic</td> ... href) is now one block per language,
+# `<span>Arabic</span> <span><a id="download_ar" ... href="/subs/...">`, so
+# the old pattern matched no row on any page. Measured after: Arabic for 11
+# of its 12 episodes. A language nobody has asked for yet carries a
+# Translate button in place of the link, and is not a file.
+_SC_ARABIC_RE = re.compile(r'<a\b[^>]*\bid="download_ar"[^>]*\bhref="([^"]+)"', re.I)
+_SC_LANGUAGE_RE = re.compile(r'<(?:a|button)\b[^>]*\bid="(?:download_)?ar"', re.I)
+# What a result was translated *from*. One translated from Arabic has a
+# person's Arabic as its original - and the site labels some of those
+# "Aragonese": episode 2's is Moamen@sub's, the only Arabic it has there.
+_SC_ARABIC_ORIGINAL_RE = re.compile(
+    r'href="(subs/[^"]+)\.html"[^>]*>[^<]*</a>\s*\(translated from (?:Arabic|Aragonese)\)', re.I)
+
+
+def _sc_url(href) -> str:
+    """An address of the site's, whose links carry raw spaces and
+    brackets on one page and escaped ones on another."""
+    path = urllib.parse.quote(urllib.parse.unquote(html.unescape(href.strip())))
+    return urllib.parse.urljoin("https://www.subtitlecat.com/", path)
+
+
+_SC_MAX_PAGES = 6
+
+
+def _is_title(title, name) -> bool:
+    try:
+        if indexers is not None:
+            return bool(indexers.is_same_title(title, name))
+    except Exception:
+        pass
+    return title_match.similarity(title, name) >= 0.30
 
 
 def _subtitlecat(query, deadline) -> list:
@@ -457,34 +528,60 @@ def _subtitlecat(query, deadline) -> list:
     search_url = ("https://www.subtitlecat.com/index.php?search="
                   + urllib.parse.quote_plus(_search_terms(query)))
     body = _get_text(search_url, timeout)
-    pages = _SC_RESULT_RE.findall(body)[:4]
-    results = []
-    for path, label in pages:
-        timeout = net.step_timeout(deadline, DEFAULT_TIMEOUT)
-        if timeout is None:
-            break
-        name = re.sub(r"<[^>]+>", "", label).strip()
-        if title_match.similarity(title, name) < 0.30:
+    originals = set(_SC_ARABIC_ORIGINAL_RE.findall(body))
+    season, episode = int(query.get("season") or 1), query.get("episode")
+    picked = []
+    for path, label in _SC_RESULT_RE.findall(body):
+        name = html.unescape(re.sub(r"<[^>]+>", "", label)).strip()
+        # The search is loose (it answers with whatever shares a word), so
+        # the name has to carry the title and not state another episode.
+        plain = re.sub(r"[._]+", " ", name)
+        if not _is_title(title, plain):
             continue
-        page_url = "https://www.subtitlecat.com/" + path
+        if episode and (not _names_an_episode(plain)
+                        or _names_other_episode(plain, season, episode)):
+            continue
+        picked.append((path, name))
+    picked = picked[:_SC_MAX_PAGES]
+
+    def arabic(row):
+        path, name = row
+        page_url = _sc_url(path)
+        base = {"source": "SubtitleCat", "name": name or "Arabic subtitle",
+                "release": name, "lang": "ar", "format": "srt", "rating": 0,
+                "referer": page_url}
+        step = net.step_timeout(deadline, DEFAULT_TIMEOUT)
+        if step is None:
+            return None, []
         try:
-            page = _get_text(page_url, timeout, referer=search_url)
+            stem = path[:-len(".html")]
+            if stem in originals:
+                # Read before it is offered: the label is the site's guess,
+                # and a real Aragonese file is not Arabic.
+                url = _sc_url(stem + "-orig.srt")
+                text = decode(_get_bytes(url, step, page_url, MAX_SUBTITLE_BYTES))
+                if len(_ARABIC_RANGE.findall(text or "")) > 200:
+                    return True, [dict(base, url=url)]
+                return True, []
+            page = _get_text(page_url, step, referer=search_url)
         except Exception:
-            continue
-        for language, href in _SC_ROW_RE.findall(page):
-            if "arab" not in language.strip().lower():
-                continue
-            results.append({
-                "source": "SubtitleCat",
-                "name": name or "Arabic subtitle",
-                "release": name,
-                "lang": "ar",
-                "url": urllib.parse.urljoin(page_url, href.strip()),
-                "format": "srt",
-                "rating": 0,
-                "translated": True,
-                "referer": page_url,
-            })
+            return None, []
+        link = _SC_ARABIC_RE.search(page)
+        if link:
+            return True, [dict(base, url=_sc_url(link.group(1)), translated=True)]
+        return bool(_SC_LANGUAGE_RE.search(page)), []
+
+    results, readable = [], []
+    if picked:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(picked)) as pool:
+            for known, rows in pool.map(arabic, picked):
+                readable.append(known)
+                results.extend(rows)
+    # The way this source died the last time: pages that answer and hold
+    # no Arabic entry of any kind. Said, so the next time is found.
+    if False in readable and True not in readable:
+        logs.warning("subtitles: SubtitleCat's pages have no Arabic entry this "
+                     "can read - their layout may have changed")
     return results
 
 
@@ -755,6 +852,180 @@ def _subdl(query, deadline) -> list:
     return results
 
 
+# SubSource - Subscene's successor, and where the Arabic anime translators
+# post (medo_ma, Animestarz...).
+#
+# **The owner, 20 December 2026**: SubDL was all he had for I Parry
+# Everything, and it had handed out its downloads for the day (429 until
+# midnight UTC). OpenSubtitles holds Arabic for 2 of the 12 episodes and
+# AnimeTosho's 86 release pages for none; SubSource lists all 12. Its key is
+# free, 60 requests a minute and 7,200 a day, asked for in Settings beside
+# SubDL's - the field had been there, feeding nothing.
+#
+# The API (subsource.net/api-docs) files one entry per *season*, and a
+# season's subtitles come back together: the episode is only in each row's
+# release names, so a row that states no episode is dropped unless it holds
+# several files, and a several-file zip is opened at the episode wanted
+# (_member_for).
+_SS_API = "https://api.subsource.net/api/v1"
+_SS_ENTRIES = {}            # (imdb id or title, season) -> SubSource's id
+_SS_KEY_REFUSED = set()     # keys it answered 401 to, so it is said once
+
+
+def _subsource_json(path, params, deadline):
+    """(the answer's rows, how many pages there are) - ([], 0) when there
+    is nothing, which a 404 also means."""
+    timeout = net.step_timeout(deadline, DEFAULT_TIMEOUT)
+    url = f"{_SS_API}{path}?{urllib.parse.urlencode(params)}"
+    if timeout is None or refused(url):
+        return [], 0
+    try:
+        body = json.loads(_get_text(url, timeout))
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            _note_refusal(url, error)
+        elif error.code in (401, 403):
+            key = app_settings.get_subsource_key()
+            if key not in _SS_KEY_REFUSED:
+                _SS_KEY_REFUSED.add(key)
+                logs.warning(f"subtitles: SubSource refused the key in "
+                             f"Settings ({error.code})")
+        elif error.code != 404:
+            raise
+        return [], 0
+    body = body if isinstance(body, dict) else {}
+    data = body.get("data")
+    pages = (body.get("pagination") or {}).get("pages")
+    return ([row for row in data if isinstance(row, dict)]
+            if isinstance(data, list) else []), int(pages or 1)
+
+
+# A page is 100 rows at most. One Piece is one season there and its first
+# page held nothing for episode 892.
+_SS_MAX_PAGES = 8
+# The whole season comes back whichever episode is asked for, so the next
+# episode reads the same answer: One Piece is 8 requests of the 60 a minute.
+_SS_ROWS_TTL_S = 600
+_SS_ROWS = {}               # entry id -> (when, rows)
+
+
+def _subsource_rows(entry, deadline) -> list:
+    """Every Arabic row of one entry, the pages after the first together."""
+    kept = _SS_ROWS.get(entry)
+    if kept and time.monotonic() - kept[0] < _SS_ROWS_TTL_S:
+        return kept[1]
+
+    def page(number):
+        return _subsource_json("/subtitles", {
+            "movieId": entry, "language": "arabic", "limit": 100,
+            "page": number}, deadline)
+
+    rows, pages = page(1)
+    whole = pages > 0
+    rest = range(2, min(pages, _SS_MAX_PAGES) + 1)
+    if rest:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            for more, answered in pool.map(page, rest):
+                rows.extend(more)
+                whole = whole and answered > 0
+    if whole:                   # a list cut short by a refusal is not kept
+        _SS_ROWS[entry] = (time.monotonic(), rows)
+    return rows
+
+
+def _subsource_entry(query, deadline):
+    """SubSource's id for this film or this season of the show, or None."""
+    season = int(query.get("season") or 1) if query.get("episode") else None
+    imdb, title = query.get("imdb_id"), str(query.get("title") or "").strip()
+    if not imdb and not title:
+        return None
+    known = (imdb or title.lower(), season)
+    if known in _SS_ENTRIES:
+        return _SS_ENTRIES[known]
+    params = {"searchType": "imdb", "imdb": imdb} if imdb \
+        else {"searchType": "text", "q": title}
+    if season:
+        params["season"] = season
+    elif not imdb and query.get("year"):
+        params["year"] = query["year"]
+    rows, _pages = _subsource_json("/movies/search", params, deadline)
+    if not imdb:
+        rows = [r for r in rows if title_match.similarity(
+            title, str(r.get("title") or "")) >= 0.85]
+    if season:
+        # The season it says it is, never a neighbour's.
+        rows = [r for r in rows if str(r.get("season") or "") == str(season)]
+    found = rows[0].get("movieId") if rows else None
+    if found:
+        _SS_ENTRIES[known] = found
+    return found
+
+
+def _subsource(query, deadline) -> list:
+    """Dark without a key, like _subdl."""
+    if not app_settings.get_subsource_key():
+        return []
+    episode = int(query.get("episode") or 0) or None
+    season = int(query.get("season") or 1)
+    overall = None
+    entry = _subsource_entry(query, deadline)
+    by_season = entry is not None
+    if episode and season > 1:
+        # A long anime may be filed as one season there (_overall_query).
+        numbered = _overall_query(query, deadline)
+        overall = numbered["episode"] if numbered else None
+        if entry is None and numbered:
+            entry = _subsource_entry(numbered, deadline)
+    if entry is None:
+        return []
+
+    def another(name):
+        # Filed by season, "S02E10" is season 2's tenth: Breaking Bad's
+        # S02E03 is also the tenth ever, and took S02E10's subtitles.
+        if by_season and overall and overall != episode and (season, overall) in {
+                (int(s), int(e)) for s, e in _NAME_SXE_RE.findall(name)}:
+            return True
+        return _names_other_episode(name, season, episode, overall)
+
+    playing = str(query.get("release") or "")
+    results = []
+    for item in _subsource_rows(entry, deadline):
+        number, code = item.get("subtitleId"), item.get("language")
+        if not number or (code and not is_arabic_code(code)):
+            continue
+        names = item.get("releaseInfo") or []
+        names = [str(n).strip() for n in ([names] if isinstance(names, str) else names)
+                 if str(n or "").strip()]
+        files = item.get("files")       # blank on rows imported from Subscene
+        if episode:
+            stated = [n for n in names if _names_an_episode(n)]
+            if stated:
+                names = [n for n in stated if not another(n)]
+                if not names:
+                    continue
+            elif files == 1 or not files and not any(
+                    str(season) in {str(int(s)) for s in _NAME_SEASON_RE.findall(n)}
+                    for n in names):
+                continue
+        # One subtitle can name several releases it fits; the one nearest
+        # the file being played is the one to show and rank by.
+        name = min(names, key=lambda n: _timeline_rank(n, playing)) \
+            if names else "Arabic subtitle"
+        url = f"{_SS_API}/subtitles/{number}/download"
+        row = {"source": "SubSource", "name": name[:120], "release": name[:120],
+               # Known once the zip is open - see fetch.
+               "lang": "ar", "url": url, "format": "",
+               "rating": int(item.get("downloads") or 0)}
+        if episode:
+            row["want"] = [season, episode, overall]
+            if files != 1:
+                # One zip, a different subtitle per episode: the fragment
+                # is never sent, and keeps them apart in _FETCHED.
+                row["url"] = f"{url}#S{season:02d}E{episode:02d}"
+        results.append(row)
+    return results
+
+
 # The same episode, numbered the way OpenSubtitles files a long anime.
 #
 # **The owner, 7 November 2026**: One Piece is seasons here and "one very
@@ -807,6 +1078,10 @@ _NAME_SXE_RE = re.compile(r"\bS(\d{1,2})[\s._-]?E(\d{1,4})(?!\d)", re.I)
 _NAME_EP_RE = re.compile(
     r"(?:(?<![\w.])-\s*|\bE(?:P|pisode)?[\s._]?)(\d{1,4}(?:\.\d)?)(?:v\d)?(?![\d.]*\d)", re.I)
 _NAME_SEASON_RE = re.compile(r"\b(?:S|Season\s?)(\d{1,2})(?![\dE])", re.I)
+# "S01E02 - 05", a pack named by its first episode (SubSource's medo_ma row).
+# Only with nothing but tags after it: "S01E02 - 99 Problems" is a title.
+_NAME_SXE_RANGE_RE = re.compile(
+    r"\bS(\d{1,2})[\s._-]?E(\d{1,4})\s*(?:~|-|to)\s*E?(\d{1,4})(?=\s*(?:$|[\[(]))", re.I)
 _NAME_RANGE_RE = re.compile(r"(?<![\d.])(\d{1,4})\s*(?:~|-|to)\s*(\d{1,4})(?![\d.]*\d)", re.I)
 
 
@@ -836,6 +1111,11 @@ def _names_other_episode(name, season, episode, overall=None) -> bool:
                 text = indexers._strip_noise(name)       # 1080p, x265, 10bit...
             except Exception:
                 text = name
+        pack = _NAME_SXE_RANGE_RE.search(text)
+        if pack and int(pack.group(2)) < int(pack.group(3)):
+            first, last = int(pack.group(2)), int(pack.group(3))
+            return not ((int(pack.group(1)) == season and first <= episode <= last)
+                        or (overall is not None and first <= overall <= last))
         marked = _NAME_SXE_RE.findall(text)
         if marked:
             return not any((int(s), int(e)) in {(season, episode), (1, overall), (season, overall)}
@@ -871,6 +1151,11 @@ def _names_other_episode(name, season, episode, overall=None) -> bool:
         return False
 
 
+def _names_an_episode(name) -> bool:
+    """Whether a release name states any episode at all."""
+    return _names_other_episode(name, 98, 99999)
+
+
 def _search_terms(query) -> str:
     """What to type into a search box for this episode."""
     title = query.get("title") or ""
@@ -888,6 +1173,7 @@ def _search_terms(query) -> str:
 # name, with a pasted credential, and outranks scraping.
 _SOURCES = (
     ("SubDL", _subdl),
+    ("SubSource", _subsource),
     ("OpenSubtitles", _opensubtitles_v3),
     # The site itself, under the same name its rows carry - the panel
     # groups by it, SOURCE_PRIORITY puts it first, and the download
@@ -929,10 +1215,15 @@ def search(title, *, year=None, season=None, episode=None, imdb_id=None,
              "release": release or ""}
 
     def run(pair):
-        _, source = pair
+        name, source = pair
         try:
             return source(query, deadline) or []
-        except Exception:
+        except Exception as error:
+            # Its kind only: SubDL's address carries the key. Two sources
+            # have died behind this line without a word (AnimeTosho's
+            # move, SubtitleCat's).
+            logs.info(f"subtitles: {name} did not answer "
+                      f"({type(error).__name__}{getattr(error, 'code', '') or ''})")
             return []
 
     # Reported as each source lands, not once at the end.
@@ -991,8 +1282,12 @@ def search(title, *, year=None, season=None, episode=None, imdb_id=None,
 # the source now leads and the timeline orders *within* it - which is
 # where it still earns its keep, since two OpenSubtitles rows for one
 # episode are exactly the case it was written for.
-SOURCE_PRIORITY = {"OpenSubtitles": 0, "SubDL": 1,
-                   "SubtitleCat": 2, "AnimeTosho": 3}
+#
+# SubtitleCat is last from 20 December 2026. It stood ahead of AnimeTosho
+# while it answered nothing at all; now that it answers, most of it is
+# machine translation, and that does not go above a release's own Arabic.
+SOURCE_PRIORITY = {"OpenSubtitles": 0, "SubDL": 1, "SubSource": 2,
+                   "AnimeTosho": 3, "SubtitleCat": 4}
 
 
 # The words in a release name that decide whether two files share a
@@ -1175,6 +1470,7 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
         return None
     key = row_identity(entry["url"])
     if key in _FETCHED:
+        _note_format(entry, _FETCHED[key])
         return _FETCHED[key]
     if polite and refused(entry["url"]):
         return None
@@ -1192,7 +1488,7 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
         return None
     except Exception:
         return None
-    raw = _unpack(raw, entry.get("name") or "")
+    raw = _unpack(raw, entry.get("name") or "", want=entry.get("want"))
     text = decode(raw)
     # A downloaded HTML error page decodes perfectly and is not a
     # subtitle; parse() would return zero cues and the player would show
@@ -1202,7 +1498,15 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
     if len(_FETCHED) >= _FETCHED_MAX:
         _FETCHED.pop(next(iter(_FETCHED)))
     _FETCHED[key] = text
+    _note_format(entry, text)
     return text
+
+
+def _note_format(entry, text):
+    """Fill in a format the search could not know (SubSource says nothing
+    about what its zips hold). An .ass written out as .srt shows nothing."""
+    if not entry.get("format"):
+        entry["format"] = format_of("", text)
 
 
 # The extensions the player's file picker offers, and the ones a browsed

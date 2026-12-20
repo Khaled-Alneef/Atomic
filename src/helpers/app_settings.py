@@ -634,7 +634,7 @@ API_KEY_GROUPS = (
 API_KEY_HELP = {
     "tmdb": "themoviedb.org/settings/api - the v4 read access token, or the v3 key",
     "subdl": "subdl.com/panel/api",
-    "subsource": "subsource.net - account settings",
+    "subsource": "subsource.net - the API tab of your account dashboard",
     "openai": "platform.openai.com/api-keys",
     "deepseek": "platform.deepseek.com/api_keys",
     "gemini": "aistudio.google.com/apikey",
@@ -721,6 +721,10 @@ def get_subdl_key() -> str:
     """Kept as its own name because helpers/subtitles.py already calls
     it; it now reads the same store as every other key."""
     return get_api_key("subdl")
+
+
+def get_subsource_key() -> str:
+    return get_api_key("subsource")
 
 
 def get_stremio_auth():

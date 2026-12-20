@@ -30,6 +30,15 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.49": [
+        "Arabic subtitles from SubSource: paste its free key in Settings > "
+        "API Keys and its translations appear in the player. Where one file "
+        "holds a whole season, Atomic takes out the episode you are on.",
+        "SubtitleCat finds Arabic subtitles again, with no key needed. Many "
+        "are machine translated, and the list says which.",
+        "Among subtitles that fit the video, one translated by a person is "
+        "picked before a machine translation.",
+    ],
     "3.48": [
         "Point at the seek bar and a small picture of that moment appears "
         "above it, with the time. It follows the pointer, works while you "
