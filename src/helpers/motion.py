@@ -259,62 +259,8 @@ _CAM = """//!BUFFER CAM
 def _camera(p, LOAD, W, H, W2, H2):
     """The passes that find how the camera moved, and whether carrying
     the whole picture that way would serve every part of it, and draw it."""
-    # The camera here is the last pair's (this pair's is found after): it is
-    # only asked which way a still thing would have had to go.
-    p("still places",["F0","F1","M1","CAM","ST"],W,H,"SS",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
-  vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*S)/(0.5*max(S.x,S.y))); vec2 mf=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); ivec2 m=ivec2(round(mf));
-  ivec2 w=ivec2(round(mf/max(length(mf),1e-3)*STAY_ALONG_PX));
-  vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl));
-  float lo=9.0, hi=-9.0, dx=0.0; vec3 s1=vec3(0.0), s2=vec3(0.0); float sab=0.0, smb=0.0, along=0.0, sl_=0.0, sll=0.0, slb=0.0;
-  for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); float a=fr(P,t).a, b=fr(C,t).a, c=fr(P,t-m).a, d=fr(P,t-ml).a; lo=min(lo,min(a,b)); hi=max(hi,max(a,b));
-    s1+=vec3(a,b,c); s2+=vec3(a*a,b*b,c*c); sab+=a*b; smb+=c*b; along=max(along,abs(a-fr(P,t+w).a)); dx=max(dx,abs(a-b)); sl_+=d; sll+=d*d; slb+=d*b; }
-  vec3 v=max(s2/9.0-s1*s1/81.0,vec3(0.0)); float cs=(sab/9.0-s1.x*s1.y/81.0)/sqrt(max(v.x*v.y,1e-10)), cm=(smb/9.0-s1.z*s1.y/81.0)/sqrt(max(v.z*v.y,1e-10));
-  float vd=max(sll/9.0-sl_*sl_/81.0,0.0), cl=(slb/9.0-sl_*s1.y/81.0)/sqrt(max(vd*v.y,1e-10));
-  // The same pattern in both frames where it stands - brighter, darker or
-  // neither - and plainly not where the camera would have put it: an edge
-  // along the camera's way is the same in both frames too, and is the camera's.
-  // **And it changes along the camera's way** (21 December 2026, his picture
-  // of 5:25: the ship's rigging drawn in dashes). That ship goes 18px a frame,
-  // the camera - fixed on the background - 15, so neither carried nor still is
-  // right for it; and its rungs, short lines along a level pan, are nearly the
-  // same in both frames where they stand. They were called still and drawn in
-  // place between carried neighbours. A pattern that does not change along the
-  // way of the motion says nothing about whether it moved, whatever it matches.
-  // **And not where this place's own search put it** (the same picture): the
-  // rigging is a mesh, and a mesh that moves by a multiple of its spacing is
-  // the same where it stands - no test of one place can see through that. The
-  // block search can: it found the ship's 18px there. So where it found a
-  // motion, standing still must beat that too; around a title it finds the
-  // title standing still, and there is nothing to beat - give or take the
-  // search's own pixel or two, at which a thick stroke still matches itself
-  // (asked from 1px, the title lost 2% of its letters: 0.1% -> 2.1% off), or
-  // the camera's own motion, which the test above has already asked about
-  // (asked wherever the search found 3px or more, still 1.0% off).
-  // A pattern along the way is not refused, only not taken on its own word:
-  // like a flat inside, it joins a still thing whose edges are found near it
-  // (alone, the top edge of フ along the pan was carried and its corner notched).
-  bool like= hi-lo>STAY_EDGE&&v.x>STAY_SD*STAY_SD&&v.y>STAY_SD*STAY_SD&&cs>STAY_CORR&&cs>cm+STAY_BEAT&&(dx<STAY_EXACT||length(vl)<STAY_LOCAL_MIN||length(vl-mf)<STAY_LOCAL_MIN||cs>cl+STAY_BEAT);
-  bool kept= like&&along>STAY_ALONG*(hi-lo);
-  float own=abs(fr(P,o).a-fr(C,o).a);
-  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0))); }""".replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
-    # **Still in this pair of frames and the last** (the same picture, after
-    # the two tests above): a moving mesh still lines up with itself here and
-    # there, by accident - at another place each frame as the ship goes. A
-    # title is still frame after frame. So an edge counts only if it was one
-    # within a pixel of here in the pair before (STP, written below); a title
-    # fading in loses its first, faintest frame. (No `break` or early `return`
-    # in these loops: D3D's compiler refuses what SPIRV-Cross makes of a break
-    # out of the nested loop - "cannot use casts on l-values" - and the shader
-    # then never ran on his machine, while Vulkan's compiler took it.)
-    p("the still thing",["SS","STL","STP","ST"],(W+7)//8,(H+7)//8,"NIL7",1,f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
-void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
-  float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v= s>0.75&&was(o)?1.0:0.0;
-  if(s>0.25&&v==0.0) for(int y=-{STAY_REACH};y<={STAY_REACH};y+=2)for(int x=-{STAY_REACH};x<={STAY_REACH};x+=2) if(v==0.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) v=1.0;
-  imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
-    p("for the next frame",["SS","STP","ST"],(W+7)//8,(H+7)//8,"NIL8",1,"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
-  imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:0.0)); }""","1 1 8 8")
     # Black bars do not move with the picture.
-    p("where the picture is",["NIL7","NIL8","L1","CAM","ST"],1,1,"NIL4",1,"void hook(){ if(isnew==1u){ x0=99999u; y0=99999u; x1=0u; y1=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }","1 1")
+    p("where the picture is",["L1","CAM","ST"],1,1,"NIL4",1,"void hook(){ if(isnew==1u){ x0=99999u; y0=99999u; x1=0u; y1=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }","1 1")
     p("its edges",["NIL4","L1","CAM","ST"],(W2+7)//8,(H2+7)//8,"NIL5",1,"""void hook(){ if(isnew==0u) return; uvec2 o=gl_GlobalInvocationID.xy; if(o.x>=uint(L1_size.x)||o.y>=uint(L1_size.y)) return; vec2 l=L1_tex((vec2(o)+0.5)*L1_pt).rg;
   if(max(l.x,l.y)>0.03){ if(o.x<x0) atomicMin(x0,o.x); if(o.y<y0) atomicMin(y0,o.y); if(o.x>x1) atomicMax(x1,o.x); if(o.y>y1) atomicMax(y1,o.y); } }""","1 1 8 8")
     # One motion for the whole picture: a slide with a zoom and a turn in it,
@@ -449,6 +395,67 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
     carry= good<12u?min(want,carry):(want<carry||sure?want:min(want,carry+0.25)); }
   imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)),"16 16")
+    # **After the camera, with this pair's camera** (21 December 2026, his
+    # picture of A-Rank E07 6:22: bands of a roof's tile rows drawn broken).
+    # These passes ran before the camera was found and asked the last pair's;
+    # that camera was slowing from 16 to 8px a frame, 4-6px a frame off, so a
+    # roof of rows repeating at about that spacing matched better standing
+    # still than where the stale camera put it - 23-30 thousand pixels of it
+    # a frame called still. Found now, the camera's own decision reads the
+    # still layer the pair before left (one frame late, which a title does not
+    # notice).
+    p("still places",["NIL6","F0","F1","M1","CAM","ST"],W,H,"SS",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
+  vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*S)/(0.5*max(S.x,S.y))); vec2 mf=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); ivec2 m=ivec2(round(mf));
+  ivec2 w=ivec2(round(mf/max(length(mf),1e-3)*STAY_ALONG_PX));
+  vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl));
+  float lo=9.0, hi=-9.0, dx=0.0; vec3 s1=vec3(0.0), s2=vec3(0.0); float sab=0.0, smb=0.0, along=0.0, sl_=0.0, sll=0.0, slb=0.0;
+  for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); float a=fr(P,t).a, b=fr(C,t).a, c=fr(P,t-m).a, d=fr(P,t-ml).a; lo=min(lo,min(a,b)); hi=max(hi,max(a,b));
+    s1+=vec3(a,b,c); s2+=vec3(a*a,b*b,c*c); sab+=a*b; smb+=c*b; along=max(along,abs(a-fr(P,t+w).a)); dx=max(dx,abs(a-b)); sl_+=d; sll+=d*d; slb+=d*b; }
+  vec3 v=max(s2/9.0-s1*s1/81.0,vec3(0.0)); float cs=(sab/9.0-s1.x*s1.y/81.0)/sqrt(max(v.x*v.y,1e-10)), cm=(smb/9.0-s1.z*s1.y/81.0)/sqrt(max(v.z*v.y,1e-10));
+  float vd=max(sll/9.0-sl_*sl_/81.0,0.0), cl=(slb/9.0-sl_*s1.y/81.0)/sqrt(max(vd*v.y,1e-10));
+  // The same pattern in both frames where it stands - brighter, darker or
+  // neither - and plainly not where the camera would have put it: an edge
+  // along the camera's way is the same in both frames too, and is the camera's.
+  // **And it changes along the camera's way** (21 December 2026, his picture
+  // of 5:25: the ship's rigging drawn in dashes). That ship goes 18px a frame,
+  // the camera - fixed on the background - 15, so neither carried nor still is
+  // right for it; and its rungs, short lines along a level pan, are nearly the
+  // same in both frames where they stand. They were called still and drawn in
+  // place between carried neighbours. A pattern that does not change along the
+  // way of the motion says nothing about whether it moved, whatever it matches.
+  // **And not where this place's own search put it** (the same picture): the
+  // rigging is a mesh, and a mesh that moves by a multiple of its spacing is
+  // the same where it stands - no test of one place can see through that. The
+  // block search can: it found the ship's 18px there. So where it found a
+  // motion, standing still must beat that too; around a title it finds the
+  // title standing still, and there is nothing to beat - give or take the
+  // search's own pixel or two, at which a thick stroke still matches itself
+  // (asked from 1px, the title lost 2% of its letters: 0.1% -> 2.1% off), or
+  // the camera's own motion, which the test above has already asked about
+  // (asked wherever the search found 3px or more, still 1.0% off).
+  // A pattern along the way is not refused, only not taken on its own word:
+  // like a flat inside, it joins a still thing whose edges are found near it
+  // (alone, the top edge of フ along the pan was carried and its corner notched).
+  bool like= hi-lo>STAY_EDGE&&v.x>STAY_SD*STAY_SD&&v.y>STAY_SD*STAY_SD&&cs>STAY_CORR&&cs>cm+STAY_BEAT&&(dx<STAY_EXACT||length(vl)<STAY_LOCAL_MIN||length(vl-mf)<STAY_LOCAL_MIN||cs>cl+STAY_BEAT);
+  bool kept= like&&along>STAY_ALONG*(hi-lo);
+  float own=abs(fr(P,o).a-fr(C,o).a);
+  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0))); }""".replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
+    # **Still in this pair of frames and the last** (the same picture, after
+    # the two tests above): a moving mesh still lines up with itself here and
+    # there, by accident - at another place each frame as the ship goes. A
+    # title is still frame after frame. So an edge counts only if it was one
+    # within a pixel of here in the pair before (STP, written below); a title
+    # fading in loses its first, faintest frame. (No `break` or early `return`
+    # in these loops: D3D's compiler refuses what SPIRV-Cross makes of a break
+    # out of the nested loop - "cannot use casts on l-values" - and the shader
+    # then never ran on his machine, while Vulkan's compiler took it.)
+    p("the still thing",["SS","STL","STP","ST"],(W+7)//8,(H+7)//8,"NIL7",1,f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
+void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
+  float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v= s>0.75&&was(o)?1.0:0.0;
+  if(s>0.25&&v==0.0) for(int y=-{STAY_REACH};y<={STAY_REACH};y+=2)for(int x=-{STAY_REACH};x<={STAY_REACH};x+=2) if(v==0.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) v=1.0;
+  imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
+    p("for the next frame",["SS","NIL7","STP","ST"],(W+7)//8,(H+7)//8,"NIL8",1,"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
+  imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:0.0)); }""","1 1 8 8")
     # Both frames are carried to the same moment and mixed by how far along it
     # is; the one of less weight is first held to what the other has within a
     # pixel, so a part the camera does not account for cannot leave a ghost.
@@ -461,7 +468,7 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     # off what the move explained, against 0.22 around it; mixed, 0.36 against
     # 0.30. Remade frames (every other one held back): 40.1 -> 41.9dB on the
     # credits, the worst 22.0 -> 36.3, and five pans the same or better.
-    p("draw",["NIL6","F0","F1","STL","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+"float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }\n"+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
+    p("draw",["NIL8","F0","F1","STL","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+"float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }\n"+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
   if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
     vec2 z=inverse(mat2(1.0)+(u-0.5)*B)*(x-0.5*S-(u-0.5)*a); vec2 m=a+B*z; z+=0.5*S; vec2 e=z-0.5*m, l=z+0.5*m;
