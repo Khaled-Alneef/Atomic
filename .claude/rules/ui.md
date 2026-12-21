@@ -1578,6 +1578,42 @@ needs:
   is also whether the motion reproduces the next frame (SHOWN, STILL_BETTER),
   and the answer is the larger of the two tests, so nothing the vote carried
   can be lost.
+- **A still thing over a moving camera is left where the film has it** (21
+  December 2026: titles and ED names over tilts in A-Rank Party flickered, and
+  "the whole scene" stepped when they came in). Not the banned "moving its
+  parts": nothing gets a motion of its own. A still layer (same pattern in both
+  frames where it stands, and not along the camera's way) is mixed in place,
+  and the camera is decided without it while it is under STILL_SHARE of the
+  detail. A clip that reproduces it: a title over a pan, and an ED. The bench is
+  `fps=240,hwupload,libplacebo=custom_shader_path=...` on an ffv1 cut, with
+  `carry` written into an 8x8 corner; check text pixels against the film's own
+  two frames, never against one still reference (titles fade).
+- **Layers of one pan at different depths are carried whole.** A part off the
+  camera by up to PARALLAX (a quarter) of its motion counts as reproduced; it
+  glides and snaps by its difference once a frame (4-5px on A-Rank E01's
+  harbour, against 18px steps). Block vectors cannot judge this: their share
+  within a third of their own motion read 0.73-0.81 even on a clean pan, so the
+  test is the picture's.
+- **The bench must run the file the app writes.** `shader_file` writes a
+  shader only when none of its name exists. On 21 December 2026 the harbour fix
+  shipped in a build whose VERSION was unchanged, his app played the
+  previous build's `motion-10-1920x1080.glsl`, and every bench number described
+  code he never ran ("still very bad"). The name now carries a fingerprint of
+  the text (`motion._digest`). After a build, run `app\Atomic.exe --motion-warm
+  <scratch dir>` and check the file it writes, not only the source.
+- **libplacebo in ffmpeg is Vulkan; the app's mpv is D3D11.** A shader the
+  bench ran for a whole evening (a `break` out of a nested loop in "the still
+  thing") is refused by D3DCompile ("cannot use casts on l-values"), and the
+  warm run then records nothing, so the player says "not compiled yet" for
+  good. `py -3.13 src/main.py --motion-warm <scratch dir>` compiles under D3D11:
+  a motion.json with gpu_ms (and blur_gpu_ms) is the pass, exit 1 the failure.
+- **Motion blur is the third choice** (21 December 2026, after the site he
+  compared against measured as plain 24fps and only softer): the same camera,
+  decision and still layer, the newest frame drawn as it arrives and smeared
+  along the camera by SHUTTER of a frame's travel. No filter, no sound shift.
+- **A dip in a steady pan is not a refusal.** Characters drawn on twos dip the
+  shown share every other frame; HOLD frames in a row are carried through
+  while the camera keeps its track.
 - The shader's clock must run on through a frame that comes a refresh early or
   late; started again at each frame it hiccuped 34 times in 231.
 - mpv's `--geometry=-1920+0` is measured from the right-hand edge: a bench window
