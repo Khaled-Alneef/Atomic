@@ -303,6 +303,20 @@ def default_options() -> dict:
         # Stated rather than left implicit, because "off" is the claim
         # being made and mpv's default is not this file's to assume.
         "interpolation": False,
+        # **20ms of audio queued, not mpv's 200** (21 December 2026, his
+        # report: "when hold click or space to X2 on the video player, it
+        # works but the moment of press or release it stutters a bit"). What
+        # mpv has queued for the device plays out at the old speed after a
+        # speed change, and display-resample holds the picture on that clock
+        # until it is gone - mpv's own manual: a larger buffer will
+        # "introduce additional issues on playback speed change". Measured in
+        # a window on the second monitor, the picture sampled at every
+        # refresh, the WASAPI device muted, 2x pressed over a steady pan: the
+        # picture stood still 200ms at the default, 92-100ms at 50ms and
+        # 42-50ms at 20ms (the film's own 7/6-refresh cadence at 165Hz),
+        # three runs each with no underrun reported. The release was never
+        # the trouble.
+        "audio_buffer": 0.02,
         # Compiled shaders are kept on disk, which is what lets helpers/motion
         # (in-between pictures made from motion, not blended) start without a
         # 2.4s freeze. It is what replaced the two controls above.

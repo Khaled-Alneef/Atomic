@@ -10903,8 +10903,11 @@ class PlayerPage(GlassPage):
             if not was or was["size"] != plan["size"]:
                 self.handle["glsl-shaders"] = motion.shader_file(
                     plan["size"], plan["step"])
-            self.handle.command_async(
-                "vf", "add", f"@{motion.LABEL}:fps={plan['rate']:.4f}")
+            # Only when its rate changed: rebuilding the filter is a hitch of
+            # its own, and a 2x hold keeps the 1x rate (motion.plan).
+            if not was or abs(was["rate"] - plan["rate"]) >= 0.01 * plan["rate"]:
+                self.handle.command_async(
+                    "vf", "add", f"@{motion.LABEL}:fps={plan['rate']:.4f}")
             self._motion = dict(plan, display=display)
             if abs(self._motion_shift - plan["frame_s"]) > 0.0005:
                 self._shift_for_motion(plan["frame_s"])
@@ -10943,6 +10946,12 @@ class PlayerPage(GlassPage):
                 + (self._mpv_number("vo-delayed-frame-count") or 0))
         before, self._motion_lost = self._motion_lost, lost
         if before is None:
+            return
+        if getattr(self, "_speed", 1.0) > 1.0:
+            # Above 1x the filter keeps its 1x rate and mpv drops the pictures
+            # the screen cannot show (motion.plan) - ~200 a second at 2x, by
+            # design, which this would read as a GPU that cannot keep up.
+            self._motion_bad = 0
             return
         bad = lost - before > self._motion["display"] / 6.0
         self._motion_bad = self._motion_bad + 1 if bad else 0

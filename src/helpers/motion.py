@@ -738,7 +738,17 @@ def plan(width, height, video_fps, display_fps, speed=1.0, screen_height=None,
                 f"{1000.0 / display_fps:.1f}ms")
     if pixels * display_fps >= _lost_at:
         return "it lost frames here earlier"
-    return {"rate": display_fps / speed, "step": 1.0 / refreshes,
+    # **The filter's rate does not follow the speed upwards** (21 December
+    # 2026, his 2x hold stuttering at the press and the release). Pictures
+    # are made at the screen's rate in video time, so 2x wanted half the
+    # rate, and changing it meant rebuilding mpv's filter chain at the very
+    # moment of the press: the picture stood still 333-400ms on a steady pan
+    # (200ms of it mpv's own, see video_backend's audio_buffer) and dropped
+    # 67-75 frames. Above 1x the rate stays the 1x one and only the step
+    # changes; mpv shows every other picture it is given at 2x, which
+    # measured the same between pictures (median 5.1ms, 99th percentile
+    # 8.7ms) with the press at 54-59ms and the release at 9ms.
+    return {"rate": display_fps / min(speed, 1.0), "step": 1.0 / refreshes,
             "frame_s": 1.0 / video_fps, "size": size}
 
 
