@@ -1607,10 +1607,13 @@ needs:
   warm run then records nothing, so the player says "not compiled yet" for
   good. `py -3.13 src/main.py --motion-warm <scratch dir>` compiles under D3D11:
   a motion.json with gpu_ms (and blur_gpu_ms) is the pass, exit 1 the failure.
-- **Motion blur is the third choice** (21 December 2026, after the site he
-  compared against measured as plain 24fps and only softer): the same camera,
-  decision and still layer, the newest frame drawn as it arrives and smeared
-  along the camera by SHUTTER of a frame's travel. No filter, no sound shift.
+- **Smooth motion is always on, with no Settings row** (21 December 2026, his
+  word after watching it: "100% perfect, make this smoothing ALWAYS on").
+  The site he compared against (yummyani, Kodik) was measured through Edge's
+  requestVideoFrameCallback: plain 23.974fps at 1280x720, every frame 41.7ms,
+  nothing blended, only softer than his file (his frame blurred 1.4px matched
+  it best). A Motion blur mode built on that (the film's frames smeared along
+  the camera) was removed the same night, unused.
 - **A dip in a steady pan is not a refusal.** Characters drawn on twos dip the
   shown share every other frame; HOLD frames in a row are carried through
   while the camera keeps its track.

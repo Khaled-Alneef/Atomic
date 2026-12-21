@@ -178,12 +178,6 @@ STAY_EXACT = 0.02
 # Above this share of the detail the still layer is the picture, not a thing on
 # it, and the camera is decided as it was before there was one.
 STILL_SHARE = 0.4
-# **Motion blur** (the third choice in Settings > Watching): the film's own
-# frames, each smeared along the camera's motion while it moves, by this share
-# of the motion between two frames - a film camera's 180-degree shutter - over
-# at most BLUR_TAPS samples. See "the film's frames, blurred where it moves".
-SHUTTER = 0.5
-BLUR_TAPS = 24
 # Film, anime and television. 50 and 60 a second already move.
 MAX_SOURCE_FPS = 31.0
 # A screen under this many refreshes a source frame has little to show.
@@ -258,7 +252,7 @@ _CAM = """//!BUFFER CAM
 # past STILL_SHARE. What is not answered: names fading in over a character who
 # moves - for the 0.3s they are faint, a few glyphs over the armour on the ED
 # smear at the middle of a frame, because nothing local tells them from it.
-def _camera(p, LOAD, W, H, W2, H2, blur=False):
+def _camera(p, LOAD, W, H, W2, H2):
     """The passes that find how the camera moved, and whether carrying
     the whole picture that way would serve every part of it, and draw it."""
     # The camera here is the last pair's (this pair's is found after): it is
@@ -453,32 +447,6 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     # off what the move explained, against 0.22 around it; mixed, 0.36 against
     # 0.30. Remade frames (every other one held back): 40.1 -> 41.9dB on the
     # credits, the worst 22.0 -> 36.3, and five pans the same or better.
-    # **The film's frames, blurred where it moves** (21 December 2026). His
-    # ask after the site he watches it on was measured: "Build it". That site
-    # plays the plain 24 frames a second, 10 refreshes each, and its picture is
-    # softer than his 1080p file - his frame blurred by 1.4px at 720p matched
-    # it best (0.961 against 0.949 sharp), with half the sharp edges at full
-    # screen. A sharp edge in a pan jumps from one place to the next 24 times
-    # a second; a soft one smears across the jump. So nothing is made between
-    # frames: the newest frame is shown as it arrives, smeared along the
-    # camera's motion by SHUTTER of a frame's travel, as a film camera's
-    # shutter would have, only where the camera accounts for the picture
-    # (carry) and never on the still layer - a title stays sharp, and the
-    # town behind it does not take its letters into the smear. A shot that
-    # does not move is the film exactly.
-    if blur:
-        p("draw",["NIL6","F0","F1","STL","CAM","ST"],W,H,None,4,LOAD+"""float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }
-vec3 bil(uint i, vec2 q){ q-=0.5; ivec2 b=ivec2(floor(q)); vec2 f=q-floor(q);
-  return mix(mix(fr(i,b).rgb,fr(i,b+ivec2(1,0)).rgb,f.x),mix(fr(i,b+ivec2(0,1)).rgb,fr(i,b+ivec2(1,1)).rgb,f.x),f.y); }
-"""+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); uint C=cur; vec3 r=fr(C,o).rgb;
-  vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
-  if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))&&still(x)<0.5){{ vec3 z=vec3(1.0,(x-0.5*S)/(0.5*max(S.x,S.y))); vec2 m=vec2(dot(ca.xyz,z),dot(cb.xyz,z));
-    float L={SHUTTER}*carry*length(m);
-    if(L>1.0){{ int n=int(clamp(ceil(L),2.0,{float(BLUR_TAPS)})); vec2 d=m/length(m)*L; vec3 acc=vec3(0.0); float w=0.0;
-      for(int i=0;i<{BLUR_TAPS};i++){{ if(i>=n) break; vec2 q=clamp(x+d*((float(i)+0.5)/float(n)-0.5),lo+0.5,hi-0.5); if(still(q)>0.5) continue; acc+=bil(C,q); w+=1.0; }}
-      if(w>0.0) r=acc/w; }} }}
-  imageStore(out_image,o,vec4(r,1.0)); }}""")
-        return
     p("draw",["NIL6","F0","F1","STL","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+"float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }\n"+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
   if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
@@ -492,9 +460,8 @@ vec3 bil(uint i, vec2 q){ q-=0.5; ivec2 b=ivec2(floor(q)); vec2 f=q-floor(q);
   imageStore(out_image,o,vec4(r,1.0)); }}""")
 
 
-def build(W, H, step, reach=(8, 5), blur=False):
-    """The shader for a W x H working picture, `step` source frames a refresh;
-    with `blur`, the film's own frames blurred along the camera instead."""
+def build(W, H, step, reach=(8, 5)):
+    """The shader for a W x H working picture, `step` source frames a refresh."""
     W2,H2,W4,H4,W8,H8,W16,H16=[(n+d-1)//d for d in (2,4,8,16) for n in (W,H)]
     G=f"""//!PARAM am_w
 //!TYPE DYNAMIC float
@@ -620,7 +587,7 @@ float cost(vec2 c, vec2 v, int dir){{ float d[{n}]; float m=0.0; int k=0; vec2 o
            "float near_[5]; for(int j=0;j<5;j++) near_[j]=cost(c,bv+vec2(j==1?-0.5:(j==2?0.5:0.0),j==3?-0.5:(j==4?0.5:0.0)),d);"
            " vec2 bend=vec2(near_[1]+near_[2],near_[3]+near_[4])-2.0*near_[0];"
            " bv+=clamp(0.25*vec2(near_[1]-near_[2],near_[3]-near_[4])/max(bend,vec2(1e-4)),-0.25,0.25);")
-    _camera(p, LOAD, W, H, W2, H2, blur)
+    _camera(p, LOAD, W, H, W2, H2)
     return "".join(out)
 
 
@@ -659,8 +626,7 @@ def _digest() -> str:
     the new text said the scene was fixed. Now the text itself names the file."""
     global _digest_text
     if _digest_text is None:
-        text = build(1920, 1080, 0.1) + build(1920, 1080, 0.0, blur=True)
-        _digest_text = hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
+        _digest_text = hashlib.sha1(build(1920, 1080, 0.1).encode("utf-8")).hexdigest()[:10]
     return _digest_text
 
 
@@ -697,8 +663,10 @@ def mode() -> str:
     watching it on his own panel - "this is 100% perfect, make this
     smoothing ALWAYS on and remove the choose in the settings". The
     Settings row (On / Motion blur / Off) is gone, and a "smooth_motion"
-    value already in a settings file is no longer read. "blur" stays a
-    mode the code knows (`blurring`) but nothing selects it now."""
+    value already in a settings file is no longer read. Motion blur, the
+    third choice built that evening (the film's own frames smeared along
+    the camera), went with it at his word: "if it is 100% not used then
+    remove it"."""
     if os.environ.get("ATOMIC_NO_MOTION") == "1":
         return "off"
     return "on"
@@ -707,9 +675,6 @@ def mode() -> str:
 def enabled() -> bool:
     return mode() != "off"
 
-
-def blurring() -> bool:
-    return mode() == "blur"
 
 
 def ready() -> bool:
@@ -730,32 +695,28 @@ def working_size(width, height, screen_height, screen_width=None) -> tuple:
 
 
 def plan(width, height, video_fps, display_fps, speed=1.0, screen_height=None,
-         screen_width=None, blur=False):
-    """How to play this video here: {rate, step, frame_s, size} (and `blur`),
-    or a string saying why it is left as it is."""
+         screen_width=None):
+    """How to play this video here: {rate, step, frame_s, size}, or a string
+    saying why it is left as it is."""
     if not width or not height or not video_fps or not display_fps:
         return "the video or the screen has not said its rate"
     speed = max(0.1, float(speed or 1.0))
     if video_fps > MAX_SOURCE_FPS:
         return f"{video_fps:.0f} frames a second already"
     refreshes = display_fps / (video_fps * speed)
-    if refreshes < MIN_GAIN and not blur:
+    if refreshes < MIN_GAIN:
         return f"{refreshes:.1f} refreshes a frame on this screen"
     record = _record()
-    if not record or (blur and not record.get("blur_gpu_ms")):
+    if not record:
         return "the shader is not compiled yet"
     size = working_size(width, height, screen_height, screen_width)
     pixels = size[0] * size[1]
-    takes = float(record.get("blur_gpu_ms" if blur else "gpu_ms") or 0.0) * pixels / WARM_PIXELS
+    takes = float(record.get("gpu_ms") or 0.0) * pixels / WARM_PIXELS
     if takes > 1000.0 / display_fps * GPU_SHARE:
         return (f"the GPU would need {takes:.1f}ms of every "
                 f"{1000.0 / display_fps:.1f}ms")
     if pixels * display_fps >= _lost_at:
         return "it lost frames here earlier"
-    if blur:
-        # Each frame shown as it arrives: nothing waits, so nothing is moved.
-        return {"rate": video_fps * speed, "step": 0.0, "frame_s": 0.0,
-                "size": size, "blur": True}
     return {"rate": display_fps / speed, "step": 1.0 / refreshes,
             "frame_s": 1.0 / video_fps, "size": size}
 
@@ -771,16 +732,15 @@ def too_slow(size, display_fps):
     _lost_at = min(_lost_at, size[0] * size[1] * display_fps)
 
 
-def shader_file(size, step, blur=False) -> str:
+def shader_file(size, step) -> str:
     """The shader on disk for this size. The step is only its first value;
     `step_option` moves it while it runs."""
     width, height = size
-    kind = "-blur" if blur else ""
-    path = _folder() / f"motion-{VERSION}-{_digest()}{kind}-{width}x{height}.glsl"
+    path = _folder() / f"motion-{VERSION}-{_digest()}-{width}x{height}.glsl"
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
         half = path.with_suffix(".tmp")
-        half.write_text(build(width, height, step, blur=blur), encoding="utf-8",
+        half.write_text(build(width, height, step), encoding="utf-8",
                         newline="\n")
         os.replace(half, path)
     return str(path)
@@ -876,7 +836,7 @@ def warm_main(data_dir) -> int:
     options = {key: value for key, value in video_backend.default_options().items()
                if key in ("gpu_context", "gpu_shader_cache",
                           "gpu_shader_cache_dir", "target_colorspace_hint")}
-    taken = {False: [], True: []}
+    taken = []
     for left, top in screens or [(0, 0)]:
         # WS_POPUP, NOACTIVATE | TOOLWINDOW, and never shown.
         window = user.CreateWindowExW(0x08000080, "Static", "", 0x80000000,
@@ -884,29 +844,25 @@ def warm_main(data_dir) -> int:
         handle = mpv.MPV(wid=str(int(window)), ao="null", ytdl=False,
                          video_sync="display-resample", **options)
         try:
-            # Both shaders, each with every card: the pictures in between at
-            # 240 a second, and the blur at the film's own rate.
-            for blur in (False, True):
-                handle["glsl-shaders"] = shader_file((1920, 1080), 0.0 if blur else 0.1, blur=blur)
-                handle["vf"] = "" if blur else f"@{LABEL}:fps=240"
-                for card in CARDS:
-                    handle.play(card)
-                    wait(0.5)
-                    for _ in range(40):
-                        wait(0.25)
-                        try:
-                            passes = [p for p in handle.vo_passes["fresh"]
-                                      if "atomic motion" in p["desc"]]
-                            if passes and (handle.time_pos or 0) > 1.0:
-                                taken[blur].append(sum(p["avg"] for p in passes) / 1e6)
-                                break
-                        except Exception:
-                            continue
+            handle["glsl-shaders"] = shader_file((1920, 1080), 0.1)
+            handle["vf"] = f"@{LABEL}:fps=240"
+            for card in CARDS:
+                handle.play(card)
+                wait(0.5)
+                for _ in range(40):
+                    wait(0.25)
+                    try:
+                        passes = [p for p in handle.vo_passes["fresh"]
+                                  if "atomic motion" in p["desc"]]
+                        if passes and (handle.time_pos or 0) > 1.0:
+                            taken.append(sum(p["avg"] for p in passes) / 1e6)
+                            break
+                    except Exception:
+                        continue
         finally:
             handle.terminate()
-    if not taken[False]:
+    if not taken:
         return 1
-    _keep({"key": _key(), "gpu_ms": round(max(taken[False]), 3),
-           "blur_gpu_ms": round(max(taken[True]), 3) if taken[True] else 0.0,
+    _keep({"key": _key(), "gpu_ms": round(max(taken), 3),
            "at": time.strftime("%Y-%m-%d %H:%M:%S")})
     return 0

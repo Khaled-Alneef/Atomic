@@ -10814,7 +10814,7 @@ class PlayerPage(GlassPage):
         lost = ((dropped or 0) - self._cadence_frames_lost[0]
                 + (delayed or 0) - self._cadence_frames_lost[1])
         self._cadence_frames_lost = (dropped or 0, delayed or 0)
-        if getattr(self, "_scroll_frames", False) or self._interpolating():
+        if getattr(self, "_scroll_frames", False) or self._motion:
             return      # a frame a refresh: one lost is 4-6ms, not 42
         bad = moved > CADENCE_FPS_DRIFT or lost >= CADENCE_LOST_FRAMES
         self._cadence_bad = self._cadence_bad + 1 if bad else 0
@@ -10834,7 +10834,7 @@ class PlayerPage(GlassPage):
     def _on_subtitle_lines(self, lines):
         """Give a line that scrolls across the screen a position for every
         refresh, and take that back when it has gone (helpers/moving_text)."""
-        if self.handle is None or self._interpolating():
+        if self.handle is None or self._motion:
             return      # every refresh is drawn already (_fit_motion)
         wanted = moving_text.scrolls(lines, self._mpv_text("sub-ass-extradata", "")) \
             if lines and "\\move(" in str(lines) else False
@@ -10867,11 +10867,6 @@ class PlayerPage(GlassPage):
         except Exception:
             logs.exception("Could not move the sound with the picture")
 
-    def _interpolating(self):
-        """Whether a picture is being drawn at every refresh (Smooth motion
-        On) - not with Motion blur, which keeps the film's own frames."""
-        return bool(self._motion) and not self._motion.get("blur")
-
     def _fit_motion(self):
         """Make the pictures in between, at the rate this screen shows them
         (helpers/motion) - or not, where there is nothing to gain or the GPU
@@ -10888,8 +10883,7 @@ class PlayerPage(GlassPage):
                 self._mpv_number("container-fps"), display,
                 getattr(self, "_speed", 1.0),
                 self._mpv_number("display-height"),
-                self._mpv_number("display-width"),
-                blur=motion.blurring())
+                self._mpv_number("display-width"))
             if isinstance(plan, str):
                 if plan != self._motion_why:
                     logs.info(f"motion: off - {plan}")
@@ -10897,12 +10891,6 @@ class PlayerPage(GlassPage):
                 self._drop_motion()
                 return
             was, self._motion_why = self._motion, None
-            if plan.get("blur"):
-                self._fit_motion_blur(was, plan, display)
-                return
-            if was and was.get("blur"):
-                self.handle["glsl-shaders"] = ""
-                was = None
             if was and was["size"] == plan["size"] and \
                     abs(was["rate"] - plan["rate"]) < 0.01 * plan["rate"] and \
                     abs(was["step"] - plan["step"]) < 0.001 * plan["step"]:
@@ -10934,30 +10922,6 @@ class PlayerPage(GlassPage):
         except Exception:
             logs.exception("Could not set up the in-between pictures")
 
-    def _fit_motion_blur(self, was, plan, display):
-        """Motion blur: the film's own frames, each shown as it arrives and
-        smeared along the camera while it moves (helpers/motion). Nothing is
-        drawn in between, so no filter is added and the sound is not moved."""
-        if was and was.get("blur") and was["size"] == plan["size"]:
-            return
-        if was and not was.get("blur"):
-            self.handle.command_async("vf", "remove", f"@{motion.LABEL}")
-        self.handle["glsl-shader-opts"] = motion.step_option(0.0)
-        self.handle["glsl-shaders"] = motion.shader_file(plan["size"], 0.0, blur=True)
-        self._motion = dict(plan, display=display)
-        if self._motion_shift:
-            self._shift_for_motion(0.0)
-            self._apply_sub_delay()
-        self._motion_lost = None
-        self._motion_bad = 0
-        if getattr(self, "_motion_watch", None) is None:
-            self._motion_watch = QTimer(self)
-            self._motion_watch.setInterval(1000)
-            self._motion_watch.timeout.connect(self._watch_motion)
-        self._motion_watch.start()
-        logs.info(f"motion: blur - {plan['size'][0]}x{plan['size'][1]}, the "
-                  f"video's own {plan['rate']:.3f} frames a second at {display:.0f}Hz")
-
     def _drop_motion(self):
         """Back to the source's own frames."""
         if self._motion_shift:
@@ -10965,10 +10929,9 @@ class PlayerPage(GlassPage):
             self._apply_sub_delay()
         if not self._motion:
             return
-        blurred, self._motion = self._motion.get("blur"), None
+        self._motion = None
         self._motion_watch.stop()
-        if not blurred:
-            self.handle.command_async("vf", "remove", f"@{motion.LABEL}")
+        self.handle.command_async("vf", "remove", f"@{motion.LABEL}")
         self.handle["glsl-shaders"] = ""
 
     def _watch_motion(self):
@@ -10981,10 +10944,7 @@ class PlayerPage(GlassPage):
         before, self._motion_lost = self._motion_lost, lost
         if before is None:
             return
-        # A sixth of what is drawn a second: every refresh with the pictures
-        # in between, the film's own frames with Motion blur.
-        bad = lost - before > (self._motion["rate"] if self._motion.get("blur")
-                               else self._motion["display"]) / 6.0
+        bad = lost - before > self._motion["display"] / 6.0
         self._motion_bad = self._motion_bad + 1 if bad else 0
         if self._motion_bad < 2:
             return
@@ -12633,7 +12593,7 @@ class PlayerPage(GlassPage):
         height = self._mpv_number("height")
         # The release's own rate: what comes out of the filters is the screen's
         # while the pictures in between are being made (_fit_motion).
-        fps = ((None if self._interpolating() else self._mpv_number("estimated-vf-fps"))
+        fps = ((None if self._motion else self._mpv_number("estimated-vf-fps"))
                or self._mpv_number("container-fps"))
         # **Two frame rates, not one, and conflating them cost a bug
         # report.** The owner, 25 August 2026: "the vid player frames are
