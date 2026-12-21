@@ -30,6 +30,22 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.51": [
+        "Titles and credits shown over a moving camera now stay still and sharp "
+        "while the scene behind them glides, and a scene no longer drops back to "
+        "stepping when text appears on it.",
+        "Camera moves over scenes with depth, such as a harbour with a ship in "
+        "front of the town, now glide all the way through.",
+        "Patterns that repeat, like roof tiles and a ship's rigging, no longer "
+        "break up while the camera moves over them.",
+        "A camera move that starts right after a cross-fade glides from its "
+        "first moments instead of stuttering at the start.",
+        "Smooth motion is now always on, and its setting has been removed.",
+        "Holding Space or the left mouse button for 2x speed no longer freezes "
+        "the picture for a moment when you press or let go.",
+        "The player's top bar shows the title's full name and always shows the "
+        "season and episode.",
+    ],
     "3.50": [
         "Smooth motion keeps fast camera pans and tilts gliding. It used to "
         "give up on the fastest ones and show the video's own steps, which is "

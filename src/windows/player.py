@@ -574,6 +574,13 @@ SUBTITLE_LANGUAGE_NAMES = {
 # Top: 38px icon buttons + 4 + 4 = 46, so 50 leaves 4.
 CONTROLS_HEIGHT = 96
 TOPBAR_HEIGHT = 50
+# The title takes what the top bar has left (_refresh_title_label): never
+# under TITLE_MIN_WIDTH, TITLE_SLACK kept clear, and the codec text beside
+# the pills given at least TITLE_SOURCE_RESERVE, since it grows after the
+# title is fitted ("HEVC - 10-bit - HDR", or "Buffering...").
+TITLE_MIN_WIDTH = 220
+TITLE_SLACK = 24
+TITLE_SOURCE_RESERVE = 170
 PANEL_WIDTH = 460
 # The launcher's row icons, logical px - Home's list draws its app and
 # site icons at 28 (app.css .tart).
@@ -4871,31 +4878,69 @@ class PlayerPage(GlassPage):
         # first copy answered to nothing.
         self.top_bar.installEventFilter(self)
 
-    def _title_text(self):
+    def _title_parts(self):
+        """(the title, "  -  S01E01" or "")."""
         title = self.entry.get("title") or "Playing"
         if self.episode:
             try:
                 from windows import tracker
-                return f"{title}  -  {tracker.format_episode_progress(self.season or 0, self.episode)}"
+                return title, f"  -  {tracker.format_episode_progress(self.season or 0, self.episode)}"
             except ImportError:                         # pragma: no cover
                 pass
-        return title
+        return title, ""
+
+    def _title_text(self):
+        return "".join(self._title_parts())
+
+    def _title_font(self):
+        """The font the title is drawn in: the stylesheet's (14pt
+        Bahnschrift, 600), which is not yet the widget's font before the
+        label is first polished - measured with that one, the text came out
+        wider than it was cut for."""
+        font = QFont(self.title_label.font())
+        font.setFamilies(["Bahnschrift", "Segoe UI"])
+        font.setPointSizeF(14.0)
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
 
     def _refresh_title_label(self):
-        """The title, elided to a share of the bar it can actually have.
+        """The title in the room the bar really has, and the season and
+        episode always whole.
 
         A QLabel's minimum is its whole string, so a long episode name
         used to push the resolution and audio pills - the "watching"
-        labels - clean off the right of the bar. Capped at roughly a
-        third of the window and ended in an ellipsis instead, with the
-        full name in the tooltip; re-run from _layout_overlays so a
-        resize re-fits it."""
-        full = self._title_text()
-        self.title_label.setToolTip(full)
-        metrics = QFontMetrics(self.title_label.font())
-        cap = max(220, int(self.width() * 0.34))
-        self.title_label.setText(
-            metrics.elidedText(full, Qt.TextElideMode.ElideRight, cap))
+        labels - clean off the right of the bar. **Then it was cut at a
+        fixed third of the window with the episode at its end** (21
+        December 2026, his picture: "I cannot see the full name, nor the ep
+        and season numbers!!"): "I Left My A-Rank Party to Help My Former
+        Students Reach the Dungeon De..." at 2048px wide, with the bar's
+        right half empty and S01E01 behind the ellipsis. Now the room is
+        the bar's width less what everything else on it needs (the pills
+        and the codec text at their own width, with reserve for a longer
+        one), only the title is shortened, and only when it must be.
+        Re-run from _layout_overlays and whenever a pill or the codec text
+        changes."""
+        title, episode = self._title_parts()
+        self.title_label.setToolTip(title + episode)
+        metrics = QFontMetrics(self._title_font())
+        bar = getattr(self, "top_bar", None)
+        width = (bar.width() if bar is not None and bar.width() > 0 else self.width())
+        layout = bar.layout() if bar is not None else None
+        used = 0
+        if layout is not None:
+            margins = layout.contentsMargins()
+            used += margins.left() + margins.right() + layout.spacing() * max(0, layout.count() - 1)
+        for name, reserve in (("exit_btn", 0), ("episodes_btn", 0), ("res_pill", 0),
+                              ("audio_pill", 0), ("source_label", TITLE_SOURCE_RESERVE)):
+            widget = getattr(self, name, None)
+            if widget is None or (name != "source_label" and widget.isHidden()):
+                continue
+            used += max(widget.sizeHint().width(), reserve)
+        room = max(TITLE_MIN_WIDTH, width - used - TITLE_SLACK)
+        rest = max(0, room - metrics.horizontalAdvance(episode))
+        shown = title if metrics.horizontalAdvance(title) <= rest else \
+            metrics.elidedText(title, Qt.TextElideMode.ElideRight, rest)
+        self.title_label.setText(shown + episode)
 
     def _build_controls(self):
         self.controls = QWidget(self)
@@ -6182,7 +6227,7 @@ class PlayerPage(GlassPage):
         # the file is opened: moved at the first frame, mpv took 33s to bring
         # the two together again (16 December 2026).
         self._shift_for_motion(
-            1.0 / 23.976 if motion.enabled() and motion.ready() else 0.0)
+            1.0 / 23.976 if motion.mode() == "on" and motion.ready() else 0.0)
         self.handle.register_event_callback(self._mpv_event)
         # **Whatever this episode was left set to, before any of the
         # three are pushed at mpv** - the owner's ask, 28 August 2026.
@@ -8055,6 +8100,7 @@ class PlayerPage(GlassPage):
         from windows.details import _codec_label
         self.source_label.setText(_codec_label(
             stream.get("source"), quality, stream.get("title")))
+        self._refresh_title_label()
 
     def _audio_language_preference(self):
         """Which audio language this entry should open on.
@@ -8491,6 +8537,7 @@ class PlayerPage(GlassPage):
         lang = str((selected or {}).get("lang") or "").strip()
         self.audio_pill.setText(lang.upper() if lang else "AUDIO")
         self.audio_pill.setVisible(bool(audio))
+        self._refresh_title_label()
 
     # ---- playback ----------------------------------------------------
     def _play_stream(self, index, resume_at=None, solo=False):
@@ -10856,8 +10903,11 @@ class PlayerPage(GlassPage):
             if not was or was["size"] != plan["size"]:
                 self.handle["glsl-shaders"] = motion.shader_file(
                     plan["size"], plan["step"])
-            self.handle.command_async(
-                "vf", "add", f"@{motion.LABEL}:fps={plan['rate']:.4f}")
+            # Only when its rate changed: rebuilding the filter is a hitch of
+            # its own, and a 2x hold keeps the 1x rate (motion.plan).
+            if not was or abs(was["rate"] - plan["rate"]) >= 0.01 * plan["rate"]:
+                self.handle.command_async(
+                    "vf", "add", f"@{motion.LABEL}:fps={plan['rate']:.4f}")
             self._motion = dict(plan, display=display)
             if abs(self._motion_shift - plan["frame_s"]) > 0.0005:
                 self._shift_for_motion(plan["frame_s"])
@@ -10896,6 +10946,12 @@ class PlayerPage(GlassPage):
                 + (self._mpv_number("vo-delayed-frame-count") or 0))
         before, self._motion_lost = self._motion_lost, lost
         if before is None:
+            return
+        if getattr(self, "_speed", 1.0) > 1.0:
+            # Above 1x the filter keeps its 1x rate and mpv drops the pictures
+            # the screen cannot show (motion.plan) - ~200 a second at 2x, by
+            # design, which this would read as a GPU that cannot keep up.
+            self._motion_bad = 0
             return
         bad = lost - before > self._motion["display"] / 6.0
         self._motion_bad = self._motion_bad + 1 if bad else 0

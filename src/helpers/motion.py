@@ -79,6 +79,19 @@ of the motion of where the camera puts it: the carry holds at 0.98-1.00 through
 both, the largest step in the shot is 1.0px, and the pasted person is refused as
 before - his own motion is tens of pixels, not one.
 
+**A title over a moving camera stays where it is printed** (21 December 2026,
+I Left My A-Rank Party E01 5:20 and 22:26, E02 16:40: "when the text appeared
+the whole scene flickered"). The title was carried with the town and snapped
+back every frame, and counted against the camera until the tilt was let go.
+A still layer is found once a frame and kept in place, and the camera is
+decided without it - see "a still thing is kept still" below. And a camera
+that keeps its track is no longer let go on one frame where the drawings on
+it change ("a dip is not a refusal"). The same evening, E01 5:24-5:27: a pan
+whose layers go 12-18px a frame was refused for not matching within a pixel;
+a layer off the camera by under a quarter of its motion now counts ("and within
+a share of the camera's own motion"), glides with the rest and is set right by
+its difference once a frame, instead of stepping its whole 18px.
+
 **A website shows the same 24 frames.** The scene is 24 pictures a second
 wherever it plays; a browser holds each for 10 refreshes of a 240Hz panel as
 mpv does under display-resample (counted on this panel, 4 September 2026:
@@ -99,9 +112,12 @@ frozen picture. Loops are kept as loops, and mpv's shader cache keeps the result
 on disk. Sizes and rates are parameters rather than text, so one compile serves
 every video. `warm` runs it in a second copy of the app on windows that are
 never shown, and times the GPU while it is there: 0.3ms of a 4.17ms refresh on
-his RTX 5070 Ti at 1080p. A machine that cannot keep up is left playing as it
-did before."""
+his RTX 5070 Ti at 1080p (21 December 2026, with nothing else on the GPU:
+version 9 0.37-0.48ms, version 10 with the still layer 0.51-0.63ms; runs move
+by 0.1ms, and a reading taken beside a running ffmpeg bench said 0.86). A machine that cannot keep up
+is left playing as it did before."""
 
+import hashlib
 import os
 import re
 import subprocess
@@ -114,8 +130,10 @@ LABEL = "atomicmotion"
 FLAG = "--motion-warm"
 READY_FILE = "motion.json"
 FOLDER = "motion"
-# Bumped with any change to the shader: the compile is then done again.
-VERSION = 9
+# Bumped with any change to the shader. It is no longer the only guard: the
+# shader's own text is fingerprinted into the file name and the compile record
+# (`_digest`), so a change made without the bump still reaches the player.
+VERSION = 11
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -125,7 +143,45 @@ HURT = (0.01, 0.04)
 # over this share of its detail, and standing still would have reproduced
 # almost none of it better (see "does the motion reproduce the frame").
 SHOWN = (0.90, 0.95)
-STILL_BETTER = (0.005, 0.015)
+STILL_BETTER = (0.03, 0.06)
+# A part off the camera's motion by up to this share of that motion still
+# counts as reproduced: layers of one pan at different depths (see "and within
+# a share of the camera's own motion").
+PARALLAX = 0.25
+# A run whose camera keeps its track rides out this many refused frames in a
+# row before it is let go (see "a dip is not a refusal").
+HOLD = 3
+# A let-go waits for twelve right frames (half a second) before the picture is
+# carried again; a frame fully accounted for, with the camera on its track,
+# counts as this many of them (see "unless the evidence is whole").
+SURE_STEP = 4
+# A still thing's edge (see "a still thing is kept still"): a 3x3 spanning
+# STAY_EDGE of luma whose pattern is the same in both frames where it stands -
+# correlation over STAY_CORR, each frame's spread over STAY_SD, whatever its
+# brightness did, so a title fading in counts - and beats by STAY_BEAT the match
+# along the camera's way. Its flat inside, a pixel within STAY_REACH of such an
+# edge that changed by under STAY_OWN, is the still thing too.
+STAY_EDGE = 0.08
+STAY_SD = 0.03
+STAY_CORR = 0.9
+STAY_BEAT = 0.15
+STAY_OWN = 0.06
+STAY_REACH = 4
+# ... and its 3x3 changes by STAY_ALONG[1] of its spread somewhere along
+# STAY_ALONG[0] pixels of the camera's way (see "and it changes along the
+# camera's way").
+STAY_ALONG = (2.0, 0.35)
+# ... and, where this place's own block search found a motion of at least this
+# many pixels that is also this far from the camera's, it matches better
+# standing still than at that motion too.
+STAY_LOCAL_MIN = 3.0
+# A 3x3 the same in both frames to this much luma at every pixel is a still
+# thing on its own word: a printed title is, a mesh that lined up by accident
+# is not quite (asked of the title too, 1.0% of its letters were lost).
+STAY_EXACT = 0.02
+# Above this share of the detail the still layer is the picture, not a thing on
+# it, and the camera is decided as it was before there was one.
+STILL_SHARE = 0.4
 # Film, anime and television. 50 and 60 a second already move.
 MAX_SOURCE_FPS = 31.0
 # A screen under this many refreshes a source frame has little to show.
@@ -155,6 +211,7 @@ _CAM = """//!BUFFER CAM
 //!VAR float fits
 //!VAR float hurts
 //!VAR uint good
+//!VAR uint held
 //!VAR uint x0
 //!VAR uint y0
 //!VAR uint x1
@@ -164,6 +221,41 @@ _CAM = """//!BUFFER CAM
 """
 
 
+# **A still thing is kept still** (21 December 2026). Three reports from one
+# evening, all I Left My A-Rank Party: "the text in Japanese is flickering on
+# 5:20 to 5:22" (E01, the title 冒険都市 フィニス printed over a tilt across the
+# city), "on 22:26 to 22:28 when the text appeared the whole scene flickered"
+# (E01's ED, staff names coming in over a tilt) and the same at E02 16:40-16:45
+# (オルダン湖畔森林 over a tilt above the lake). Two faults, measured on his own
+# files through ffmpeg's libplacebo:
+# - The whole picture was carried, the title with it: half a frame it slid
+#   with the town, then it was back where it was printed. 18.7% of the title's
+#   pixels were over 25 levels off across its steady second (p95 34.8%), 24
+#   times a second.
+# - The title counted against the camera: on E01 the carry sat at 0.55-0.70 for
+#   all of it (the town glided part of the way and jumped the rest), and on the
+#   ED and E02 the tilt was let go outright when the text came in - 2.6s of the
+#   lake in 24 steps, which is "the whole scene".
+# Now, once a frame, the passes below find the still layer: an edge the same
+# in both frames where it stands and not where the camera would put it, and
+# the flat inside of one. There the two frames are mixed in place (a fade is
+# that, too), wherever the camera says; beside it the background is taken from
+# the frame the still thing does not cover; and the camera's decision leaves it
+# out ("the still thing is the draw's"). After, same files: the title 0.1% off
+# (p95 0.5%), its fade-in 30% -> 5% of the text outside both frames' values, the
+# carry 1.0 through all three, and the ED's names steady over the chest 2.6% ->
+# 0.0%. This moves no part apart from the rest: nothing is given a motion of
+# its own, a still thing is left exactly where the film has it.
+#
+# Measured on the way, so it is not tried again: a test asked only where the
+# two carried frames disagreed missed the letters' insides and the rows of 冒
+# that a 6px tilt carries onto the next stroke, and drew the title in stripes;
+# at half size the outline's outer ring, which touches the moving town, was
+# never found; and "the same in both frames" alone took every line along a
+# tilt's way (the characters' vertical lines on the ED), which pushed the layer
+# past STILL_SHARE. What is not answered: names fading in over a character who
+# moves - for the 0.3s they are faint, a few glyphs over the armour on the ED
+# smear at the middle of a frame, because nothing local tells them from it.
 def _camera(p, LOAD, W, H, W2, H2):
     """The passes that find how the camera moved, and whether carrying
     the whole picture that way would serve every part of it, and draw it."""
@@ -174,14 +266,33 @@ def _camera(p, LOAD, W, H, W2, H2):
     # One motion for the whole picture: a slide with a zoom and a turn in it,
     # fitted to 3,072 places by what most of the detail does. Ten rounds, each
     # listening less to whatever disagrees.
-    p("the camera",["NIL5","M1","L1","CAM","ST"],16,16,"NIL6",1,"""shared float part[3072]; shared float all_[12]; shared vec3 mx, my; shared float pshown, pstill;
+    p("the camera",["NIL5","M1","L1","STL","CAM","ST"],16,16,"NIL6",1,"""shared float part[3072]; shared float all_[12]; shared vec3 mx, my; shared float pshown, pstill;
 vec2 model(vec2 z){ vec3 k=vec3(1.0,z); return vec2(dot(mx,k),dot(my,k)); }
-void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5*max(S.x,S.y)); vec2 at_[12]; vec2 v[12]; float w[12]; float seen_[12];
+float stl(vec2 q){ return imageLoad(STL,clamp(ivec2(q),ivec2(0),imageSize(STL)-1)).r; }
+void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5*max(S.x,S.y)); vec2 at_[12]; vec2 v[12]; float w[12]; float seen_[12]; float sl[12];
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(hi.x<=lo.x){ lo=vec2(0.0); hi=S; }
   for(int i=0;i<12;i++){ uint n=me+uint(i)*256u; vec2 q=(lo+(vec2(n%64u,n/64u)+0.5)/vec2(64.0,48.0)*(hi-lo))/S; q=(floor(q*M1_size)+0.5)*M1_pt; vec4 m=M1_tex(q); bool back=(n/64u+n)%2u==1u;
     vec2 u= back?m.zw:m.xy; vec2 to=q+(back?-u:u)/S; vec4 o=M1_tex(to); bool off=any(lessThan(to*S,lo))||any(greaterThan(to*S,hi)); float gap=length((back?o.xy:o.zw)-u);
     vec2 a=L1_tex(q+vec2(-2.0,-1.0)*L1_pt).rg,b=L1_tex(q+vec2(1.0,-2.0)*L1_pt).rg,c=L1_tex(q+vec2(2.0,1.0)*L1_pt).rg,e=L1_tex(q+vec2(-1.0,2.0)*L1_pt).rg; vec2 t=max(max(a,b),max(c,e))-min(min(a,b),min(c,e));
-    seen_[i]=off?0.0:smoothstep(0.015,0.08,back?t.y:t.x); w[i]=seen_[i]*(1.0-smoothstep(1.0,2.0+0.04*length(u),gap)); v[i]=u; at_[i]=((q*S+(back?-0.5:0.5)*u)-0.5*S)/R; }
+    seen_[i]=off?0.0:smoothstep(0.015,0.08,back?t.y:t.x); w[i]=seen_[i]*(1.0-smoothstep(1.0,2.0+0.04*length(u),gap)); v[i]=u; at_[i]=((q*S+(back?-0.5:0.5)*u)-0.5*S)/R;
+    vec2 qc=q*S, qf=qc+u*(back?-1.0:1.0); sl[i]=0.0; for(int j=0;j<5;j++){ vec2 h=vec2(j==1?-4.0:(j==2?4.0:0.0),j==3?-4.0:(j==4?4.0:0.0)); sl[i]=max(sl[i],max(stl(qc+h),stl(qf+h))); } }
+  // (A place counts as the still thing's if any pixel it is judged by is:
+  // with the centre alone, the names' edges still read as "not reproduced"
+  // from the places beside them, shown 0.86-0.90.)
+  // **The still thing is the draw's, not the camera's** (21 December 2026). A
+  // title or a block of credits the draw keeps where the film has it is no
+  // reason to refuse the camera, and no part of finding it: those places are
+  // left out of the fit and of every share below. Measured on the ED of the
+  // same episode, 22:26.9: a block of names coming in over a tilt was 10-22%
+  // of the detail, hurts rose 0.04 -> 0.22, and the tilt was let go for the
+  // rest of the shot - "the whole scene flickered". Only while the still layer
+  // is under STILL_SHARE of the detail: a person walking over a background that
+  // stands still is the background's case, decided as it always was.
+  { float a=0.0, b=0.0; for(int i=0;i<12;i++){ a+=seen_[i]; b+=seen_[i]*sl[i]; } part[me*2u]=a; part[me*2u+1u]=b;
+  barrier(); if(me<2u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*2u+me]; all_[me]=t; }
+  barrier(); bool drop= all_[1]<STILL_SHARE_N*all_[0];
+  for(int i=0;i<12;i++){ if(drop){ seen_[i]*=1.0-sl[i]; w[i]*=1.0-sl[i]; } else sl[i]=0.0; }
+  barrier(); }
   float wide=1e6;
   for(int k=0;k<11;k++){
     float s[12]; for(int j=0;j<12;j++) s[j]=0.0;
@@ -204,14 +315,31 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
   // vote refused for that reason.
   { float n=0.0, shown=0.0, still=0.0;
   for(int i=0;i<12;i++){ vec2 mid=at_[i]*R+0.5*S, mv=model(at_[i]), e=mid-0.5*mv, l=mid+0.5*mv;
-    if(any(lessThan(min(e,l),lo+6.0))||any(greaterThan(max(e,l),hi-6.0))) continue;
+    if(sl[i]>0.5||any(lessThan(min(e,l),lo+6.0))||any(greaterThan(max(e,l),hi-6.0))) continue;
     // Within a pixel or two of where the camera puts it, and more the faster it
     // goes: 12:51-12:54 of the same episode is a tilt over a town whose clouds,
     // castle and trees move at speeds up to 0.9px a frame apart, and asking for
     // the exact place read 0.87-0.91 there - two let-gos, twice a 25px step.
     // Carried, a part a pixel off is a pixel soft at the half-way picture.
-    float dm=9.0, d0=0.0, a0=9.0, a1=-9.0, g=0.5+0.02*length(mv);
-    for(int j=0;j<9;j++){ vec2 h=vec2(j%3-1,j/3-1)*g; float d=0.0;
+    // **And within a share of the camera's own motion** (21 December 2026, "the
+    // smooth does not work on scenes like ep 1 5:24 to 5:27"): a pan across a
+    // harbour whose ship and bridge go 18px a frame and the trees and castle
+    // behind them 12-14. Asked for within a pixel, 82-91% was reproduced for
+    // the whole shot and it played in the film's 24 steps of 14-18px. Carried
+    // whole, a layer 4px off the camera glides and is set right by its 4px
+    // once a frame - every part closer to where it belongs than the film puts
+    // it. So two further rings, out to PARALLAX of the motion; a figure
+    // walking against the camera, or held still while it pans, is off by more
+    // than all of its motion and is refused as before. After: the shot carried
+    // for 93% of it (0% before), the ship set right by 4-5px once a frame;
+    // frames held back and remade 25.4 -> 33.7dB there, and 29.7 -> 32.3,
+    // 36.3 -> 38.8, 40.3 -> 43.1, 37.8 -> 42.0 on the evening's other four
+    // scenes; A-Rank E02 8:20 and Silicon Valley S06E01 10:00 unchanged.
+    float dm=9.0, d0=0.0, a0=9.0, a1=-9.0, g=0.5+0.02*length(mv), g2=max(2.0*g,PARALLAX_K*length(mv));
+    // The wider rings only for a place the first did not reproduce: on a rigid
+    // pan that is almost none, and this pass is one workgroup, so every search
+    // position is paid in sequence (1.37ms a refresh at 1080p asking all 25).
+    for(int j=0;j<25;j++){ if(j==9&&0.2*dm<0.01+0.15*(a1-a0)) break; int jj= j<9?j:(j-9)%8; jj+= jj>=4&&j>=9?1:0; vec2 h=vec2(jj%3-1,jj/3-1)*(j<9?g:(j<17?0.5*(g+g2):g2)); float d=0.0;
       for(int k=0;k<5;k++){ vec2 o=vec2(k==1?-4.0:(k==2?4.0:0.0),k==3?-4.0:(k==4?4.0:0.0));
         float a=L1_tex((e+o)/S).r, b=L1_tex((l+h+o)/S).g; d+=abs(a-b);
         if(j==4){ d0+=abs(L1_tex((mid+o)/S).r-L1_tex((mid+o)/S).g); a0=min(a0,min(a,b)); a1=max(a1,max(a,b)); } }
@@ -238,14 +366,96 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     bool run= good==12u&&carry>0.99&&gap_<0.5+0.03*moved;
     float want= all_[0]<4.0||seen<2u?0.0:max(smoothstep(FIT_LO,FIT_HI,run?max(fits,qf):fits)*(1.0-smoothstep(HURT_LO,HURT_HI,run?min(hurts,qh):hurts)),
       smoothstep(SHOWN_LO,SHOWN_HI,pshown)*(1.0-smoothstep(STILL_LO,STILL_HI,pstill)));
+    // **A dip is not a refusal** (21 December 2026, "the scene from 10:07 to
+    // 10:11 the scene flickered when she drew her sword", I Left My A-Rank
+    // Party S01E01, Judas). The camera pans -12px every frame from 10:06 to
+    // 10:12 without a break; the characters in it are drawn on twos, and on
+    // each frame where a drawing changes the share the motion reproduces fell
+    // to 0.83-0.93 (and the still share rose to 3-4%), every other frame. One
+    // such frame let go, the half second below followed, and the pan stepped
+    // 12px at a time for 0.7s between two glides. While the camera keeps its
+    // track, up to HOLD refused frames in a row are carried through; a person
+    // coming in is let go HOLD frames later at most.
+    if(run&&want<carry&&held<HOLD_N){ held+=1u; want=carry; } else if(want>=carry) held=0u;
     // Let go in the middle of a shot, it stays let go until half a second has
     // been right: coming and going is worse than either. A new shot starts fresh.
-    if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+1u,12u):0u;
+    // **Unless the evidence is whole and the camera is keeping its track**
+    // (21 December 2026, "on ep 5 on 20:11 and 20:12 the start movement of
+    // the scene was stuttering"). A cross-dissolve, the room fading in under
+    // a close-up while it already pans 16px a frame: refused through the
+    // dissolve, rightly, and then held off for the half second below and
+    // ramped in over four more frames - 0.67s of the pan's start in the
+    // film's steps or glided part way. Where the picture is fully accounted
+    // for and the camera moves as it did a frame ago, three such frames are
+    // enough and the carry is whole at once; anything less sure still waits.
+    bool sure= want>0.99&&gap_<0.5+0.03*moved;
+    if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+(sure?SURE_STEP_N:1u),12u):0u;
     // Under half a pixel a frame there is nothing to see, and a still shot is
     // left perfectly still.
     float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
-    carry= good<12u?min(want,carry):(want<carry?want:min(want,carry+0.25)); }
-  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])),"16 16")
+    carry= good<12u?min(want,carry):(want<carry||sure?want:min(want,carry+0.25)); }
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)),"16 16")
+    # **After the camera, with this pair's camera** (21 December 2026, his
+    # picture of A-Rank E07 6:22: bands of a roof's tile rows drawn broken).
+    # These passes ran before the camera was found and asked the last pair's;
+    # that camera was slowing from 16 to 8px a frame, 4-6px a frame off, so a
+    # roof of rows repeating at about that spacing matched better standing
+    # still than where the stale camera put it - 23-30 thousand pixels of it
+    # a frame called still. Found now, the camera's own decision reads the
+    # still layer the pair before left (one frame late, which a title does not
+    # notice).
+    p("still places",["NIL6","F0","F1","M1","CAM","ST"],W,H,"SS",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
+  vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*S)/(0.5*max(S.x,S.y))); vec2 mf=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); ivec2 m=ivec2(round(mf));
+  ivec2 w=ivec2(round(mf/max(length(mf),1e-3)*STAY_ALONG_PX));
+  vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl));
+  float lo=9.0, hi=-9.0, dx=0.0; vec3 s1=vec3(0.0), s2=vec3(0.0); float sab=0.0, smb=0.0, along=0.0, sl_=0.0, sll=0.0, slb=0.0;
+  for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); float a=fr(P,t).a, b=fr(C,t).a, c=fr(P,t-m).a, d=fr(P,t-ml).a; lo=min(lo,min(a,b)); hi=max(hi,max(a,b));
+    s1+=vec3(a,b,c); s2+=vec3(a*a,b*b,c*c); sab+=a*b; smb+=c*b; along=max(along,abs(a-fr(P,t+w).a)); dx=max(dx,abs(a-b)); sl_+=d; sll+=d*d; slb+=d*b; }
+  vec3 v=max(s2/9.0-s1*s1/81.0,vec3(0.0)); float cs=(sab/9.0-s1.x*s1.y/81.0)/sqrt(max(v.x*v.y,1e-10)), cm=(smb/9.0-s1.z*s1.y/81.0)/sqrt(max(v.z*v.y,1e-10));
+  float vd=max(sll/9.0-sl_*sl_/81.0,0.0), cl=(slb/9.0-sl_*s1.y/81.0)/sqrt(max(vd*v.y,1e-10));
+  // The same pattern in both frames where it stands - brighter, darker or
+  // neither - and plainly not where the camera would have put it: an edge
+  // along the camera's way is the same in both frames too, and is the camera's.
+  // **And it changes along the camera's way** (21 December 2026, his picture
+  // of 5:25: the ship's rigging drawn in dashes). That ship goes 18px a frame,
+  // the camera - fixed on the background - 15, so neither carried nor still is
+  // right for it; and its rungs, short lines along a level pan, are nearly the
+  // same in both frames where they stand. They were called still and drawn in
+  // place between carried neighbours. A pattern that does not change along the
+  // way of the motion says nothing about whether it moved, whatever it matches.
+  // **And not where this place's own search put it** (the same picture): the
+  // rigging is a mesh, and a mesh that moves by a multiple of its spacing is
+  // the same where it stands - no test of one place can see through that. The
+  // block search can: it found the ship's 18px there. So where it found a
+  // motion, standing still must beat that too; around a title it finds the
+  // title standing still, and there is nothing to beat - give or take the
+  // search's own pixel or two, at which a thick stroke still matches itself
+  // (asked from 1px, the title lost 2% of its letters: 0.1% -> 2.1% off), or
+  // the camera's own motion, which the test above has already asked about
+  // (asked wherever the search found 3px or more, still 1.0% off).
+  // A pattern along the way is not refused, only not taken on its own word:
+  // like a flat inside, it joins a still thing whose edges are found near it
+  // (alone, the top edge of フ along the pan was carried and its corner notched).
+  bool like= hi-lo>STAY_EDGE&&v.x>STAY_SD*STAY_SD&&v.y>STAY_SD*STAY_SD&&cs>STAY_CORR&&cs>cm+STAY_BEAT&&(dx<STAY_EXACT||length(vl)<STAY_LOCAL_MIN||length(vl-mf)<STAY_LOCAL_MIN||cs>cl+STAY_BEAT);
+  bool kept= like&&along>STAY_ALONG*(hi-lo);
+  float own=abs(fr(P,o).a-fr(C,o).a);
+  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0))); }""".replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
+    # **Still in this pair of frames and the last** (the same picture, after
+    # the two tests above): a moving mesh still lines up with itself here and
+    # there, by accident - at another place each frame as the ship goes. A
+    # title is still frame after frame. So an edge counts only if it was one
+    # within a pixel of here in the pair before (STP, written below); a title
+    # fading in loses its first, faintest frame. (No `break` or early `return`
+    # in these loops: D3D's compiler refuses what SPIRV-Cross makes of a break
+    # out of the nested loop - "cannot use casts on l-values" - and the shader
+    # then never ran on his machine, while Vulkan's compiler took it.)
+    p("the still thing",["SS","STL","STP","ST"],(W+7)//8,(H+7)//8,"NIL7",1,f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
+void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
+  float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v= s>0.75&&was(o)?1.0:0.0;
+  if(s>0.25&&v==0.0) for(int y=-{STAY_REACH};y<={STAY_REACH};y+=2)for(int x=-{STAY_REACH};x<={STAY_REACH};x+=2) if(v==0.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) v=1.0;
+  imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
+    p("for the next frame",["SS","NIL7","STP","ST"],(W+7)//8,(H+7)//8,"NIL8",1,"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
+  imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:0.0)); }""","1 1 8 8")
     # Both frames are carried to the same moment and mixed by how far along it
     # is; the one of less weight is first held to what the other has within a
     # pixel, so a part the camera does not account for cannot leave a ghost.
@@ -258,14 +468,16 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     # off what the move explained, against 0.22 around it; mixed, 0.36 against
     # 0.30. Remade frames (every other one held back): 40.1 -> 41.9dB on the
     # credits, the worst 22.0 -> 36.3, and five pans the same or better.
-    p("draw",["NIL6","F0","F1","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
+    p("draw",["NIL8","F0","F1","STL","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+"float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }\n"+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
   if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
     vec2 z=inverse(mat2(1.0)+(u-0.5)*B)*(x-0.5*S-(u-0.5)*a); vec2 m=a+B*z; z+=0.5*S; vec2 e=z-0.5*m, l=z+0.5*m;
     bool oe=any(lessThan(e,lo))||any(greaterThan(e,hi)), ol=any(lessThan(l,lo))||any(greaterThan(l,hi));
     vec3 pl,ph,cl,ch; vec3 a_=at(P,clamp(e,lo+0.5,hi-0.5),pl,ph), b_=at(C,clamp(l,lo+0.5,hi-0.5),cl,ch);
     float k= oe&&!ol?1.0:(ol&&!oe?0.0:u);
-    r= k<0.5?mix(a_,clamp(b_,pl,ph),k):mix(clamp(a_,cl,ch),b_,k); }}
+    bool E=still(e)>0.5, Q=still(l)>0.5;
+    if(still(x)>0.5||(E&&Q)) k=-1.0; else if(E) k=1.0; else if(Q) k=0.0;
+    if(k>=0.0) r= k<0.5?mix(a_,clamp(b_,pl,ph),k):mix(clamp(a_,cl,ch),b_,k); else r=mix(fr(P,o).rgb,fr(C,o).rgb,t); }}
   imageStore(out_image,o,vec4(r,1.0)); }}""")
 
 
@@ -292,6 +504,16 @@ def build(W, H, step, reach=(8, 5)):
 //!TEXTURE F1
 //!SIZE {W} {H}
 //!FORMAT rgba16f
+//!STORAGE
+
+//!TEXTURE STL
+//!SIZE {W} {H}
+//!FORMAT r16f
+//!STORAGE
+
+//!TEXTURE STP
+//!SIZE {W} {H}
+//!FORMAT r16f
 //!STORAGE
 
 //!BUFFER ST
@@ -410,8 +632,27 @@ def _machine() -> str:
     return os.environ.get("COMPUTERNAME") or "this machine"
 
 
+_digest_text = None
+
+
+def _digest() -> str:
+    """A fingerprint of the shader as this build writes it.
+
+    **The version number alone let a fix never reach the screen** (21 December
+    2026, "the 5:24-5:27 in ep 1 is still very bad"). `shader_file` writes a
+    file only when none of that name exists, and the name carried VERSION and
+    the size. The harbour fix changed the shader and left VERSION at 10, so his
+    app went on playing motion-10-1920x1080.glsl as the build before had written
+    it at 18:57 - 26,463 bytes, without the change - while every measurement of
+    the new text said the scene was fixed. Now the text itself names the file."""
+    global _digest_text
+    if _digest_text is None:
+        _digest_text = hashlib.sha1(build(1920, 1080, 0.1).encode("utf-8")).hexdigest()[:10]
+    return _digest_text
+
+
 def _key() -> str:
-    return f"{VERSION}"
+    return f"{VERSION}-{_digest()}"
 
 
 def _record() -> dict:
@@ -435,10 +676,26 @@ def _keep(record):
     storage.save(READY_FILE, data)
 
 
+def mode() -> str:
+    """"on" (pictures in between) for everyone, "off" only for a test run
+    with ATOMIC_NO_MOTION=1.
+
+    **Always on, with no choice** (21 December 2026): the owner, after
+    watching it on his own panel - "this is 100% perfect, make this
+    smoothing ALWAYS on and remove the choose in the settings". The
+    Settings row (On / Motion blur / Off) is gone, and a "smooth_motion"
+    value already in a settings file is no longer read. Motion blur, the
+    third choice built that evening (the film's own frames smeared along
+    the camera), went with it at his word: "if it is 100% not used then
+    remove it"."""
+    if os.environ.get("ATOMIC_NO_MOTION") == "1":
+        return "off"
+    return "on"
+
+
 def enabled() -> bool:
-    from . import app_settings
-    return (os.environ.get("ATOMIC_NO_MOTION") != "1"
-            and app_settings.get_smooth_motion())
+    return mode() != "off"
+
 
 
 def ready() -> bool:
@@ -481,7 +738,17 @@ def plan(width, height, video_fps, display_fps, speed=1.0, screen_height=None,
                 f"{1000.0 / display_fps:.1f}ms")
     if pixels * display_fps >= _lost_at:
         return "it lost frames here earlier"
-    return {"rate": display_fps / speed, "step": 1.0 / refreshes,
+    # **The filter's rate does not follow the speed upwards** (21 December
+    # 2026, his 2x hold stuttering at the press and the release). Pictures
+    # are made at the screen's rate in video time, so 2x wanted half the
+    # rate, and changing it meant rebuilding mpv's filter chain at the very
+    # moment of the press: the picture stood still 333-400ms on a steady pan
+    # (200ms of it mpv's own, see video_backend's audio_buffer) and dropped
+    # 67-75 frames. Above 1x the rate stays the 1x one and only the step
+    # changes; mpv shows every other picture it is given at 2x, which
+    # measured the same between pictures (median 5.1ms, 99th percentile
+    # 8.7ms) with the press at 54-59ms and the release at 9ms.
+    return {"rate": display_fps / min(speed, 1.0), "step": 1.0 / refreshes,
             "frame_s": 1.0 / video_fps, "size": size}
 
 
@@ -500,7 +767,7 @@ def shader_file(size, step) -> str:
     """The shader on disk for this size. The step is only its first value;
     `step_option` moves it while it runs."""
     width, height = size
-    path = _folder() / f"motion-{VERSION}-{width}x{height}.glsl"
+    path = _folder() / f"motion-{VERSION}-{_digest()}-{width}x{height}.glsl"
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
         half = path.with_suffix(".tmp")

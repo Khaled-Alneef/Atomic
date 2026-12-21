@@ -1333,28 +1333,10 @@ class SettingsDialog(QDialog):
         auto_pick_hint.setWordWrap(True)
         form.addWidget(auto_pick_hint)
 
-        form.addSpacing(20)
-        form.addWidget(QLabel("Picture", objectName="SectionTitle"))
-        motion_row = QHBoxLayout()
-        motion_row.addWidget(QLabel("Smooth motion"))
-        self.smooth_motion_combo = smooth_combo(QComboBox())
-        self.smooth_motion_combo.addItem("On", True)
-        self.smooth_motion_combo.addItem("Off", False)
-        self.smooth_motion_combo.setCurrentIndex(
-            0 if app_settings.get_smooth_motion() else 1)
-        self.smooth_motion_combo.currentIndexChanged.connect(
-            self._save_smooth_motion)
-        motion_row.addWidget(self.smooth_motion_combo)
-        motion_row.addStretch()
-        form.addLayout(motion_row)
-        motion_hint = QLabel(
-            "On makes camera moves and credits glide at your screen's refresh "
-            "rate instead of stepping 24 times a second, and leaves people as "
-            "they were filmed. Off is the video exactly as it was made.",
-            objectName="Muted",
-        )
-        motion_hint.setWordWrap(True)
-        form.addWidget(motion_hint)
+        # The "Picture" section and its Smooth motion choice are gone: the
+        # owner, 21 December 2026, after watching it on his panel - "this is
+        # 100% perfect, make this smoothing ALWAYS on and remove the choose
+        # in the settings". helpers/motion.mode() is "on" for everyone.
 
         # The "Episode List" block that used to sit here - "Blur episode
         # images" and "Show episode and chapter numbers only" - moved to
@@ -1930,14 +1912,6 @@ class SettingsDialog(QDialog):
 
     def _toggle_fullscreen_on_startup(self, checked):
         app_settings.set_fullscreen_on_startup(checked)
-
-    def _save_smooth_motion(self, index):
-        on = bool(self.smooth_motion_combo.itemData(index))
-        app_settings.set_smooth_motion(on)
-        if on:
-            # Not prepared at launch while it was off.
-            from . import motion
-            motion.warm()
 
     def _save_resolution(self, index):
         value = self.resolution_combo.itemData(index)

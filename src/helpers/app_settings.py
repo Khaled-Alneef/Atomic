@@ -422,22 +422,6 @@ def get_blur_episode_stills() -> bool:
     return bool(_load().get("blur_episode_stills", False))
 
 
-def get_smooth_motion() -> bool:
-    """Whether camera moves and credits glide at the screen's refresh rate
-    (Settings > Watching, helpers/motion). **On unless he turned it
-    off**: the owner,
-    16 December 2026, "make sure when users update the app they have the setting
-    on Yes by default" (the choices read On and Off since the day after).
-    3.45.1 kept a level here; every one of them but "off" is on."""
-    return _load().get("smooth_motion", True) not in (False, "off")
-
-
-def set_smooth_motion(on: bool):
-    data = _load()
-    data["smooth_motion"] = bool(on)
-    storage.save(SETTINGS_FILE, data)
-
-
 def get_subtitle_font() -> str:
     """The family the player draws subtitles in, or "" for mpv's own and
     each .ass script's own styles (the player's Subtitles panel, Font -
