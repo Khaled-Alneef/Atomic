@@ -151,6 +151,10 @@ PARALLAX = 0.25
 # A run whose camera keeps its track rides out this many refused frames in a
 # row before it is let go (see "a dip is not a refusal").
 HOLD = 3
+# A let-go waits for twelve right frames (half a second) before the picture is
+# carried again; a frame fully accounted for, with the camera on its track,
+# counts as this many of them (see "unless the evidence is whole").
+SURE_STEP = 4
 # A still thing's edge (see "a still thing is kept still"): a 3x3 spanning
 # STAY_EDGE of luma whose pattern is the same in both frames where it stands -
 # correlation over STAY_CORR, each frame's spread over STAY_SD, whatever its
@@ -429,12 +433,22 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     if(run&&want<carry&&held<HOLD_N){ held+=1u; want=carry; } else if(want>=carry) held=0u;
     // Let go in the middle of a shot, it stays let go until half a second has
     // been right: coming and going is worse than either. A new shot starts fresh.
-    if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+1u,12u):0u;
+    // **Unless the evidence is whole and the camera is keeping its track**
+    // (21 December 2026, "on ep 5 on 20:11 and 20:12 the start movement of
+    // the scene was stuttering"). A cross-dissolve, the room fading in under
+    // a close-up while it already pans 16px a frame: refused through the
+    // dissolve, rightly, and then held off for the half second below and
+    // ramped in over four more frames - 0.67s of the pan's start in the
+    // film's steps or glided part way. Where the picture is fully accounted
+    // for and the camera moves as it did a frame ago, three such frames are
+    // enough and the carry is whole at once; anything less sure still waits.
+    bool sure= want>0.99&&gap_<0.5+0.03*moved;
+    if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ good=12u; want=0.0; } else good= want>0.0?min(good+(sure?SURE_STEP_N:1u),12u):0u;
     // Under half a pixel a frame there is nothing to see, and a still shot is
     // left perfectly still.
     float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
-    carry= good<12u?min(want,carry):(want<carry?want:min(want,carry+0.25)); }
-  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("PARALLAX_K",str(PARALLAX)),"16 16")
+    carry= good<12u?min(want,carry):(want<carry||sure?want:min(want,carry+0.25)); }
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)),"16 16")
     # Both frames are carried to the same moment and mixed by how far along it
     # is; the one of less weight is first held to what the other has within a
     # pixel, so a part the camera does not account for cannot leave a ghost.
