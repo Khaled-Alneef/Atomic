@@ -26,6 +26,9 @@ band, stairs along a hat, holes in it, and a sheet that bent instead of
 tearing but drew the background beside an outline 1.1px the wrong way 24 times a
 second, over 2px on 11% of a band that was a fifth of the picture. None of that last
 one showed in a still. With it off he saw nothing wrong. Do not bring it back.
+One exception, 22 December 2026: a single solid thing that a fast camera follows
+(a snowmobile, Family Guy S09E07 17:17), which shook when carried with the snow
+and stuttered when the shot was refused (see "what the camera follows").
 
 So nothing here is ever cut or bent. Where one motion does not account for the
 picture (a person fills it, or the camera follows one: FIT, HURT) the film's own
@@ -133,7 +136,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 11
+VERSION = 14
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -148,6 +151,22 @@ STILL_BETTER = (0.03, 0.06)
 # counts as reproduced: layers of one pan at different depths (see "and within
 # a share of the camera's own motion").
 PARALLAX = 0.25
+# One solid thing the camera follows is carried along its own path (see "what
+# the camera follows"): it covers over this share of the picture for this many
+# frames in a row, this share of it agrees on one motion, and that motion has
+# under FOLLOW_ALONG of the camera's in the camera's direction.
+FOLLOWED = 0.002
+FOLLOW_RUN = 3
+ONE_THING = 0.7
+FOLLOW_ALONG = 0.5
+# Only under a camera moving at least this share of the picture's height a
+# frame (13px at 1080). Under slow ones it found people: a man by a car and a
+# hand with a mug (Silicon Valley S06E01 7:14, S05E06 7:18), which is what
+# "Full" was removed for.
+FAST = 0.012
+# How far apart, in half-size pixels, two parts of it may be and still have the
+# flat inside between them counted as its own.
+FILL = 16
 # A run whose camera keeps its track rides out this many refused frames in a
 # row before it is let go (see "a dip is not a refusal").
 HOLD = 3
@@ -179,6 +198,12 @@ STAY_LOCAL_MIN = 3.0
 # thing on its own word: a printed title is, a mesh that lined up by accident
 # is not quite (asked of the title too, 1.0% of its letters were lost).
 STAY_EXACT = 0.02
+# An edge matching better where the block search put it, a drift of up to this
+# many pixels, says the thing it belongs to is moving; over STAY_VOTE of the
+# still edges within about 28px, none of them is a still thing (see "a still
+# thing is still all over").
+STAY_DRIFT = 6.0
+STAY_VOTE = 0.5
 # Above this share of the detail the still layer is the picture, not a thing on
 # it, and the camera is decided as it was before there was one.
 STILL_SHARE = 0.4
@@ -212,6 +237,17 @@ _CAM = """//!BUFFER CAM
 //!VAR float hurts
 //!VAR uint good
 //!VAR uint held
+//!VAR uint fol
+//!VAR uint folx
+//!VAR uint foly
+//!VAR uint agree
+//!VAR float subx
+//!VAR float suby
+//!VAR float orgx
+//!VAR float orgy
+//!VAR uint trail
+//!VAR uint folrun
+//!VAR float follows
 //!VAR uint x0
 //!VAR uint y0
 //!VAR uint x1
@@ -404,7 +440,87 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     # a frame called still. Found now, the camera's own decision reads the
     # still layer the pair before left (one frame late, which a title does not
     # notice).
-    p("still places",["NIL6","F0","F1","M1","CAM","ST"],W,H,"SS",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
+    # **What the camera follows** (22 December 2026, the same snowmobile once its
+    # specks were gone: "it is shaking"). The background goes 24px a frame and
+    # the sled 4 up the picture; carried with the snow it slid away from its
+    # place and was set back, 24 times a second. SHOWN could not see it: the
+    # sled is 2% of the camera's 3,072 places, so 0.98 of the picture was
+    # reproduced. So every 8px cell is asked: a motion both searches agree on,
+    # that reproduces it where the camera's does not. The sled is 0.25-0.65% of
+    # the picture on nearly every frame.
+    # Showing the film's own frames for the shot was tried first and refused on
+    # sight ("the whole scene is stuttering now"): the snow then jumps 24px a
+    # frame. So the one thing goes along its own path and the picture along the
+    # camera's. Its step per refresh at 240Hz: worst 23.3px carried with the
+    # snow, 1.4 now, and the snow glides; frames held back and remade are 1.8
+    # levels off around it, from 15.5. This is a narrow piece of what "Full"
+    # did, and it is kept narrow: ONE motion, shared by ONE_THING of what moves
+    # apart, under a camera going FAST. What still shows, for a few pixels: its
+    # edge while a tree passes in front, and the track right behind it, which
+    # the film redraws every frame.
+    # Three wrong turns, each caught on a scene he had approved:
+    # - "nearly standing still" missed the sled's first 0.7s, when it climbs as
+    #   fast as the camera pans;
+    # - "far from the camera's motion" refused the harbour (A-Rank E01 5:24),
+    #   whose ship is a nearer layer of the same pan. Layers of a pan all move
+    #   along the camera's line, faster or slower; a subject does not;
+    # - one frame's count refused a tilt over a field (E07 6:16), whose figures,
+    #   drawn on threes, count on every third frame.
+    # With all three: carry of E01 5:20, 5:24, 10:06, its ED and E07 6:16
+    # the same as without this, frame for frame.
+    p("what the camera follows",["NIL6","M1","L1","STL","CAM","ST"],(W2+3)//4,(H2+3)//4,"FC",4,"""void hook(){ imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); if(isnew==0u) return; vec2 S=vec2(am_w,am_h), c=(vec2(gl_GlobalInvocationID.xy)+0.5)*8.0; vec2 u=M1_tex(c/S).xy;
+  vec3 z=vec3(1.0,(c-0.5*S)/(0.5*max(S.x,S.y))); vec2 m=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); float lu=length(u);
+  if(length(m)<(trail>0u?0.5:1.0)*FAST_N*am_h||lu<0.75||dot(u,m)>FOLLOW_ALONG_K*dot(m,m)) return;
+  vec2 lo=vec2(x0,y0)*2.0+8.0, hi=vec2(x1,y1)*2.0-6.0; if(any(lessThan(min(c,c+m),lo))||any(greaterThan(max(c,c+m),hi))) return;
+  if(length(M1_tex((c+u)/S).zw-u)>1.5) return;
+  float a0=9.0, a1=-9.0, du=0.0, dc=0.0, ds=0.0; for(int j=0;j<9;j++){ vec2 o=vec2(j%3-1,j/3-1)*4.0; float a=L1_tex((c+o)/S).r; a0=min(a0,a); a1=max(a1,a);
+    du+=abs(a-L1_tex((c+u+o)/S).g); dc+=abs(a-L1_tex((c+m+o)/S).g); ds+=abs(a-L1_tex((c+o)/S).g); }
+  float r=a1-a0; du/=9.0; dc/=9.0; ds/=9.0;
+  if(r>0.08&&du<0.01+0.1*r&&dc>0.02+0.15*r&&dc>2.0*du&&ds>2.0*du&&imageLoad(STL,ivec2(c)).r<0.5){ atomicAdd(fol,1u); atomicAdd(folx,uint(clamp(u.x*16.0+8192.5,0.0,16384.0))); atomicAdd(foly,uint(clamp(u.y*16.0+8192.5,0.0,16384.0))); imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(u,1.0,0.0)); } }""".replace("FAST_N",str(FAST)).replace("FOLLOW_ALONG_K",str(FOLLOW_ALONG)))
+    p("its one motion",["FC","CAM","ST"],1,1,"NIL9",1,"""void hook(){ if(isnew==1u){ follows=float(fol)*64.0/(am_w*am_h); if(fol>0u){ subx=(float(folx)/float(fol)-8192.0)/16.0; suby=(float(foly)/float(fol)-8192.0)/16.0; } folx=0u; foly=0u; agree=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }""","1 1")
+    p("and who shares it",["NIL9","FC","CAM","ST"],(W2+3)//4,(H2+3)//4,"FG",1,"""void hook(){ if(isnew==0u) return; vec4 c=FC_tex((vec2(gl_GlobalInvocationID.xy)+0.5)*FC_pt); bool y=c.z>0.5&&length(c.xy-vec2(subx,suby))<3.0;
+  if(y){ atomicAdd(agree,1u); atomicAdd(folx,uint(clamp(c.x*16.0+8192.5,0.0,16384.0))); atomicAdd(foly,uint(clamp(c.y*16.0+8192.5,0.0,16384.0))); } imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(y?1.0:0.0)); }""")
+    p("is it one thing",["FG","CAM","ST"],1,1,"NIL10",1,"""void hook(){ if(isnew==1u){ bool one= agree>0u&&float(agree)>ONE_THING*float(fol); if(agree>0u){ subx=(float(folx)/float(agree)-8192.0)/16.0; suby=(float(foly)/float(agree)-8192.0)/16.0; }
+  if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ folrun=0u; trail=0u; } else { float s=one?float(agree)*64.0/(am_w*am_h):0.0; folrun= s>FOLLOWED_N?folrun+1u:0u; if(folrun>=FOLLOW_RUN_N||(trail>0u&&s>0.2*FOLLOWED_N)) trail=min(trail+1u,2u); else trail=0u; if(trail==2u){ orgx+=subx; orgy+=suby; } else { orgx=0.0; orgy=0.0; } }
+  fol=0u; folx=0u; foly=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }""".replace("ONE_THING",str(ONE_THING)).replace("FOLLOWED_N",str(FOLLOWED)).replace("FOLLOW_RUN_N",f"{FOLLOW_RUN}u"),"1 1")
+    for name,i in (("H0","1u-cur"),("H1","cur")):
+        p("in colour",["NIL10","F0","F1","CAM","ST"],W2,H2,name,3,LOAD+f"""void hook(){{ if(isnew==0u||trail==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec3 s=vec3(0.0); for(int j=0;j<4;j++) s+=fr({i},o*2+ivec2(j%2,j/2)).rgb; imageStore(out_image,o,vec4(0.25*s,1.0)); }}""")
+    # Which pixels, at half size, in each frame: 1 only its motion explains, -1
+    # only the camera's does, 0 either (a flat inside, plain snow).
+    p("whose pixels",["H0","H1","FG","L1","CAM","ST"],W2,H2,"WP",2,"""float far(vec3 a, vec3 b){ a=abs(a-b); return max(a.r,max(a.g,a.b)); }
+void hook(){ if(isnew==0u||trail==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 c=vec2(o)+0.5, S=vec2(am_w,am_h); vec2 r=vec2(0.0);
+  float near=0.0; for(int j=0;j<49;j++) near=max(near,FG_tex(c*L1_pt+vec2(j%7-3,j/7-3)*1.5*FG_pt).r);
+  if(near>0.0){ vec3 z=vec3(1.0,(c*2.0-0.5*S)/(0.5*max(S.x,S.y))); vec2 m=0.5*vec2(dot(ca.xyz,z),dot(cb.xyz,z)), s=0.5*vec2(subx,suby);
+    for(int d=0;d<2;d++){ float es=0.0, em=0.0; for(int j=0;j<9;j++){ vec2 q=c+vec2(j%3-1,j/3-1);
+        if(d==0){ vec3 a=H0_tex(q*L1_pt).rgb; es+=far(a,H1_tex((q+s)*L1_pt).rgb); em+=far(a,H1_tex((q+m)*L1_pt).rgb); }
+        else { vec3 a=H1_tex(q*L1_pt).rgb; es+=far(a,H0_tex((q-s)*L1_pt).rgb); em+=far(a,H0_tex((q-m)*L1_pt).rgb); } }
+      es/=9.0; em/=9.0; float v= em>0.016+2.0*es?1.0:(es>0.016+2.0*em?-1.0:0.0); if(d==0) r.x=v; else r.y=v; } }
+  imageStore(out_image,o,vec4(r,0.0,0.0)); }""")
+    # Its flat insides are filled by closing the gaps between those that are.
+    def sweep(src,dst,axis,grow,desc):
+        op="max" if grow else "min"; n=FILL if grow else FILL-1
+        first= f"vec2 v={src}_tex(c*{src}_pt).rg;" + (" v=max(v,vec2(0.0));" if src=="WP" else "")
+        p(desc,[src,"CAM","ST"],W2,H2,dst,2,f"""void hook(){{ if(isnew==0u||trail==0u) return; vec2 c=vec2(gl_GlobalInvocationID.xy)+0.5; {first}
+  for(int j=1;j<={n};j++){{ vec2 h={'vec2(j,0)' if axis==0 else 'vec2(0,j)'}; v={op}(v,{op}({src}_tex((c+h)*{src}_pt).rg,{src}_tex((c-h)*{src}_pt).rg)); }}
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(v,0.0,0.0)); }}""")
+    sweep("WP","G1",0,True,"grow across"); sweep("G1","G2",1,True,"grow down"); sweep("G2","G3",0,False,"shrink across"); sweep("G3","G4",1,False,"shrink down")
+    # What it looks like is remembered, so what covers it is not taken for it.
+    TPLF = """vec3 half_(ivec2 o){ return H1_tex((vec2(o)+0.5)*H1_pt).rgb; }
+ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
+"""
+    p("the thing",["G4","WP","H1","SUB","TPL","CAM","ST"],(W2+7)//8,(H2+7)//8,"NIL11",1,TPLF+"""void hook(){ if(isnew==0u||trail==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 q=vec2(o)+0.5; if(q.x>G4_size.x||q.y>G4_size.y) return; vec2 v=G4_tex(q*G4_pt).rg, w=WP_tex(q*WP_pt).rg;
+  float was=imageLoad(SUB,o).g, a= v.x>0.5&&w.x>-0.5?1.0:0.0, b= v.y>0.5&&w.y>-0.5?1.0:0.0, front=0.0, act= b>0.5?0.34:(w.y<-0.5?-1.0:-0.25);
+  if(trail==2u){ a= was>0.5?1.0:(w.x>0.5?a:0.0); vec2 h=vec2(o)-0.5*vec2(orgx,orgy); ivec2 i=ivec2(floor(h)); vec2 f=h-vec2(i); float ok=1.0, d=0.0; vec3 l0=vec3(9.0), h0=vec3(-9.0);
+    for(int j=0;j<9;j++){ ivec2 g=ivec2(j%3-1,j/3-1); vec4 A=imageLoad(TPL,wrap(i+g)),B=imageLoad(TPL,wrap(i+g+ivec2(1,0))),C=imageLoad(TPL,wrap(i+g+ivec2(0,1))),D=imageLoad(TPL,wrap(i+g+ivec2(1,1)));
+      vec4 T=mix(mix(A,B,f.x),mix(C,D,f.x),f.y); if(j==4) ok=T.a; if(T.a>KNOWN){ l0=min(l0,T.rgb); h0=max(h0,T.rgb); vec3 e=abs(T.rgb-half_(o+g)); d+=max(e.r,max(e.g,e.b))*(j==4?3.0:1.0)/11.0; } }
+    if(ok>KNOWN){ vec3 k=h0-l0; bool same= d<0.04+0.2*max(k.r,max(k.g,k.b)); if(b>0.5&&w.y>0.5) same=true; bool cams=w.y<-0.5; act= !same?0.0:(cams?-1.0:(b>0.5?0.34:-0.25)); b= same&&!cams?1.0:0.0; front= same?0.0:1.0; } }
+  imageStore(SUB,o,vec4(a,b,front,act)); }""".replace("KNOWN","0.95"),"1 1 8 8")
+    p("remember it",["NIL11","H1","SUB","TPL","CAM","ST"],(W2+7)//8,(H2+7)//8,"NIL12",1,TPLF+"""void hook(){ if(isnew==0u||trail==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy), n=imageSize(TPL); if(o.x>=n.x||o.y>=n.y) return;
+  vec2 h=vec2(o)+0.5*vec2(orgx,orgy); h-=floor(h/vec2(n))*vec2(n); ivec2 i=ivec2(floor(h)); vec2 f=h-vec2(i);
+  vec4 old= trail==1u?vec4(0.0):imageLoad(TPL,o); float d=min(min(imageLoad(SUB,i).a,imageLoad(SUB,wrap(i+ivec2(1,0))).a),min(imageLoad(SUB,wrap(i+ivec2(0,1))).a,imageLoad(SUB,wrap(i+ivec2(1,1))).a));
+  float known=clamp(old.a+d,0.0,2.0); vec3 c= d>0.0?mix(mix(half_(i),half_(i+ivec2(1,0)),f.x),mix(half_(i+ivec2(0,1)),half_(i+ivec2(1,1)),f.x),f.y):old.rgb;
+  imageStore(TPL,o,vec4(c,known)); }""","1 1 8 8")
+    p("still places",["NIL12","F0","F1","M1","CAM","ST"],W,H,"SS",2,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
   vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*S)/(0.5*max(S.x,S.y))); vec2 mf=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); ivec2 m=ivec2(round(mf));
   ivec2 w=ivec2(round(mf/max(length(mf),1e-3)*STAY_ALONG_PX));
   vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl));
@@ -439,7 +555,21 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
   bool like= hi-lo>STAY_EDGE&&v.x>STAY_SD*STAY_SD&&v.y>STAY_SD*STAY_SD&&cs>STAY_CORR&&cs>cm+STAY_BEAT&&(dx<STAY_EXACT||length(vl)<STAY_LOCAL_MIN||length(vl-mf)<STAY_LOCAL_MIN||cs>cl+STAY_BEAT);
   bool kept= like&&along>STAY_ALONG*(hi-lo);
   float own=abs(fr(P,o).a-fr(C,o).a);
-  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0))); }""".replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
+  bool drifts= hi-lo>STAY_EDGE&&length(vl)>0.75&&length(vl)<min(STAY_DRIFT_PX,0.5*length(mf))&&cl>STAY_CORR&&cl>cs+STAY_BEAT;
+  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0),drifts?1.0:0.0,0.0,0.0)); }""".replace("STAY_DRIFT_PX",str(STAY_DRIFT)).replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
+    # **A still thing is still all over** (22 December 2026, his picture of
+    # Family Guy S09E07 17:17-17:21: a snowmobile full of white and black
+    # specks). The camera follows it at 24px a frame and it drifts 2-4px up the
+    # picture. A stretch of its outline that runs along that drift is the same
+    # in both frames where it stands, and is not where the camera would put it,
+    # so every test of one place calls it still, frame after frame; it was
+    # pinned and the rest of the sled carried. Its other edges say what it does:
+    # they match at the drift and not standing still. A title has none of those.
+    # Pinned pixels on the sled, mean a refresh: 1,127 -> 4. Titles over a
+    # moving camera (A-Rank E01 5:20 and its ED at 22:26): 0.0% and 0.1% lost.
+    p("how the edges around vote",["SS","ST"],(W+7)//8,(H+7)//8,"SV",2,"""void hook(){ if(isnew==0u) return; vec2 o=vec2(gl_GlobalInvocationID.xy)*8.0; vec2 n=vec2(0.0);
+  for(int j=0;j<64;j++){ vec2 s=SS_tex((o+vec2(j%8,j/8)+0.5)*SS_pt).rg; n+=vec2(s.r>0.75?1.0:0.0,s.g); }
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(n/64.0,0.0,0.0)); }""")
     # **Still in this pair of frames and the last** (the same picture, after
     # the two tests above): a moving mesh still lines up with itself here and
     # there, by accident - at another place each frame as the ship goes. A
@@ -449,10 +579,11 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     # in these loops: D3D's compiler refuses what SPIRV-Cross makes of a break
     # out of the nested loop - "cannot use casts on l-values" - and the shader
     # then never ran on his machine, while Vulkan's compiler took it.)
-    p("the still thing",["SS","STL","STP","ST"],(W+7)//8,(H+7)//8,"NIL7",1,f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
+    p("the still thing",["SS","SV","STL","STP","ST"],(W+7)//8,(H+7)//8,"NIL7",1,f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
 void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v= s>0.75&&was(o)?1.0:0.0;
   if(s>0.25&&v==0.0) for(int y=-{STAY_REACH};y<={STAY_REACH};y+=2)for(int x=-{STAY_REACH};x<={STAY_REACH};x+=2) if(v==0.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) v=1.0;
+  if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if(n.y>{STAY_VOTE}*n.x) v=0.0; }}
   imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
     p("for the next frame",["SS","NIL7","STP","ST"],(W+7)//8,(H+7)//8,"NIL8",1,"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:0.0)); }""","1 1 8 8")
@@ -468,7 +599,7 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
     # off what the move explained, against 0.22 around it; mixed, 0.36 against
     # 0.30. Remade frames (every other one held back): 40.1 -> 41.9dB on the
     # credits, the worst 22.0 -> 36.3, and five pans the same or better.
-    p("draw",["NIL8","F0","F1","STL","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+"float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }\n"+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
+    p("draw",["NIL8","F0","F1","STL","SUB","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+"float still(vec2 q){ ivec2 i=clamp(ivec2(q),ivec2(0),imageSize(STL)-1); return imageLoad(STL,i).r; }\nvec3 sub1(vec2 q){ vec2 h=q*0.5-0.5; ivec2 i=ivec2(floor(h)), n=imageSize(SUB)-1; vec2 f=h-vec2(i); return mix(mix(imageLoad(SUB,clamp(i,ivec2(0),n)).rgb,imageLoad(SUB,clamp(i+ivec2(1,0),ivec2(0),n)).rgb,f.x),mix(imageLoad(SUB,clamp(i+ivec2(0,1),ivec2(0),n)).rgb,imageLoad(SUB,clamp(i+ivec2(1,1),ivec2(0),n)).rgb,f.x),f.y); }\nvec3 sub(vec2 q){ vec3 s=sub1(q); for(int j=0;j<8;j++) s+=sub1(q+4.0*vec2(cos(0.7854*float(j)),sin(0.7854*float(j)))); return s/9.0; }\n"+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
   if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
     vec2 z=inverse(mat2(1.0)+(u-0.5)*B)*(x-0.5*S-(u-0.5)*a); vec2 m=a+B*z; z+=0.5*S; vec2 e=z-0.5*m, l=z+0.5*m;
@@ -477,6 +608,9 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
     float k= oe&&!ol?1.0:(ol&&!oe?0.0:u);
     bool E=still(e)>0.5, Q=still(l)>0.5;
     if(still(x)>0.5||(E&&Q)) k=-1.0; else if(E) k=1.0; else if(Q) k=0.0;
+    if(trail>0u){{ vec2 s=vec2(subx,suby), se=x-u*s, sl=x+(1.0-u)*s; bool pe=sub(se).x>0.5, pc=sub(sl).y>0.5, be=sub(e).x<=0.5; vec3 at_l=sub(l); bool bl=at_l.y<=0.5;
+      if((pe&&pc)||((pe||pc)&&!(be&&bl&&at_l.z>0.5))||(!be&&!bl)){{ k= pe==pc?u:(pe?0.0:1.0); a_=at(P,clamp(se,lo+0.5,hi-0.5),pl,ph); b_=at(C,clamp(sl,lo+0.5,hi-0.5),cl,ch); }}
+      else if(!be) k=1.0; else if(!bl) k=0.0; }}
     if(k>=0.0) r= k<0.5?mix(a_,clamp(b_,pl,ph),k):mix(clamp(a_,cl,ch),b_,k); else r=mix(fr(P,o).rgb,fr(C,o).rgb,t); }}
   imageStore(out_image,o,vec4(r,1.0)); }}""")
 
@@ -514,6 +648,16 @@ def build(W, H, step, reach=(8, 5)):
 //!TEXTURE STP
 //!SIZE {W} {H}
 //!FORMAT r16f
+//!STORAGE
+
+//!TEXTURE SUB
+//!SIZE {W2} {H2}
+//!FORMAT rgba16f
+//!STORAGE
+
+//!TEXTURE TPL
+//!SIZE {W2} {H2}
+//!FORMAT rgba16f
 //!STORAGE
 
 //!BUFFER ST
