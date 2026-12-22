@@ -30,6 +30,13 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.52": [
+        "When a fast camera follows something, like a snowmobile racing over "
+        "the snow, it stays steady and whole while the scene behind it glides. "
+        "It used to shake and lose small pieces.",
+        "Fixed small specks that could appear around things while the camera "
+        "was moving.",
+    ],
     "3.51": [
         "Titles and credits shown over a moving camera now stay still and sharp "
         "while the scene behind them glides, and a scene no longer drops back to "
