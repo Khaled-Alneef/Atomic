@@ -1557,6 +1557,13 @@ needs:
   the wrong way 24 times a second. One motion is fitted to the whole picture and
   used only where it accounts for it (FIT) and serves nobody worse than the film
   does (HURT).
+- **The one exception: a single solid thing a fast camera follows** (22 December
+  2026, the snowmobile in Family Guy S09E07 17:17). Carried with the snow it
+  shook and tore; refusing the shot was "the whole scene is stuttering now". It
+  gets a path of its own, under a camera moving FAST (13px a frame at 1080p) or
+  more: below that it took a man by a car and a hand with a mug for the thing.
+  Any change is run against those two (Silicon Valley S06E01 7:14, S05E06 7:18),
+  which must stay pixel-identical with the layer off.
 - **A still cannot acquit a moving picture.** One of his pictures was the film's
   own frame to 2.6 levels and he was told the film did it; with smoothing off it
   went away. Ask "does it go away with it off?" before calling it the film's.
