@@ -24,10 +24,38 @@ MEDIUM_ANIME = "anime"
 MEDIUM_SERIES = "series"
 MEDIUM_MANGA = "manga"
 
-# How long a stored lookup stays fresh. Airing schedules shift by a day
-# or two (delays, specials) often enough that a stale week is misleading,
-# but not so often that this needs checking on every launch.
+# How long a stored lookup stays fresh, by how near the release is. One
+# 12h figure until 25 December 2026, when the owner asked for the date to
+# be checked "more frequently!!!!" over Black Clover: S2E13's broadcast
+# had been moved by 20 minutes days before it aired, and a date checked
+# in the morning was not asked about again until night. A slot moves
+# late, so the closer it is the oftener it is asked.
+#
+# Manga keeps the 12h: its date is worked out from past chapters, so
+# asking again finds nothing new, and MangaDex is the throttled source.
 _TTL = timedelta(hours=12)
+_TTL_BY_DISTANCE = (                       # (release within, ask again after)
+    (timedelta(days=2), timedelta(minutes=30)),
+    (timedelta(days=8), timedelta(hours=2)),
+)
+_TTL_PUBLISHED = timedelta(hours=6)        # further off, or no date known
+# A time that has passed is asked about at every chance for a day, then
+# hourly: a season that has ended has no next episode to find, and the
+# background watch (server._schedule_watch) would ask for ever.
+_PASSED_EAGER = timedelta(days=1)
+_TTL_LONG_PASSED = timedelta(hours=1)
+_READING_TYPES = {"manga", "manhwa", "manhua", "other"}
+
+
+def _ttl(entry, when, now) -> timedelta:
+    if str(entry.get("type") or "").strip().lower() in _READING_TYPES:
+        return _TTL
+    if when:
+        for within, ttl in _TTL_BY_DISTANCE:
+            if when - now <= within:
+                return ttl
+    return _TTL_PUBLISHED
+
 
 # Nothing new is coming for these, so they're never looked up.
 FINISHED_STATUSES = {"Completed", "Dropped"}
@@ -83,6 +111,22 @@ def _pack(found, source):
     }
 
 
+def fallback_for_same_slot(stored, found) -> bool:
+    """Whether `found` is only TVmaze's word on an episode AniList has
+    already dated. fetch() falls to TVmaze whenever AniList refuses, and
+    the two disagree: Black Clover S2E13 was 14:00 UTC on one and 09:25 on
+    the other (25 December 2026), so one 403 would move the countdown 4h35
+    and the next answer move it back. A move of a day or more is taken -
+    that is news, whoever brings it."""
+    if not (isinstance(stored, dict) and isinstance(found, dict)):
+        return False
+    if (stored.get("source"), found.get("source")) != ("anilist", "tvmaze"):
+        return False
+    ours, theirs = _release_time(stored), _release_time(found)
+    return bool(ours and theirs and ours > datetime.now(timezone.utc)
+                and abs(theirs - ours) < timedelta(days=1))
+
+
 def needs_refresh(entry: dict, force: bool = False) -> bool:
     """Whether this entry's schedule is worth (re-)looking up now."""
     if entry.get("status") in FINISHED_STATUSES:
@@ -98,12 +142,14 @@ def needs_refresh(entry: dict, force: bool = False) -> bool:
         return True
     stored = entry.get("next_release")
     when = _release_time(stored)
+    now = datetime.now(timezone.utc)
+    checked_at = _parse(entry.get("next_release_checked_at"))
     # Already past: whatever it pointed at has aired, so there's a new
     # one to find regardless of how recently this was checked.
-    if when and when <= datetime.now(timezone.utc):
-        return True
-    checked_at = _parse(entry.get("next_release_checked_at"))
-    return not checked_at or datetime.now(timezone.utc) - checked_at > _TTL
+    if when and when <= now:
+        return (now - when < _PASSED_EAGER or not checked_at
+                or now - checked_at > _TTL_LONG_PASSED)
+    return not checked_at or now - checked_at > _ttl(entry, when, now)
 
 
 # ---- display ---------------------------------------------------------

@@ -1968,6 +1968,33 @@ _SCHEDULE_ASKED = {}
 SCHEDULE_REASK_S = 600.0
 
 
+# How often _schedule_watch looks. Looking is a read of series.json; only
+# what release_schedule and stremio call stale is asked for.
+SCHEDULE_WATCH_S = 300.0
+
+
+def _schedule_watch_once():
+    saved = [e for e in _rows("series.json")
+             if str(e.get("type") or "").strip().lower() != "movie"]
+    _refresh_stale_schedules(saved, "series.json")
+    _refresh_episode_lists([e for e in saved if _followed(e)])
+
+
+def _schedule_watch():
+    """Keep the saved shows' dates current while the app is simply open.
+
+    Every check hung off a Home draw until 25 December 2026, so Atomic
+    left on one page, Home included, asked about nothing however stale a
+    date got. Reading titles stay with the Home draw: their dates are
+    estimates. Never raises - the thread would end in silence."""
+    while True:
+        time.sleep(SCHEDULE_WATCH_S)
+        try:
+            _schedule_watch_once()
+        except Exception:
+            logs.exception("The schedule watch failed")
+
+
 def _refresh_stale_schedules(entries, file_name):
     """A stored release time that has passed is looked up again, in the
     background, and the answer written onto the entry.
@@ -2013,6 +2040,13 @@ _EPISODES_ASKED = {}
 EPISODE_LISTS_PER_DRAW = 40
 
 
+def _followed(entry):
+    """A saved show whose next episode he is waiting on."""
+    from helpers import release_schedule
+    return bool(entry.get("status")) and (
+        entry["status"] not in release_schedule.FINISHED_STATUSES)
+
+
 def _refresh_episode_lists(entries):
     """Every show a Home card reads keeps its episode list current from
     Cinemeta and TMDB, in the background - stremio.EPISODE_LIST_REFRESH_S.
@@ -2039,12 +2073,17 @@ def _refresh_episode_lists(entries):
         imdb = str(entry.get("imdb_id") or "").strip()
         if not imdb.startswith("tt"):
             continue
-        if now - _EPISODES_ASKED.get(imdb, -1e9) < stremio.EPISODE_LIST_REFRESH_S:
+        limit = (stremio.EPISODE_LIST_FOLLOWED_S if _followed(entry)
+                 else stremio.EPISODE_LIST_REFRESH_S)
+        if now - _EPISODES_ASKED.get(imdb, -1e9) < limit:
             continue
         age = stremio.meta_age_s(imdb)
-        _EPISODES_ASKED[imdb] = now
-        if age is not None and age < stremio.EPISODE_LIST_REFRESH_S:
+        if age is not None and 0 <= age < limit:
+            # Counted from when the list was fetched, not from this look:
+            # stamped "now", a list 5h old was left until it was 11h old.
+            _EPISODES_ASKED[imdb] = now - age
             continue
+        _EPISODES_ASKED[imdb] = now
         try:
             lookup_pool.submit(_refresh_episodes_worker, imdb,
                                str(entry.get("title") or ""))
@@ -2224,6 +2263,8 @@ def _refresh_schedule_worker(entry, file_name):
         found, manga_id = release_schedule.fetch(
             medium, entry.get("title") or "", imdb_id=entry.get("imdb_id"),
             manga_id=entry.get("mangadex_id"))
+        if release_schedule.fallback_for_same_slot(entry.get("next_release"), found):
+            found = entry["next_release"]
         # **An empty answer keeps the old record.** The tracker's own
         # refresh writes None over it, which on a tracker visit is a
         # finished show losing a stale date; here, fired from every Home
@@ -2243,7 +2284,10 @@ def _refresh_schedule_worker(entry, file_name):
         if manga_id:
             fields["mangadex_id"] = manga_id
         storage.update_entry(file_name, entry["id"], fields)
-        if "next_release" in fields:
+        # Only a different answer redraws: asked every half hour near a
+        # release, an unchanged date would rebuild the page each time.
+        if ("next_release" in fields
+                and fields["next_release"] != entry.get("next_release")):
             changes.bump()
         at = str((found or {}).get("at") or "") if isinstance(found, dict) else ""
         logs.info(f"schedule refreshed from Home: {str(entry.get('title'))[:40]} "
@@ -5459,4 +5503,5 @@ def start(port=0):
     """Serve on a free port; returns the URL and the server."""
     server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=_schedule_watch, name="schedule-watch", daemon=True).start()
     return f"http://127.0.0.1:{server.server_address[1]}/", server
