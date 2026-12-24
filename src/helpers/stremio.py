@@ -685,6 +685,10 @@ def fetch_meta_cached(imdb_id: str, content_type: str = "series",
 # Home's draw asks for in the background (server._refresh_episode_lists),
 # once a list is older than this.
 EPISODE_LIST_REFRESH_S = 6 * 3600.0
+# And once older than this for a saved show he has not finished or
+# dropped (the owner, 25 December 2026: "make it check for the date more
+# frequently!!!!") - its upcoming dates are the ones that move.
+EPISODE_LIST_FOLLOWED_S = 3600.0
 
 
 def meta_age_s(imdb_id: str, content_type: str = "series"):
@@ -711,7 +715,9 @@ def refresh_meta(imdb_id: str, content_type: str = "series", timeout: int = 8) -
             return False
         if content_type == "series":
             meta = keep_tmdb_fill(name, meta)
-            meta = fill_from_tmdb(imdb_id, meta, timeout)
+            # Fresh: TMDB_FILL_TTL_S outlives EPISODE_LIST_FOLLOWED_S, so
+            # its cache would hand back the dates this call exists to check.
+            meta = fill_from_tmdb(imdb_id, meta, timeout, fresh=True)
         storage.save(name, {"ts": time.time(), "meta": meta})
         return meta.get("videos") != before
     except Exception:

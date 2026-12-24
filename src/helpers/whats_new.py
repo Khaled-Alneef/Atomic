@@ -30,6 +30,17 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.53": [
+        "Release dates of the shows you have saved are checked far more often: "
+        "every half hour in the last two days before an episode, and every "
+        "few hours before that. It used to be twice a day.",
+        "Dates now stay up to date while Atomic is simply left open, without "
+        "going back to Home.",
+        "When the camera follows a person, smooth motion no longer tears "
+        "pieces out of them.",
+        "Scenes with words printed into the picture glide from their first "
+        "frame, without dots around the letters.",
+    ],
     "3.52": [
         "When a fast camera follows something, like a snowmobile racing over "
         "the snow, it stays steady and whole while the scene behind it glides. "

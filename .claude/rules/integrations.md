@@ -1831,3 +1831,26 @@ episodes 11 and 12, AnimeTosho's 86 release pages none, SubSource all 12.
   except the one the episode was last watched with (`_sub_kept_id`): the record does not
   say whether that was his pick.
 - `subtitles.search` logs a source that raises. Two had died there in silence.
+
+## A release date is checked by how near it is (25 December 2026)
+
+His ask: *"check the black clover dates of ep release, and make it check for the
+date more frequently!!!!"*. The date was right (S2E13, 26 December, the same on
+AniList, TVmaze and Cinemeta); the checking was not. A date was trusted for 12h,
+nothing was asked except on a Home draw, and `_EPISODES_ASKED` stamped a 5h-old
+list "now", so a 6h limit let it reach 11h.
+
+`release_schedule._ttl`: 30 minutes inside two days of the release, 2h inside
+eight, 6h otherwise, 12h for reading (an estimate; MangaDex throttles). A time
+passed over a day ago is asked hourly, not at every chance.
+`server._schedule_watch` looks every 5 minutes whatever page is up; a followed
+show's episode list is refetched after an hour, TMDB asked fresh. Only a
+different date redraws.
+
+- **AniList and TVmaze disagree on the hour** (14:00 against 09:25 UTC), and
+  `fetch` falls to TVmaze whenever AniList refuses. `fallback_for_same_slot`
+  keeps AniList's unless TVmaze moves it a day or more.
+- **AniList's hour is the TV slot, not Crunchyroll's.** ScreenRant had E13
+  streaming at 15:20 UTC, after a 20-minute shift AniList did not carry.
+- **TMDB dates episodes nobody has announced**: S2E14-26 weekly from 2 January
+  2027, where AniList ends the season at 13. The episode list shows them as given.
