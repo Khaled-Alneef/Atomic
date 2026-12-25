@@ -193,6 +193,8 @@ def _load() -> dict:
         data["saved"] = {}
     if not isinstance(data.get("status"), dict):
         data["status"] = {}
+    if not isinstance(data.get("status_at"), dict):
+        data["status_at"] = {}
     return data
 
 
@@ -407,6 +409,7 @@ def unsave(cid):
             return None
         place = (keys.index(cid), data["saved"].pop(cid),
                  data["status"].pop(cid, None))
+        data["status_at"].pop(cid, None)
         _save(data)
     _bump()
     return place
@@ -463,7 +466,14 @@ def saved_status(st, cid=None) -> str:
     by hand is kept, as a title's is, and moves only the way a title's moves
     by itself (auto_complete): a Plan to Watch with a film watched reads
     Watching, and a Watching or Plan to Watch past its last film reads
-    Completed. On Hold, Dropped and a hand-set Completed stay as set."""
+    Completed. On Hold, Dropped and a hand-set Completed stay as set.
+
+    **Only a film watched after he set it moves it** (the owner, 25
+    December 2026: "why cannot I move the collections I am saving to the
+    plan to watch? they are stuck"). Counting the films already watched
+    undid the pick in the same moment: Marvel and the Wizarding World were
+    both stored as Plan to Watch on his machine and drawn as Watching. How
+    many were watched at the pick is kept beside it (`status_at`)."""
     # Past the last film is Completed, films he skipped on the way or not.
     if st["total"] and st["next"] is None and st["watched"]:
         films = "Completed"
@@ -472,6 +482,8 @@ def saved_status(st, cid=None) -> str:
     mine = status_of(cid) if cid else None
     if not mine:
         return films
+    if st["watched"] <= _watched_when_set(cid, st["watched"]):
+        return mine
     if films == "Completed" and mine in ("Watching", "Plan to Watch"):
         return films
     if mine == "Plan to Watch" and films == "Watching":
@@ -485,6 +497,20 @@ def status_of(cid):
         return _load()["status"].get(str(cid or "")) or None
 
 
+def _watched_when_set(cid, now) -> int:
+    """How many films were watched when he set this collection's status. A
+    pick from before that was kept is counted from the first look at it. A
+    film unticked since lowers it, so ticking one again counts as new."""
+    cid = str(cid)
+    with _lock:
+        data = _load()
+        kept = data["status_at"].get(cid)
+        if not isinstance(kept, int) or now < kept:
+            data["status_at"][cid] = kept = int(now)
+            _save(data)
+        return kept
+
+
 def set_status(ids, status) -> int:
     """Select mode's Change Status and the right-click menu's statuses, onto
     saved collections; one bump for the lot (rule 13)."""
@@ -495,6 +521,8 @@ def set_status(ids, status) -> int:
         hit = [c for c in (str(i or "") for i in ids) if c in data["saved"]]
         for cid in hit:
             data["status"][cid] = status
+            # Taken again at the next look, which is the redraw below.
+            data["status_at"].pop(cid, None)
         if hit:
             _save(data)
     if hit:

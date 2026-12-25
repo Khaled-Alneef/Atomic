@@ -123,7 +123,9 @@ def _last_aired(meta):
         if season < 1 or episode < 1:
             continue
         aired = str(video.get("released") or video.get("firstAired") or "")[:10]
-        if aired and aired > today:
+        # No date because nobody has announced one (stremio.
+        # _undate_unconfirmed) is still to come, not already out.
+        if video.get("unconfirmed") or (aired and aired > today):
             coming = True
             continue
         if last is None or (season, episode) > last:
