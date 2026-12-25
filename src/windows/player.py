@@ -2699,6 +2699,7 @@ class _WorkBridge(QObject):
     # Skip intervals for this episode (AniSkip / TheIntroDB); the
     # file's own chapters need no thread and never come through here.
     skips_ready = Signal(object, int)       # list, run
+    opening_widened = Signal(object, object, int)   # old row, new row, run
     sub_file_ready = Signal(str, str, int)  # path, label, run
     logo_ready = Signal(str, int)           # local png path, run
     # Cinemeta's real episode list for this title. No run: it belongs to
@@ -4350,6 +4351,7 @@ class PlayerPage(GlassPage):
         self._work.streams_ready.connect(self._on_streams)
         self._work.subs_ready.connect(self._on_subtitles)
         self._work.skips_ready.connect(self._on_skips)
+        self._work.opening_widened.connect(self._on_opening_widened)
         self._work.sub_file_ready.connect(self._on_subtitle_file)
         self._work.logo_ready.connect(self._on_logo)
         self._work.meta_ready.connect(self._on_meta)
@@ -7641,7 +7643,8 @@ class PlayerPage(GlassPage):
             self._drop_sync_delay(f"this subtitle measured {verdict}")
         if verdict == "other-cut":
             show_toast(self._toast_anchor(),
-                       "This Subtitle Is Timed for Another Version")
+                       self.WRONG_SHOW_TEXT if self._maybe_wrong_show()
+                       else "This Subtitle Is Timed for Another Version")
             return
         if verdict != "synced":
             return
@@ -7935,6 +7938,35 @@ class PlayerPage(GlassPage):
         if not self._fit_stale(run, token):
             self._work.sub_fit.emit(results, run, token, media)
 
+    # His Mission: Yozakura Family S01E01, 25 December 2026: six Arabic
+    # files measured, none fitting, and each pick said "Another Version"
+    # while the video was another anime.
+    WRONG_SHOW_TEXT = "No Subtitle Fits - This May Be the Wrong Show, Try Another Source"
+    WRONG_SHOW_ROWS = 3
+
+    def _maybe_wrong_show(self):
+        """Whether the video itself is the likelier mistake: several
+        subtitles measured, none made for it, and nothing in the release's
+        name says it is this title. A release that does carry the name is
+        an ordinary other cut, and is not accused."""
+        verdicts = list(self._sub_fit.values())
+        if not self._fit_done or len(verdicts) < self.WRONG_SHOW_ROWS \
+                or any(v.get("fits") for v in verdicts):
+            return False
+        try:
+            from helpers import release_names
+            texts = [sub_sync.file_name(self._sync_media())]
+            if 0 <= self._stream_index < len(self._streams):
+                stream = self._streams[self._stream_index] or {}
+                texts.append(streams_module._release_name(
+                    str(stream.get("title") or "")))
+            names = release_names.names_of(self.entry)
+            return not any(release_names.is_release_of(self.entry, text, names)
+                           for text in texts)
+        except Exception:
+            logs.exception("subtitle fit: the wrong-show check failed")
+            return False
+
     def _on_sub_fit(self, results, run, token, media):
         if self._fit_stale(run, token) or media != self._sync_media():
             return
@@ -7943,6 +7975,10 @@ class PlayerPage(GlassPage):
         self._renumber_arabic()
         if self._panel is not None and getattr(self._panel, "kind", "") == "subs":
             self._open_subtitle_panel(rebuild=True)
+        if self._maybe_wrong_show():
+            logs.info("subtitle fit: nothing fits and the release does not name "
+                      f"this title - {sub_sync.file_name(media)}")
+            show_toast(self._toast_anchor(), self.WRONG_SHOW_TEXT)
         self._auto_fit_pick()
 
     def _auto_fit_pick(self):
@@ -14883,6 +14919,60 @@ class PlayerPage(GlassPage):
         # What the crowd gave, and what survived being merged with the
         # file's own chapters - the two halves of "why was there no Skip
         # Intro". See skiptimes._aniskip for the raw answer.
+        self._refresh_skip_button()
+        self._widen_short_opening(crowd_openings)
+
+    # How long the check below waits for an arriving file's subtitle index.
+    OPENING_LINES_WAIT_S = 45.0
+
+    def _widen_short_opening(self, crowd):
+        """An anime's short opening checked against the file's own subtitle
+        lines, off the UI thread - skiptimes.whole_opening has the why."""
+        row = next((r for r in self._skips if skiptimes.short_opening(r)), None)
+        if row is None or sub_sync is None:
+            return
+        entry = self.entry or {}
+        try:
+            from helpers import anime_kind
+            anime = anime_kind.is_anime(entry, default=entry.get("type") == "Anime")
+        except Exception:
+            anime = entry.get("type") == "Anime"
+        media = self._sync_media()
+        if not anime or not media:
+            return
+        playing = str(getattr(self, "_playing_path", "") or "")
+        finished = bool(playing) and "://" not in playing
+        run, crowd = self._run, [dict(c) for c in crowd]
+
+        def worker():
+            try:
+                stop = time.monotonic() + self.OPENING_LINES_WAIT_S
+                while True:
+                    lines = sub_sync.reference_lines(media, finished=finished)
+                    if lines or finished or sub_sync.is_remote(media) \
+                            or time.monotonic() >= stop:
+                        break
+                    time.sleep(self.SUB_SYNC_POLL_S)
+                    if self._closing or run != self._run:
+                        return
+                wide = skiptimes.whole_opening(row, crowd, lines)
+                if wide is row:
+                    logs.info("short opening kept: " + skiptimes.describe([row])
+                              + ("" if lines else " (no subtitle lines to check)"))
+                elif not self._closing and run == self._run:
+                    self._work.opening_widened.emit(row, wide, run)
+            except Exception:
+                logs.exception("short opening: the check failed")
+
+        self._spawn(worker)
+
+    def _on_opening_widened(self, row, wide, run):
+        if self._closing or run != self._run or row not in self._skips:
+            return
+        self._skips = skiptimes._resolve_overlaps(sorted(
+            [wide if r == row else r for r in self._skips],
+            key=lambda r: float(r.get("start") or 0.0)))
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
         self._refresh_skip_button()
 
     def _current_skip(self):

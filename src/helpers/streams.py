@@ -74,6 +74,12 @@ try:
 except Exception:  # pragma: no cover
     stremio = None
 
+# Whether an add-on's row is this title at all (helpers/release_names).
+try:
+    from . import release_names
+except Exception:               # pragma: no cover - import-time only
+    release_names = None
+
 # The debrid client (helpers/debrid). Same defensive import again: a
 # build without it plays from the swarm exactly as before, and so does a
 # build *with* it until a key is pasted in Settings - debrid.available()
@@ -2287,11 +2293,21 @@ def _ask_addon(addon, kind, stream_id, deadline, season=None,
         body = _get_json(url, timeout)
     except Exception:
         return []
-    found = []
+    found, texts = [], []
     for item in (body or {}).get("streams") or []:
         stream = _stream_from_addon(item, addon.get("name") or "addon")
         if stream:
             found.append(stream)
+            # The release's own name, its lines kept apart: an add-on puts
+            # the torrent on the first and the file on the second. An item
+            # with no `title`, or a plain link, names no release to judge.
+            texts.append(_release_name(str(item.get("title") or ""))
+                         if stream.get("kind") == "torrent" else "")
+    # The show first, then the season (release_names: 25 December 2026,
+    # another anime filed under Mission: Yozakura Family's id).
+    if release_names is not None:
+        found = release_names.keep_same_title(entry, found, texts,
+                                              addon.get("name") or "addon")
     return _drop_wrong_season(found, season, episode, entry, arc_map)
 
 
@@ -2493,6 +2509,8 @@ def find_streams(entry, *, season=None, episode=None, deadline=None,
     attempts = []
     usable = []
     if imdb_id:
+        if release_names is not None:
+            release_names.prepare(entry)
         # A film has one id; an episode has several plausible ones (see
         # episode_fallbacks).
         attempts = (episode_fallbacks(season, episode, entry)

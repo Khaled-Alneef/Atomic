@@ -1864,3 +1864,24 @@ day: "why cannot I move the collections I am saving to the plan to watch? they a
 stuck"). `saved_status` read films already watched as a reason to leave Plan to
 Watch, so the pick was stored and overridden in the same moment. The count at the
 pick is `status_at` in collections.json.
+
+## An add-on's row is checked for its show, and a skip time for its start (25 December 2026)
+
+*"why is the anime I am watching has wrong timing subtitles"*: the video was
+another anime. TorrentsDB files "[Yozakura] Botan Kamiina ..." under Mission:
+Yozakura Family's id ("Yozakura" is the group), and it won the race.
+`helpers/release_names` compares a release with every name TMDB has for the title.
+Over 72 titles and 5,893 rows it dropped 43, 40 of them other shows (the three
+wrong ones: two of a Naruto fan re-edit, one Polish My Hero Academia). **The
+English title alone cannot be the test**: Bleach TYBW would have lost 122 of 281.
+
+*"the second ep did not show the intro skip!"* Overlapping is not agreeing:
+AniSkip's exact 90.0s, 52s late, beat two databases that agreed on the start.
+`skiptimes._agreeing`; 7 of 105 episodes changed, all 7 right by their frames.
+
+*"why is S2EP2 has no skip?"* A Disney+ "Intro" chapter starts after the title card
+(145-197 of a song at 120-209), and TheIntroDB repeats it. `whole_opening` widens
+an anime's 45-75s opening to 90s back from its end, only where the file's own
+subtitle lines are quiet but for one title line. **Real short openings exist** (The
+World Is Still Beautiful, 70s; Mononoke, 80s): run any change against those.
+An episode no source has an opening for (Yozakura S02E03) still has no button.

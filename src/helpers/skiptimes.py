@@ -527,13 +527,42 @@ def _introdb(imdb, season, episode, timeout):
     return rows, bool(body.get("no_intro"))
 
 
+# How near two sources' starts have to be to be the same measurement.
+AGREE_START_S = 6.0
+
+
+def _agreeing(rows):
+    """The rows of one cluster whose start another source also names, or
+    all of them when no two sources agree.
+
+    **Overlapping is not agreeing** (25 December 2026, his "the second ep
+    did not show the intro skip!"). Mission: Yozakura Family S01E02:
+    TheIntroDB 59.1-148.9, IntroDB 61-160, AniSkip 111.4-201.4. All three
+    overlap, so they were one cluster, and AniSkip's exact 90.0s won on
+    length: the button came up 52s into the opening's song, marked as named
+    by three sources. Length decides only between rows that agree on where."""
+    backing = [len({r.get("source") for r in rows
+                    if abs(r["start"] - row["start"]) <= AGREE_START_S})
+               for row in rows]
+    most = max(backing, default=0)
+    # Every start equally well backed stays in: Kingdom S01E02 has two
+    # sources at 75s (its narration) and two at 100s (the song), and there
+    # the length is what tells.
+    if most < 2:
+        return rows
+    firm = [row["start"] for row, n in zip(rows, backing) if n == most]
+    return [row for row in rows
+            if any(abs(row["start"] - start) <= AGREE_START_S for start in firm)]
+
+
 def _merge(rows, no_intro=False):
     """One interval per kind per stretch of the episode, carrying which
     sources named it (`sources`).
 
-    Same-kind rows that overlap are one cluster; the cluster keeps the
-    row whose length is nearest what that kind runs (the measured rule
-    of _resolve_overlaps) and the set of distinct sources in it. Where
+    Same-kind rows that overlap are one cluster; of those whose start two
+    sources agree on (_agreeing), the cluster keeps the row whose length
+    is nearest what that kind runs (the measured rule of
+    _resolve_overlaps) and the set of sources that agree. Where
     two clusters of one kind overlap after that, the one more sources
     name wins, then the canonical length.
 
@@ -563,9 +592,10 @@ def _merge(rows, no_intro=False):
     merged = []
     for cluster in clusters:
         want = CANONICAL_SPAN_S.get(cluster["type"], 90.0)
-        best = min(cluster["rows"],
+        agreed = _agreeing(cluster["rows"])
+        best = min(agreed,
                    key=lambda r: abs((r["end"] - r["start"]) - want))
-        sources = sorted({r.get("source") or "" for r in cluster["rows"]} - {""})
+        sources = sorted({r.get("source") or "" for r in agreed} - {""})
         merged.append(dict(best, sources=sources))
     kept = []
     for row in sorted(merged, key=lambda r: (-len(r["sources"]), r["start"])):
@@ -654,6 +684,74 @@ def snap_to_chapters(rows, chapters):
     return out
 
 
+# **A streaming service's "Intro" can start after the title card**
+# (25 December 2026, his "why is S2EP2 has no skip?"). Mission: Yozakura
+# Family S02E02, the Disney+ release: chapter 'Intro' 145.1-197.3, and
+# TheIntroDB repeats that start (145.1-211.0). By its frames the song runs
+# 120-209: the button was due 25s late and landed 12s inside the song. No
+# source had the right start, so it is counted back from the end.
+#
+# Genuinely short openings exist, so length alone may not move one. Of 86
+# anime with a filed opening, six were under 82s: Mononoke 80, Lodoss 82,
+# Pluto 36-40, Pokemon ~60, Yu-Gi-Oh 70 and The Girl Downstairs 40. What
+# leaves them alone: the length limits, two databases agreeing, an opening
+# too near 0:00 to have 90s before its end, and talk in the added part.
+WHOLE_OPENING_S = 90.0
+SHORT_OPENING_MIN_S = 45.0
+SHORT_OPENING_MAX_S = 75.0
+# A line of the cold open may still be on screen as the song starts.
+TALK_SLACK_S = 2.0
+# One short line is the title card, not talk: that release subtitles its
+# logo (138.0-141.3, 22 of 23 tracks with nothing else in the added 24s).
+# Before the real 70s openings of The World Is Still Beautiful S01E02-03,
+# lines cover 65% and more of the added 20s.
+TITLE_LINES = 1
+TITLE_SHARE = 0.25
+
+
+def short_opening(row) -> bool:
+    """Whether `row` is an opening short enough to be checked at all."""
+    if row.get("type") != OPENING:
+        return False
+    span = float(row["end"]) - float(row["start"])
+    return SHORT_OPENING_MIN_S <= span <= SHORT_OPENING_MAX_S
+
+
+def whole_opening(row, crowd, tracks):
+    """An anime's short opening widened to the whole song, or `row` as it is.
+
+    `crowd` is what the databases say of the opening, `tracks` the playing
+    file's own subtitle lines, {track: [(start, end)]}. Only ever widened
+    over seconds in which nobody talks, going by the middle track (one of
+    24 may carry lyrics or credits); a file with no lines to read says
+    nothing about who is talking, so nothing moves."""
+    if not short_opening(row) or not any(tracks.values()):
+        return row
+    start, end = float(row["start"]), float(row["end"])
+    same = [c for c in crowd or [] if c.get("type") == OPENING
+            and abs(float(c["start"]) - start) <= AGREE_START_S]
+    if any(len(c.get("sources") or []) >= 2 for c in same):
+        return row
+
+    def quiet(a, b):
+        counts, covers = [], []
+        for lines in tracks.values():
+            inside = [min(e, b) - max(s, a) for s, e in lines if s < b and e > a]
+            counts.append(len(inside))
+            covers.append(sum(inside))
+        middle = len(counts) // 2
+        return (sorted(counts)[middle] <= TITLE_LINES
+                and sorted(covers)[middle] <= (b - a) * TITLE_SHARE)
+
+    longer = max((float(c["end"]) for c in same), default=end)
+    if 0.0 < longer - end <= EXTEND_MAX_S and quiet(end, longer - TALK_SLACK_S):
+        end = longer
+    first = end - WHOLE_OPENING_S
+    if first <= 0.0 or first >= start or not quiet(first + TALK_SLACK_S, start):
+        return row
+    return dict(row, start=first, end=end, snapped="song")
+
+
 def _opening_length(source, imdb, season, episode, timeout):
     """One source's opening length for an episode, or None. Kept for the
     session, failures excepted: the next episode asks about the same ones."""
@@ -733,7 +831,8 @@ def describe(rows) -> str:
     return ", ".join(
         f"{row['type']} {float(row['start']):.1f}-{float(row['end']):.1f}"
         f" [{','.join(row.get('sources') or [row.get('source') or '?'])}]"
-        + (f" (end from the {row['snapped']})" if row.get("snapped") else "")
+        + (" (widened to the whole song)" if row.get("snapped") == "song"
+           else f" (end from the {row['snapped']})" if row.get("snapped") else "")
         for row in rows) or "nothing"
 
 
