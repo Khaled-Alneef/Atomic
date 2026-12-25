@@ -538,6 +538,8 @@ def _strip_tmdb(videos):
         if video.get("dated_by") == "tmdb":
             video = {k: v for k, v in video.items()
                      if k not in ("dated_by", "firstAired", "released")}
+        if video.get("unconfirmed"):
+            video = {k: v for k, v in video.items() if k != "unconfirmed"}
         out.append(video)
     return out
 
@@ -552,6 +554,49 @@ def _apply_tmdb(videos, rows, dates):
         out.append(video)
     have = {_video_key(video) for video in out}
     return out + [row for row in rows if _video_key(row) not in have]
+
+
+def _undate_unconfirmed(imdb_id, videos, timeout):
+    """`videos` with the date taken off every episode only TMDB dates, when
+    TVmaze carries the show and lists nothing within a day of it. The
+    episode stays, marked `unconfirmed`, and reads as unaired.
+
+    The owner, 25 December 2026, on Black Clover S2E14-26, which TMDB dated
+    weekly from 2 January with nothing announced: "Hide them. Unannounced
+    episodes stay in the list but show no date". Taken off the record and
+    not only off the row, because once that day passed the episode would
+    count as aired: on Home's card, in the bell, in the player's Next.
+
+    TVmaze tells the two apart. On the four of his shows with TMDB dates it
+    had 0 of 13 (Black Clover), 0 of 3 (Family Guy S25E02-04), 5 of 5 (A
+    Will Eternal) and 3 of 3 (Tokyo Revengers). A show it does not carry, or
+    no answer and no list on disk, leaves TMDB's dates as they were."""
+    ours = [v for v in videos
+            if v.get("source") == "tmdb" or v.get("dated_by") == "tmdb"]
+    if not ours:
+        return videos
+    from . import episode_order      # it imports this module
+    guessed = set()
+    for fresh in (False, True):      # a list on disk may predate the news
+        _at, listed = episode_order._tvmaze_list(imdb_id, timeout, fresh=fresh)
+        if not listed:
+            return videos
+        days = {_day_of(row.get("airdate")) for row in listed} - {None}
+        guessed = set()
+        for video in ours:
+            when = _day_of(video.get("firstAired") or video.get("released"))
+            if when and not any(when + timedelta(days=k) in days for k in (-1, 0, 1)):
+                guessed.add(_video_key(video))
+        if not guessed:
+            return videos
+    out = []
+    for video in videos:
+        if _video_key(video) in guessed:
+            video = {k: v for k, v in video.items()
+                     if k not in ("firstAired", "released", "dated_by")}
+            video["unconfirmed"] = True
+        out.append(video)
+    return out
 
 
 def fill_from_tmdb(imdb_id: str, meta, timeout: int = 8, fresh: bool = False):
@@ -592,7 +637,8 @@ def fill_from_tmdb(imdb_id: str, meta, timeout: int = 8, fresh: bool = False):
                           f"from S{first[0]:02d}E{first[1]:02d}")
             except Exception:
                 pass
-        meta["videos"] = _apply_tmdb(videos, rows, dates)
+        meta["videos"] = _undate_unconfirmed(
+            key, _apply_tmdb(videos, rows, dates), timeout)
     except Exception:
         pass
     return meta

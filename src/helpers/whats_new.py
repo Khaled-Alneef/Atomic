@@ -30,6 +30,12 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.54": [
+        "A saved collection stays in the status you choose, such as Plan to "
+        "Watch, even when you have already watched some of its films.",
+        "Episodes nobody has announced yet stay in the list without a date, "
+        "instead of showing a guessed one.",
+    ],
     "3.53": [
         "Release dates of the shows you have saved are checked far more often: "
         "every half hour in the last two days before an episode, and every "

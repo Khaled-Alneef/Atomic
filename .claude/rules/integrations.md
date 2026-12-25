@@ -1853,4 +1853,14 @@ different date redraws.
 - **AniList's hour is the TV slot, not Crunchyroll's.** ScreenRant had E13
   streaming at 15:20 UTC, after a 20-minute shift AniList did not carry.
 - **TMDB dates episodes nobody has announced**: S2E14-26 weekly from 2 January
-  2027, where AniList ends the season at 13. The episode list shows them as given.
+  2027, where AniList ends the season at 13. Hidden the same day at his word:
+  `stremio._undate_unconfirmed` takes the date off an episode only TMDB dates when
+  TVmaze carries the show and lists nothing within a day of it (Black Clover 0 of
+  13, Family Guy S25E02-04 0 of 3, A Will Eternal 5 of 5). Off the record, not only
+  the row, or the episode would count as aired once the day passed.
+
+**A collection's status set by hand holds until another film is watched** (the same
+day: "why cannot I move the collections I am saving to the plan to watch? they are
+stuck"). `saved_status` read films already watched as a reason to leave Plan to
+Watch, so the pick was stored and overridden in the same moment. The count at the
+pick is `status_at` in collections.json.
