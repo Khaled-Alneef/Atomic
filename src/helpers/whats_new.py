@@ -30,6 +30,16 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.55": [
+        "A different show can no longer play in place of the one you picked "
+        "when a source lists it under the wrong title.",
+        "When no subtitle fits what is playing, Atomic now tells you it may be "
+        "the wrong show, so you can try another source.",
+        "Skip Intro starts at the right moment when the places it asks "
+        "disagree. It could come up almost a minute late.",
+        "In anime, Skip Intro now covers the whole song when the video marks "
+        "only part of it.",
+    ],
     "3.54": [
         "A saved collection stays in the status you choose, such as Plan to "
         "Watch, even when you have already watched some of its films.",
