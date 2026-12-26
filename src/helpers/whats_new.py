@@ -30,6 +30,12 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.56": [
+        "Motion smoothing can be turned on and off inside the player: press the "
+        "new Motion Smoothing button next to the speed button. Your choice is "
+        "kept for everything you watch.",
+        "Turning it on while the video is paused keeps the picture on screen.",
+    ],
     "3.55": [
         "A different show can no longer play in place of the one you picked "
         "when a source lists it under the wrong title.",

@@ -165,6 +165,62 @@ def paint_episodes(painter, rect: QRectF, colour=None):
     painter.restore()
 
 
+def paint_motion(painter, rect: QRectF, colour=None):
+    """The player's Motion Smoothing button: a ball, and the places it has
+    just been as two arcs behind it - the pictures in between. The stroke is
+    the waveform's 0.075 of the box, the arcs fainter the older they are."""
+    ink = QColor(colour or theme.TEXT)
+    size = min(rect.width(), rect.height())
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    r = size * 0.28
+    cx, cy = rect.left() + size * 0.70, rect.center().y()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(ink)
+    painter.drawEllipse(QPointF(cx, cy), r, r)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    for back, alpha in ((0.20, 0.85), (0.38, 0.55)):
+        trail = QColor(ink)
+        trail.setAlphaF(ink.alphaF() * alpha)
+        pen = QPen(trail, size * 0.075)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        x = cx - size * back
+        # The left side of the same ball: 180 degrees, 62 either way.
+        painter.drawArc(QRectF(x - r, cy - r, 2 * r, 2 * r),
+                        int((180 - 62) * 16), int(124 * 16))
+    painter.restore()
+
+
+def paint_motion_off(painter, rect: QRectF, colour=None):
+    """The same picture crossed out, as the bell is when it is off. The cut
+    beside the line is cleared, or it is lost over the ball."""
+    ink = QColor(colour or theme.TEXT)
+    size = min(rect.width(), rect.height())
+    dpr = float(painter.device().devicePixelRatioF() or 1.0)
+    px = max(1, int(round(size * dpr)))
+    image = QImage(px, px, QImage.Format.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(dpr)
+    image.fill(Qt.GlobalColor.transparent)
+    side = px / dpr
+    one, two = (QPointF(side * 0.14, side * 0.10),
+                QPointF(side * 0.86, side * 0.90))
+    drawn = QPainter(image)
+    paint_motion(drawn, QRectF(0, 0, side, side), ink)
+    drawn.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    for width, mode in (
+            (0.25, QPainter.CompositionMode.CompositionMode_Clear),
+            (0.085, QPainter.CompositionMode.CompositionMode_SourceOver)):
+        drawn.setCompositionMode(mode)
+        pen = QPen(ink, side * width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        drawn.setPen(pen)
+        drawn.drawLine(one, two)
+    drawn.end()
+    painter.drawImage(QPointF(rect.center().x() - side / 2,
+                              rect.center().y() - side / 2), image)
+
+
 class IconButton(QPushButton):
     """A QPushButton that paints its icon itself, on top of whatever
     ground its stylesheet gives it (hover, pressed)."""
@@ -173,6 +229,11 @@ class IconButton(QPushButton):
         super().__init__("", parent)
         self._paint = paint
         self._icon_px = int(icon_px)
+
+    def set_paint(self, paint):
+        """Another picture on the same button."""
+        self._paint = paint
+        self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)

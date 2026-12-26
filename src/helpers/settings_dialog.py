@@ -1336,7 +1336,8 @@ class SettingsDialog(QDialog):
         # The "Picture" section and its Smooth motion choice are gone: the
         # owner, 21 December 2026, after watching it on his panel - "this is
         # 100% perfect, make this smoothing ALWAYS on and remove the choose
-        # in the settings". helpers/motion.mode() is "on" for everyone.
+        # in the settings". Its On/Off is a button in the player since 26
+        # December 2026 (player._open_motion_panel).
 
         # The "Episode List" block that used to sit here - "Blur episode
         # images" and "Show episode and chapter numbers only" - moved to

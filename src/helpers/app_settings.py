@@ -410,6 +410,23 @@ def set_auto_pick_source(enabled: bool):
     storage.save(SETTINGS_FILE, data)
 
 
+def get_motion_smoothing() -> bool:
+    """Whether the player makes the pictures in between (helpers/motion).
+    On until he turns it off with the player's own button (26 December 2026).
+
+    A key of its own: his settings file still holds "motion_smoothing": false
+    from a feature removed long before this one, and "smooth_motion" from the
+    Settings row removed on 21 December 2026. The first run of this button read
+    the first of them and opened with smoothing off."""
+    return bool(_load().get("in_between_pictures", True))
+
+
+def set_motion_smoothing(enabled: bool):
+    data = _load()
+    data["in_between_pictures"] = bool(enabled)
+    storage.save(SETTINGS_FILE, data)
+
+
 def get_blur_episode_stills() -> bool:
     """Whether the episode rows' stills are drawn blurred (Settings >
     Watching). The owner asked for the option because a still is a
