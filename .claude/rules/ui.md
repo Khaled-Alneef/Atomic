@@ -1614,8 +1614,17 @@ needs:
   warm run then records nothing, so the player says "not compiled yet" for
   good. `py -3.13 src/main.py --motion-warm <scratch dir>` compiles under D3D11:
   a motion.json with gpu_ms (and blur_gpu_ms) is the pass, exit 1 the failure.
-- **Smooth motion is always on, with no Settings row** (21 December 2026, his
-  word after watching it: "100% perfect, make this smoothing ALWAYS on").
+- **Smooth motion is on by default, and its switch is in the player** (26
+  December 2026: "make the smoothing in the app can be toggled on and off, from
+  inside the player"): `player._open_motion_panel`, the button beside the speed,
+  crossed out when off, kept for every title as `in_between_pictures`. His
+  settings file still holds `motion_smoothing: false` from a feature removed long
+  before, so a new setting's name is checked against his file first. There is no
+  Settings row (his word of 21 December 2026).
+- **Switched on while paused, the picture went black**: the shader shows the
+  earlier of its two frames and had none. The first frame is kept as both now,
+  and `am_run` (`motion.step_option(begins=)`) starts it afresh each time, since
+  mpv keeps a shader's pictures between uses. Test a player switch paused too.
   The site he compared against (yummyani, Kodik) was measured through Edge's
   requestVideoFrameCallback: plain 23.974fps at 1280x720, every frame 41.7ms,
   nothing blended, only softer than his file (his frame blurred 1.4px matched

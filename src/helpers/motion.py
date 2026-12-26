@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 18
+VERSION = 19
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -817,6 +817,10 @@ def build(W, H, step, reach=(8, 5)):
 //!TYPE DYNAMIC float
 {step:.8f}
 
+//!PARAM am_run
+//!TYPE DYNAMIC float
+1.0
+
 //!TEXTURE F0
 //!SIZE {W} {H}
 //!FORMAT rgba16f
@@ -880,6 +884,7 @@ def build(W, H, step, reach=(8, 5)):
 //!VAR uint csum
 //!VAR uint ccnt
 //!VAR uint seen
+//!VAR float began
 //!STORAGE
 
 """
@@ -905,7 +910,10 @@ def build(W, H, step, reach=(8, 5)):
     # file's timestamps are whole milliseconds): the end of one pair of frames
     # and the start of the next are the same picture, so there is a refresh to
     # give. Started again at each frame, 34 steps in 231 were doubled or lost.
+    # am_run is another number each time it is switched on (step_option): what
+    # is held from before belongs to another moment, or another film.
     p("where between the two",["NIL","CAM","ST"],1,1,"NIL2",1,f"""void hook(){{
+  if(am_run!=began){{ began=am_run; seen=0u; phase=0.0; }}
   float st=am_step; phase+=st; isnew=0u;
   if(diffcnt>2u || seen==0u){{ isnew=1u; phase=clamp(phase-1.0,0.0,1.5*st); if(phase>st) phase=max(st,phase-0.1*st); }}
   else if(phase>1.0+1.5*st){{ isnew=1u; phase-=1.0; }}
@@ -913,10 +921,14 @@ def build(W, H, step, reach=(8, 5)):
   diffcnt=0u; if(isnew==1u){{ cur=1u-cur; csum=0u; ccnt=0u; }}
   seen=min(seen+isnew,9u);
   imageStore(out_image,ivec2(0),vec4(0.0)); }}""","1 1")
+    # **The first frame is kept as both of the pair.** The earlier one is what
+    # is shown, and with nothing in it the picture was black: 1/24s of it while
+    # playing, but switched on while paused it stayed (26 December 2026, found
+    # on the first frozen run of the player's button).
     p("keep it",["NIL2","F0","F1","ST"],(W+7)//8,(H+7)//8,"NIL3",1,GRAB+f"""void hook(){{
   if(isnew==0u) return; ivec2 i=ivec2(gl_GlobalInvocationID.xy); if(i.x>=int(am_w)||i.y>=int(am_h)) return;
   vec3 c=grab(i); vec4 v=vec4(c,dot(c,vec3(0.299,0.587,0.114)));
-  if(cur==0u) imageStore(F0,i,v); else imageStore(F1,i,v); }}""","1 1 8 8")
+  if(cur==0u||seen==1u) imageStore(F0,i,v); if(cur==1u||seen==1u) imageStore(F1,i,v); }}""","1 1 8 8")
     p("half",["NIL3","F0","F1","ST"],W2,H2,"L1",2,LOAD+"""void hook(){ ivec2 o=ivec2(gl_GlobalInvocationID.xy),i=o*2; vec2 s=vec2(0.0);
   for(int y=0;y<2;y++)for(int x=0;x<2;x++) s+=vec2(fr(1u-cur,i+ivec2(x,y)).a,fr(cur,i+ivec2(x,y)).a);
   imageStore(out_image,o,vec4(s*0.25,0.0,0.0)); }""")
@@ -1035,25 +1047,21 @@ def _keep(record):
 
 
 def mode() -> str:
-    """"on" (pictures in between) for everyone, "off" only for a test run
-    with ATOMIC_NO_MOTION=1.
+    """"on" (pictures in between) or "off", as the player's Motion Smoothing
+    button was left; "off" for a test run with ATOMIC_NO_MOTION=1.
 
-    **Always on, with no choice** (21 December 2026): the owner, after
-    watching it on his own panel - "this is 100% perfect, make this
-    smoothing ALWAYS on and remove the choose in the settings". The
-    Settings row (On / Motion blur / Off) is gone, and a "smooth_motion"
-    value already in a settings file is no longer read. Motion blur, the
-    third choice built that evening (the film's own frames smeared along
-    the camera), went with it at his word: "if it is 100% not used then
-    remove it"."""
+    The choice is back, in the player (26 December 2026): "make the smoothing
+    in the app can be toggled on and off, from inside the player". From 21
+    December it had been on for everyone, and the Settings row (On / Motion
+    blur / Off) stays gone, as does Motion blur."""
     if os.environ.get("ATOMIC_NO_MOTION") == "1":
         return "off"
-    return "on"
+    from . import app_settings
+    return "on" if app_settings.get_motion_smoothing() else "off"
 
 
 def enabled() -> bool:
     return mode() != "off"
-
 
 
 def ready() -> bool:
@@ -1121,6 +1129,12 @@ def too_slow(size, display_fps):
     _lost_at = min(_lost_at, size[0] * size[1] * display_fps)
 
 
+def try_again():
+    """Forget the frames it lost: he has just pressed On."""
+    global _lost_at
+    _lost_at = float("inf")
+
+
 def shader_file(size, step) -> str:
     """The shader on disk for this size. The step is only its first value;
     `step_option` moves it while it runs."""
@@ -1135,8 +1149,16 @@ def shader_file(size, step) -> str:
     return str(path)
 
 
-def step_option(step) -> str:
-    return f"am_step={step:.8f}"
+_runs = 0
+
+
+def step_option(step, begins=False) -> str:
+    """The shader's settings while it runs. `begins` when it is being switched
+    on: mpv keeps a shader's pictures for the next time the same file is used,
+    in this film or another."""
+    global _runs
+    _runs += bool(begins)
+    return f"am_step={step:.8f},am_run={_runs + 1}.0"
 
 
 _warming = threading.Lock()
@@ -1144,8 +1166,12 @@ _warming = threading.Lock()
 
 def warm(on_done=None):
     """Compile and time the shader in a second copy of the app, once per
-    version and machine. Returns at once."""
-    if sys.platform != "win32" or not enabled() or ready():
+    version and machine. Returns at once.
+
+    Switched off as well: pressing On in the player has to start it there and
+    then, not after a compile."""
+    if (sys.platform != "win32" or os.environ.get("ATOMIC_NO_MOTION") == "1"
+            or ready()):
         return
     if not _warming.acquire(blocking=False):
         return

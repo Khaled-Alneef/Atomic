@@ -5075,6 +5075,16 @@ class PlayerPage(GlassPage):
         self.speed_btn.clicked.connect(self._open_speed_panel)
         row.addWidget(self.speed_btn)
 
+        # Motion Smoothing, On or Off (helpers/motion) - the owner, 26
+        # December 2026: "make the smoothing in the app can be toggled on
+        # and off, from inside the player, add an icon button for it".
+        # Beside the speed: the two that change how the picture moves.
+        self.motion_btn = _drawn_button(drawn_icons.paint_motion,
+                                        "Motion Smoothing")
+        self.motion_btn.clicked.connect(self._open_motion_panel)
+        self._show_motion_button()
+        row.addWidget(self.motion_btn)
+
         # **Between the speed button and Subtitles**, at the owner's ask,
         # 28 August 2026. Same action the R key has had since that
         # morning (see reload_source): play this episode again from the
@@ -10028,6 +10038,51 @@ class PlayerPage(GlassPage):
         panel.finish()
         self._show_panel(panel)
 
+    def _open_motion_panel(self):
+        """Motion Smoothing: ON and OFF side by side, as he drew it."""
+        panel = self._new_panel("Motion Smoothing", "motion")
+        if panel is None:
+            return          # the same button closed it
+        # Two buttons and a title: under the usual floor and narrower, or a
+        # third of the box is empty.
+        panel.least_height = 0
+        panel.panel_width = 320
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        panel.motion_choices = []
+        for text, wanted in (("ON", True), ("OFF", False)):
+            choice = QPushButton(text)
+            choice.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            choice.setStyleSheet(
+                _tab_style(motion.enabled() == wanted, padding="9px 8px"))
+            use_hover_cursor(choice)
+            choice.clicked.connect(
+                lambda checked=False, on=wanted: self._set_motion(on))
+            panel.motion_choices.append((choice, wanted))
+            row.addWidget(choice, 1)
+        panel.body_layout.addLayout(row)
+        panel.finish()
+        self._show_panel(panel)
+
+    def _set_motion(self, on):
+        """Kept for every title, and applied to the picture on screen now."""
+        app_settings.set_motion_smoothing(on)
+        if on:
+            motion.try_again()
+            motion.warm()       # nothing to do once it has been compiled
+        self._fit_motion()
+        self._show_motion_button()
+        panel = self._panel
+        if panel is not None and getattr(panel, "kind", "") == "motion":
+            for choice, wanted in panel.motion_choices:
+                choice.setStyleSheet(_tab_style(on == wanted, padding="9px 8px"))
+
+    def _show_motion_button(self):
+        on = motion.enabled()
+        self.motion_btn.set_paint(drawn_icons.paint_motion if on
+                                  else drawn_icons.paint_motion_off)
+        self.motion_btn.setToolTip(f"Motion Smoothing: {'On' if on else 'Off'}")
+
     def _leave_playback(self, message):
         """Everything leaving the current episode owes, in the order the
         owner sees it: the startup frame up *instantly*, the outgoing
@@ -10935,7 +10990,7 @@ class PlayerPage(GlassPage):
                 self.handle.command_async("vf", "remove", f"@{moving_text.LABEL}")
                 self._scroll_frames = False
             self.handle["glsl-shader-opts"] = motion.step_option(
-                plan["step"])
+                plan["step"], begins=not was)
             if not was or was["size"] != plan["size"]:
                 self.handle["glsl-shaders"] = motion.shader_file(
                     plan["size"], plan["step"])
@@ -10971,7 +11026,7 @@ class PlayerPage(GlassPage):
         self._motion = None
         self._motion_watch.stop()
         self.handle.command_async("vf", "remove", f"@{motion.LABEL}")
-        self.handle["glsl-shaders"] = ""
+        self.handle.command_async("change-list", "glsl-shaders", "clr", "")
 
     def _watch_motion(self):
         """Leave it when the GPU cannot keep up after all (a game open beside
@@ -15448,7 +15503,7 @@ class PlayerPage(GlassPage):
             # floor resets when a panel of a different kind opens, and
             # the cap and the scrolling are unchanged.
             floor = getattr(self._panel, "grown_height", 0)
-            height = max(150, floor,
+            height = max(getattr(self._panel, "least_height", 150), floor,
                          min(PANEL_MAX_HEIGHT, wanted,
                              rect.height() - CONTROLS_HEIGHT - 80))
             height = min(height, rect.height() - CONTROLS_HEIGHT - 80)
