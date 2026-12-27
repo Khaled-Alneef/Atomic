@@ -1441,6 +1441,29 @@ def refused(url) -> bool:
     return bool(until) and time.time() < until
 
 
+# A wait this short is a per-minute throttle (SubSource's 60 a minute), over
+# before anybody has read about it, not a limit that is used up.
+_LIMIT_WORTH_SAYING_S = 120
+
+
+def limit_message(entry) -> str:
+    """What to tell the viewer when this row's site is out of downloads, or
+    "" when that is not why it failed.
+
+    **The owner, 27 December 2026**: "why is the subtitles not working?" -
+    SubDL had answered 429 to every row until 3:00 AM, and the player said
+    only "That Subtitle Could Not Be Downloaded"."""
+    until = _REFUSED_UNTIL.get(_host((entry or {}).get("url")), 0)
+    if until - time.time() < _LIMIT_WORTH_SAYING_S:
+        return ""
+    name = str(entry.get("source") or "This Site")
+    limit = "Daily Limit" if name == "SubDL" else "Download Limit"
+    # To the nearest whole minute: the reset is midnight UTC, and a second
+    # lost on the way must not read as 2:59.
+    back = time.strftime("%I:%M %p", time.localtime(round(until / 60) * 60))
+    return f"{name}'s {limit} Is Reached, Try Again After {back.lstrip('0')}"
+
+
 def _note_refusal(url, error):
     host = _host(url)
     try:

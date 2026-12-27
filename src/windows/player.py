@@ -6833,7 +6833,9 @@ class PlayerPage(GlassPage):
                     result, net.deadline_in(SUBTITLE_BUDGET_S))
             if not text:
                 _say_sub_failure(result, "nothing came back from the download")
-                self._work.failed.emit("That Subtitle Could Not Be Downloaded", run)
+                self._work.failed.emit(
+                    subtitles_module.limit_message(result)
+                    or "That Subtitle Could Not Be Downloaded", run)
                 return
             fmt = result.get("format") or "srt"
             # The same name the row carried (see _name_subtitles), so
@@ -8120,6 +8122,12 @@ class PlayerPage(GlassPage):
             self._auto_apply_subtitle()
             if self._sub_auto_done:
                 return      # a replacement is loading; its toast owns the box
+            # Nothing left to try. A site out of downloads is the reason
+            # worth giving, whichever row happened to fail last.
+            message = next(filter(None, (
+                subtitles_module.limit_message(row)
+                for row in (self._subtitles or [])
+                if row.get("url") in self._sub_auto_failed)), message)
         # A subtitle pick's sticky toast is the one box the user is
         # already watching, so a failure goes *into* it rather than
         # beside it - otherwise "Loading Subtitle..." sits there for its
