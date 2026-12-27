@@ -752,6 +752,99 @@ def whole_opening(row, crowd, tracks):
     return dict(row, start=first, end=end, snapped="song")
 
 
+# **A release's chapters can all sit late by the same amount** (27 December
+# 2026, his "the time is also seems incorrect"). EMBER's Mission: Yozakura
+# Family: S01E11's 'Intro' says 78.0-168.0, and by its frames the song runs
+# 75.0-165.0. Its button came up 3s late and landed 3s into the story. A
+# chapter is put where a scene cuts, and an encoder puts a keyframe there, so
+# the file's own index says it: of 5-6 marks, 0-1 lie on a keyframe as written
+# and 4-5 do 2.96s (one episode 3.04s) earlier, no other shift passing 2.
+# DKB's S01E08, Anitsu's S01E11 and four A-Rank Party files have them right as
+# written, and are left alone.
+SHIFT_REACH_S = 5.0
+SHIFT_STEP_S = 0.02
+SHIFT_HIT_S = 0.06
+SHIFT_MIN_HITS = 4
+SHIFT_MIN_SHARE = 0.6
+SHIFT_LEAD = 2          # over the marks as written, and over any other shift
+
+
+def chapter_shift(starts, keyframes) -> float:
+    """Seconds to add to a file's chapter marks to put them on its scene
+    cuts; 0.0 unless the index is clear about it. A release with keyframes at
+    a fixed spacing answers for several shifts alike, so it says nothing."""
+    from bisect import bisect_left
+    marks = [float(t) for t in starts if float(t) > 1.0]
+    keys = sorted(float(k) for k in keyframes or [])
+    if len(marks) < SHIFT_MIN_HITS or not keys:
+        return 0.0
+
+    def hits(shift):
+        count = 0
+        for mark in marks:
+            at = bisect_left(keys, mark + shift - SHIFT_HIT_S)
+            count += at < len(keys) and keys[at] <= mark + shift + SHIFT_HIT_S
+        return count
+
+    steps = int(round(SHIFT_REACH_S / SHIFT_STEP_S))
+    scored = [(hits(i * SHIFT_STEP_S), i * SHIFT_STEP_S)
+              for i in range(-steps, steps + 1)]
+    best = max(count for count, _s in scored)
+    top = [shift for count, shift in scored if count == best]
+    middle = top[len(top) // 2]
+    others = max((count for count, shift in scored
+                  if abs(shift - middle) > 0.3), default=0)
+    if (best < max(SHIFT_MIN_HITS, SHIFT_MIN_SHARE * len(marks))
+            or best - max(hits(0.0), others) < SHIFT_LEAD):
+        return 0.0
+    return round(middle, 2)
+
+
+# **An opening filed over the story** (27 December 2026, his Black Clover
+# S02E13). TheIntroDB, the only source that had it, says 144.0-228.2: fifteen
+# spoken lines. The song runs 0:00-1:30, where the file's tracks hold nothing
+# but the logo and the episode's title card. Moved only when both halves are
+# there: talk where it is filed and one song's length of quiet at the start.
+# Lyrics read as talk too, and a file subtitling its song has no such quiet.
+SPOKEN_LINES = 6
+SPOKEN_SHARE = 0.25
+CARD_LINES = 3
+CARD_SHARE = 0.15
+
+
+def misfiled_opening(row, tracks):
+    """`row` moved to the file's first 90 seconds, or `row` as it is."""
+    if (row.get("type") != OPENING or row.get("source") == "chapters"
+            or len(row.get("sources") or []) >= 2 or not any(tracks.values())):
+        return row
+    start, end = float(row["start"]), float(row["end"])
+    if start < WHOLE_OPENING_S:
+        return row
+
+    def talk(a, b):
+        """(lines, share of the time) of the middle track."""
+        counts, covers = [], []
+        for lines in tracks.values():
+            inside = sorted((max(s, a), min(e, b)) for s, e in lines
+                            if s < b and e > a)
+            covered, reach = 0.0, a
+            for s, e in inside:
+                covered += max(0.0, e - max(s, reach))
+                reach = max(reach, e)
+            counts.append(len(inside))
+            covers.append(covered / (b - a))
+        middle = len(counts) // 2
+        return sorted(counts)[middle], sorted(covers)[middle]
+
+    lines, share = talk(start, end)
+    if lines < SPOKEN_LINES or share < SPOKEN_SHARE:
+        return row
+    lines, share = talk(0.0, WHOLE_OPENING_S)
+    if lines > CARD_LINES or share > CARD_SHARE:
+        return row
+    return dict(row, start=0.0, end=WHOLE_OPENING_S, snapped="quiet start")
+
+
 def _opening_length(source, imdb, season, episode, timeout):
     """One source's opening length for an episode, or None. Kept for the
     session, failures excepted: the next episode asks about the same ones."""
@@ -831,7 +924,10 @@ def describe(rows) -> str:
     return ", ".join(
         f"{row['type']} {float(row['start']):.1f}-{float(row['end']):.1f}"
         f" [{','.join(row.get('sources') or [row.get('source') or '?'])}]"
+        + (f" (moved {row['shifted']:+.2f}s onto the scene cuts)"
+           if row.get("shifted") else "")
         + (" (widened to the whole song)" if row.get("snapped") == "song"
+           else " (was filed over talk)" if row.get("snapped") == "quiet start"
            else f" (end from the {row['snapped']})" if row.get("snapped") else "")
         for row in rows) or "nothing"
 

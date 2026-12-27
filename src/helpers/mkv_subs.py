@@ -215,6 +215,7 @@ _SEEK_ID = 0x53AB
 _SEEK_POSITION = 0x53AC
 _CUES = 0x1C53BB6B
 _CUE_POINT = 0xBB
+_VIDEO_TRACK = 1
 _CUE_TIME = 0xB3
 _CUE_TRACK_POSITIONS = 0xB7
 _CUE_TRACK = 0xF7
@@ -369,6 +370,34 @@ def cue_lines(path, numbers=None, budget_s=4.0):
         return {track: sorted(lines.items()) for track, lines in found.items()}
     except Exception:
         return {}
+    finally:
+        _close(stream, path)
+
+
+def video_keyframes(path, budget_s=4.0):
+    """The picture track's keyframe times, off the same index as cue_lines.
+    Empty when the file has none, or has not got it on disk yet."""
+    stream = None
+    try:
+        stream, start, end = _open(path)
+        if stream is None:
+            return []
+        deadline = time.monotonic() + float(budget_s)
+        number = None
+        for element, size, offset in _walk(stream, end, deadline):
+            if element == _CLUSTER:
+                break
+            if element == _TRACKS:
+                number = next((t["number"] for t in
+                               _tracks_from(stream, offset + size, deadline)
+                               if t["type"] == _VIDEO_TRACK), None)
+                break
+        if number is None:
+            return []
+        return [when for when, _end in
+                cue_lines(stream, [number], budget_s).get(number, [])]
+    except Exception:
+        return []
     finally:
         _close(stream, path)
 

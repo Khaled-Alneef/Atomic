@@ -644,6 +644,23 @@ def _read_reference_lines(media_path, finished=False):
             pass
 
 
+def keyframes(media_path):
+    """The picture's keyframe times from the file's own index, or []."""
+    source = _source(media_path)
+    if source is None:
+        return []
+    try:
+        return mkv_subs.video_keyframes(source)
+    except Exception:
+        return []
+    finally:
+        _log_cost(media_path, source)
+        try:
+            source.close()
+        except Exception:
+            pass
+
+
 def is_remote(media_path) -> bool:
     return remote_file.is_remote(media_path)
 

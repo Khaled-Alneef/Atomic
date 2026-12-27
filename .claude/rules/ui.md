@@ -1614,6 +1614,18 @@ needs:
   warm run then records nothing, so the player says "not compiled yet" for
   good. `py -3.13 src/main.py --motion-warm <scratch dir>` compiles under D3D11:
   a motion.json with gpu_ms (and blur_gpu_ms) is the pass, exit 1 the failure.
+- **A stroke along the camera's way is never found by its edges** (27 December
+  2026, Yozakura S01E08 3:33: a printed building name broken over a tilt). It
+  looks the same moving or still, so the shader follows the words' ink (black or
+  white, learnt from the edges it did find) along each stroke: 71.5 -> 1.1
+  damaged pixels a picture (motion.INK_*). To test a theory like it, hand the
+  shader the right answer first: with every ink pixel given, the damage was 0.
+  That number counted solid ink only and passed a build with white flecks along
+  the frame's lines (his next picture): count what is brighter or darker than
+  the film ever is there, edges included, and read the worst picture, not the mean.
+  D3D also refuses a vector written to by a loop's index; use an array.
+  Made-up test shots must move by whole pixels in gbrp: a yuv420 crop jerks 8/10.
+  A gliding dark stripe is rightly darker than either frame, which is not damage.
 - **Smooth motion is on by default, and its switch is in the player** (26
   December 2026: "make the smoothing in the app can be toggled on and off, from
   inside the player"): `player._open_motion_panel`, the button beside the speed,

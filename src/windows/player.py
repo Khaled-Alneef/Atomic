@@ -465,6 +465,19 @@ _CHAPTER_ENDING = ("ending", "ed", "outro", "credits", "closing")
 # skip recap while it was not a recap". The general rule this keeps
 # proving: only words that mean *previously-seen footage* belong here.
 _CHAPTER_RECAP = ("recap", "previously")
+# "Post-Credits Scene" is story, whatever word it holds: Yozakura S01E11's
+# (22:24-24:03) was offering "Next Episode" over the scene (27 December 2026).
+_CHAPTER_BESIDE = ("post", "mid", "pre", "after", "before", "scene")
+
+
+def _chapter_words(title) -> set:
+    """The words a chapter's title is judged by."""
+    words = set(re.findall(r"[a-z]+", str(title or "").lower()))
+    if "credits" in words and words & set(_CHAPTER_BESIDE):
+        words.discard("credits")
+    return words
+
+
 # A chapter marker is only believed as an opening if it starts within
 # this much of the episode - a "Part 2" chapter at 15 minutes is not an
 # opening however it is named. Measured 22 August 2026 over 18 real
@@ -2700,6 +2713,7 @@ class _WorkBridge(QObject):
     # file's own chapters need no thread and never come through here.
     skips_ready = Signal(object, int)       # list, run
     opening_widened = Signal(object, object, int)   # old row, new row, run
+    chapters_shifted = Signal(float, int)           # seconds, run
     sub_file_ready = Signal(str, str, int)  # path, label, run
     logo_ready = Signal(str, int)           # local png path, run
     # Cinemeta's real episode list for this title. No run: it belongs to
@@ -4352,6 +4366,7 @@ class PlayerPage(GlassPage):
         self._work.subs_ready.connect(self._on_subtitles)
         self._work.skips_ready.connect(self._on_skips)
         self._work.opening_widened.connect(self._on_opening_widened)
+        self._work.chapters_shifted.connect(self._on_chapters_shifted)
         self._work.sub_file_ready.connect(self._on_subtitle_file)
         self._work.logo_ready.connect(self._on_logo)
         self._work.meta_ready.connect(self._on_meta)
@@ -10505,6 +10520,7 @@ class PlayerPage(GlassPage):
                 self._skips_asked = True
                 self._skips = self._skips_from_chapters()
                 self._refresh_skip_button()
+                self._check_chapter_times()
                 self._load_skip_times()
         elif name == "demuxer-cache-time" and value is not None:
             # Kept on the page as well as drawn: it is what tells a seek
@@ -14705,7 +14721,7 @@ class PlayerPage(GlassPage):
         # _on_skips refuses a lone crowd interval that sits inside one.
         named = []
         for index, chapter in enumerate(chapters):
-            words = set(re.findall(r"[a-z]+", str(chapter.get("title") or "").lower()))
+            words = _chapter_words(chapter.get("title"))
             start = float(chapter.get("time") or 0.0)
             end = (float(chapters[index + 1].get("time") or 0.0)
                    if index + 1 < len(chapters) else float(self._duration or 0.0))
@@ -14714,6 +14730,7 @@ class PlayerPage(GlassPage):
         self._story_chapters = ([(start, end) for section, start, end in named
                                  if not section and end > start]
                                 if any(section for section, _s, _e in named) else [])
+        self._chapter_starts = [start for _n, start, _e in named]
         # What an opening's end may be read off - skiptimes.snap_to_chapters.
         self._chapter_spans = [(start, end) for _n, start, end in named
                                if (start, end) not in self._story_chapters]
@@ -14721,7 +14738,7 @@ class PlayerPage(GlassPage):
             title = str(chapter.get("title") or "").strip().lower()
             if not title:
                 continue
-            words = set(re.findall(r"[a-z]+", title))
+            words = _chapter_words(title)
             if words & set(_CHAPTER_OPENING):
                 kind = skiptimes.OPENING
             elif words & set(_CHAPTER_ENDING):
@@ -14983,7 +15000,10 @@ class PlayerPage(GlassPage):
     def _widen_short_opening(self, crowd):
         """An anime's short opening checked against the file's own subtitle
         lines, off the UI thread - skiptimes.whole_opening has the why."""
-        row = next((r for r in self._skips if skiptimes.short_opening(r)), None)
+        row = next((r for r in self._skips if skiptimes.short_opening(r)
+                    or (r.get("type") == skiptimes.OPENING
+                        and r.get("source") != "chapters"
+                        and len(r.get("sources") or []) < 2)), None)
         if row is None or sub_sync is None:
             return
         entry = self.entry or {}
@@ -15010,8 +15030,14 @@ class PlayerPage(GlassPage):
                     time.sleep(self.SUB_SYNC_POLL_S)
                     if self._closing or run != self._run:
                         return
-                wide = skiptimes.whole_opening(row, crowd, lines)
+                wide = skiptimes.misfiled_opening(row, lines)
                 if wide is row:
+                    wide = skiptimes.whole_opening(row, crowd, lines)
+                if wide is row and not skiptimes.short_opening(row):
+                    logs.info("opening kept where it was filed: "
+                              + skiptimes.describe([row])
+                              + ("" if lines else " (no subtitle lines to check)"))
+                elif wide is row:
                     logs.info("short opening kept: " + skiptimes.describe([row])
                               + ("" if lines else " (no subtitle lines to check)"))
                 elif not self._closing and run == self._run:
@@ -15020,6 +15046,49 @@ class PlayerPage(GlassPage):
                 logs.exception("short opening: the check failed")
 
         self._spawn(worker)
+
+    def _check_chapter_times(self):
+        """The release's marks held against its own scene cuts, off the UI
+        thread - skiptimes.chapter_shift has the why."""
+        starts = list(getattr(self, "_chapter_starts", None) or [])
+        media = self._sync_media()
+        if not self._skips or not media or sub_sync is None:
+            return
+        playing = str(getattr(self, "_playing_path", "") or "")
+        finished = bool(playing) and "://" not in playing
+        run = self._run
+
+        def worker():
+            try:
+                stop = time.monotonic() + self.OPENING_LINES_WAIT_S
+                while True:
+                    keys = sub_sync.keyframes(media)
+                    if keys or finished or sub_sync.is_remote(media) \
+                            or time.monotonic() >= stop:
+                        break
+                    time.sleep(self.SUB_SYNC_POLL_S)
+                    if self._closing or run != self._run:
+                        return
+                shift = skiptimes.chapter_shift(starts, keys)
+                logs.info(f"chapter times: {len(starts)} marks against "
+                          f"{len(keys)} keyframes, moved {shift:+.2f}s")
+                if shift and not self._closing and run == self._run:
+                    self._work.chapters_shifted.emit(shift, run)
+            except Exception:
+                logs.exception("chapter times: the check failed")
+
+        self._spawn(worker)
+
+    def _on_chapters_shifted(self, shift, run):
+        if self._closing or run != self._run:
+            return
+        self._skips = [
+            dict(row, start=max(0.0, float(row["start"]) + shift),
+                 end=float(row["end"]) + shift, shifted=shift)
+            if row.get("source") == "chapters" and not row.get("shifted") else row
+            for row in self._skips]
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
+        self._refresh_skip_button()
 
     def _on_opening_widened(self, row, wide, run):
         if self._closing or run != self._run or row not in self._skips:

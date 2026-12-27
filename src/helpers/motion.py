@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 19
+VERSION = 20
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -271,6 +271,49 @@ WORDS_LEARN = 90
 WORDS_COME = 5
 WORDS_NEW = (0.01, 0.03)
 WORDS_STAY = (0.75, 0.12)
+# **The ink of printed words** (27 December 2026, Mission: Yozakura Family S01E08
+# 3:33, DKB, "fix the smoothing issue here!": a building's name in a black frame over
+# a tilt of 9px a frame, its corner broken off and scraps of it on the wall). A
+# stroke along the camera's way is the same in both frames whether it moved or not,
+# so only its ends were ever found; the rest of it was kept as background and
+# carried with the building. Given every pixel of the ink, the damage was gone (66
+# pixels of the sign lost a picture, 167 at worst -> 0), so the ink is found: when
+# INK_MOST of the still edges in the band have black (all of it under INK_DARK),
+# white (over INK_BRIGHT) or a vivid colour (INK_VIVID) in them, that is what the words are printed in, and what is
+# of that ink, unchanged, a stroke (it ends within INK_THICK px both ways, along,
+# across or on a diagonal, which is what a frame's corner has; a dark wall does not) and joined within INK_REACH px to
+# ink held before or to a still edge is the words' too. Held once, it stays while it does not change, so a long stroke
+# fills in over a few frames. Over the shot: 71.5 -> 1.1 pixels lost a picture and
+# dark scraps 29 -> 1.5; black words printed over a made-up tilt 1,356 -> 0.9. A picture
+# with no such words is the same to the pixel.
+# His second picture the same day ("still the issue is there"): white flecks along the
+# frame's thin lines, which a count of solid ink alone had missed. Counted at the edges,
+# 239 a picture before any of this, 9.7 after the above (168 at worst), 0.0 now (2 at
+# worst). Two causes. The edges with black in them fell from 72 to 69 in 100 as a bright
+# window went by, under an INK_MOST of 0.7, and the ink was forgotten for ten frames: it
+# is half now for black (0.3 took dark cloth for ink), and a colour once learnt is kept while the words are up. And ink over
+# something as dark was let go as no different from it ("behind the words").
+# The rest, the same evening ("fix all issues and test them"), on made-up shots of
+# words over level pans, tilts, dark cloth and an uneven camera. Damaged pixels of the
+# letters a picture, 3.56 -> now: black over level pans 869 -> 26, 1,346 -> 17 and
+# 714 -> 0, white 411 -> 0 and 654 -> 0.2, black over dark cloth 1,165 -> 0. Four things:
+# * over a busy pan the words were too small a part of the band to be seen at all; they
+#   are now, by INK_EDGES still edges of which INK_SURE share one ink ("the camera");
+# * what changed while the words are up is no letter for ten frames ("for the next
+#   frame"), which stops dark cloth joining black letters as it passes them;
+# * ink spreads from ink held before only beside something INK_CLEAR away from it;
+# * a camera uneven by a third of its speed restarted the learning for ever.
+# Not answered: a shot that opens on words shows the film's own steps for its first 8-11
+# frames, while what is behind them is learnt.
+INK_DARK = 0.12
+INK_BRIGHT = 0.85
+INK_MOST = (0.5, 0.3, 0.3)
+INK_VIVID = 0.6
+INK_CLEAR = 0.08
+INK_THICK = 24
+INK_EDGES = 500
+INK_SURE = 0.75
+INK_REACH = 24
 # Film, anime and television. 50 and 60 a second already move.
 MAX_SOURCE_FPS = 31.0
 # A screen under this many refreshes a source frame has little to show.
@@ -341,6 +384,12 @@ _CAM = """//!BUFFER CAM
 //!VAR uint y0
 //!VAR uint x1
 //!VAR uint y1
+//!VAR uint edges
+//!VAR uint darks
+//!VAR uint brights
+//!VAR uint vivids
+//!VAR uint inks
+//!VAR uint inked
 //!STORAGE
 
 """
@@ -433,7 +482,7 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
   part[me*5u]=a.x; part[me*5u+1u]=a.y; part[me*5u+2u]=h; part[me*5u+3u]=a.z; part[me*5u+4u]=a.w;
   barrier(); if(me<5u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*5u+me]; all_[me]=t; }
   barrier(); bool now_= ( all_[3]>4.0&&all_[4]<WORDS_REST_N*all_[3]&&all_[2]>WORDS_MOST_N*all_[1]&&all_[1]>0.2*all_[0]);
-  low=low||now_; for(int i=0;i<12;i++){ float b=now_?float(band>>i&1u):0.0; seen_[i]*=1.0-b; w[i]*=1.0-b; sl[i]=max(sl[i],b); }
+  low=low||now_||(inked>1u&&all_[3]>4.0&&all_[4]<WORDS_REST_N*all_[3]); for(int i=0;i<12;i++){ float b=now_?float(band>>i&1u):0.0; seen_[i]*=1.0-b; w[i]*=1.0-b; sl[i]=max(sl[i],b); }
   barrier(); }
   float wide=1e6;
   for(int k=0;k<11;k++){
@@ -538,7 +587,7 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     // enough and the carry is whole at once; anything less sure still waits.
     bool sure= want>0.99&&gap_<0.5+0.03*moved;
     bool stay= cut&&wordy>0u&&stays==1u; knew= stay?4u:(cut?0u:(knew>0u?knew-1u:0u)); clean= cand&&wordy==0u&&maybe==0u?1u:0u; maybe= cand&&(clean>0u||maybe>0u)?maybe+1u:0u; fades= cut?0u:fades; cnew=0u; chere=0u; calong=0u; good_=good; carry_=carry; young= cut||(fades==0u&&maybe==0u)?0u:(clean>0u?10u:(young>0u?young-1u:0u));
-    words= cut||!low?0u:(gap_<0.5+0.03*moved?min(words+1u,99u):1u); wordy= cut&&!stay?0u:(low||fade||stay?12u:(wordy>0u?wordy-1u:0u)); kept= wordy>0u?min(kept+1u,99u):0u; bool wait= low&&knew==0u&&carry<=0.0&&float(words)<clamp(WORDS_LEARN_N/max(moved,1.0),3.0,8.0);
+    words= cut||!low?0u:(gap_<0.5+0.35*moved?min(words+1u,99u):1u); wordy= cut&&!stay?0u:(low||fade||stay?12u:(wordy>0u?wordy-1u:0u)); kept= wordy>0u?min(kept+1u,99u):0u; bool wait= low&&knew==0u&&carry<=0.0&&float(words)<clamp(WORDS_LEARN_N/max(moved,1.0),3.0,8.0);
     if(cut){ good=12u; want=0.0; } else good= want>0.0?min(good+(sure?SURE_STEP_N:1u),12u):0u;
     // Under half a pixel a frame there is nothing to see, and a still shot is
     // left perfectly still.
@@ -703,12 +752,30 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
     # Valley S05E06 7:18) and a shirt (S06E01 7:14), which are no titles at all:
     # they have no STAY_MANY edges, and a thing drifting any way but the camera's
     # says so now (`drifts`; it was counted only under half the camera's speed).
-    p("the still thing",["SS","SV","STL","STP","ST"],(W+7)//8,(H+7)//8,"NIL7",1,f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
+    p("the still thing",["SS","SV","STL","STP","F0","F1","CAM","ST"],(W+7)//8,(H+7)//8,"NIL7",1,LOAD+f"""bool was(ivec2 q){{ ivec2 m=imageSize(STP)-1; float b=0.0; for(int j=0;j<9;j++) b=max(b,imageLoad(STP,clamp(q+ivec2(j%3-1,j/3-1),ivec2(0),m)).r); return b>0.5; }}
+float lo_(vec3 v){{ return min(v.r,min(v.g,v.b)); }}
+float hi_(vec3 v){{ return max(v.r,max(v.g,v.b)); }}
+bool vivid(vec3 c){{ return hi_(c)>{INK_BRIGHT}&&hi_(c)-lo_(c)>{INK_VIVID}; }}
+// 1 dark, 2 bright, 4 vivid, 0 none of them or not the same in both frames.
+uint ink(ivec2 q){{ vec3 a=fr(0u,q).rgb, b=fr(1u,q).rgb; if(hi_(abs(a-b))>0.1) return 0u; return hi_(max(a,b))<{INK_DARK}?1u:(lo_(min(a,b))>{INK_BRIGHT}?2u:(vivid(b)?4u:0u)); }}
+// Clearly another brightness, not the speckle of dark cloth.
+bool far_(ivec2 q, uint k){{ vec3 a=fr(0u,q).rgb, b=fr(1u,q).rgb; return k==1u?hi_(max(a,b))>{INK_DARK}+{INK_CLEAR}:(k==2u?lo_(min(a,b))<{INK_BRIGHT}-{INK_CLEAR}:!vivid(b)); }}
 void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v=0.0, near=0.0;
   if(s>0.25&&(s<0.75||was(o))) for(int y=-{STAY_REACH};y<={STAY_REACH};y++)for(int x=-{STAY_REACH};x<={STAY_REACH};x++) if(near<{STAY_SOME}.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) near+=1.0;
   v= near>={STAY_SOME}.0?1.0:0.0;
   if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if(n.y>{STAY_VOTE}*n.x||n.x*64.0<{STAY_MANY}.0) v=0.0; }}
+  if(float(o.y)>mix(float(y0)*2.0,float(y1)*2.0+2.0,1.0-{WORDS_BAND})){{
+    if(s>0.75&&v>0.0){{ float a=9.0, b=-9.0; bool vv=false; for(int j=0;j<9;j++){{ vec3 c=fr(cur,o+ivec2(j%3-1,j/3-1)).rgb; vv=vv||vivid(c); a=min(a,hi_(c)); b=max(b,lo_(c)); }} atomicAdd(edges,1u); if(a<{INK_DARK}) atomicAdd(darks,1u); if(b>{INK_BRIGHT}) atomicAdd(brights,1u); if(vv) atomicAdd(vivids,1u); }}
+    uint k= v<0.5&&wordy>0u&&inks>0u&&imageLoad(STP,o).r>-0.05?ink(o):0u;
+    // Held before is asked of STP (a quarter there), not of STS: that is an average
+    // over 9px, and the 8px side of a frame never reads whole in it.
+    // (Arrays: D3D's compiler refuses a vector written to by a loop's index.)
+    if(k>0u&&(inks&k)>0u){{ if(imageLoad(STL,o).r>0.5) v=1.0; else {{
+      vec2 w=vec2(ca.x,cb.x)/max(length(vec2(ca.x,cb.x)),1e-3), n=vec2(-w.y,w.x), x=vec2(o)+0.5; float one[4], two[4], on[4], c1[4], c2[4]; for(int i=0;i<4;i++){{ one[i]=0.0; two[i]=0.0; c1[i]=0.0; c2[i]=0.0; on[i]=1.0; }}
+      for(int j={INK_THICK}/3;j<={INK_THICK};j+={INK_THICK}/3)for(int i=0;i<4;i++){{ vec2 h=(i==0?n:(i==1?w:(i==2?0.7071*(n+w):0.7071*(n-w))))*float(j); if(ink(ivec2(x+h))!=k) one[i]=1.0; if(ink(ivec2(x-h))!=k) two[i]=1.0; if(far_(ivec2(x+h),k)) c1[i]=1.0; if(far_(ivec2(x-h),k)) c2[i]=1.0; }}
+      float clear=c1[0]*c2[0]+c1[1]*c2[1]+c1[2]*c2[2]+c1[3]*c2[3];
+      if(one[0]*two[0]+one[1]*two[1]+one[2]*two[2]+one[3]*two[3]>0.5) for(int j=1;j<={INK_REACH};j++) for(int i=0;i<4;i++) if(v<0.5&&on[i]>0.5){{ ivec2 q=ivec2(x+(i<2?w:n)*float(i%2==0?j:-j)); bool same=ink(q)==k; if(same&&clear>0.5&&imageLoad(STP,q).r>0.2) v=1.0; if(SS_tex((vec2(q)+0.5)*SS_pt).r>0.75&&was(q)) v=1.0; if(!same) on[i]=0.0; }} }} }} }}
   imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
     # **A soft margin round the letters** (the same picture). Holding just what was
     # found still, the picture gliding past picked up the letters' thin shadow, and
@@ -721,7 +788,9 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
     # scenes with no words over a moving camera are the same to the pixel.
     p("for the next frame",["SS","NIL7","F0","F1","STL","STS","STP","CAM","ST"],(W+7)//8,(H+7)//8,"NIL8",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   float s=0.0; ivec2 m=imageSize(STL)-1; for(int j=0;j<25;j++) s+=imageLoad(STL,clamp(o+2*ivec2(j%5-2,j/5-2),ivec2(0),m)).r; s/=25.0; float w=kept>1u?imageLoad(STS,o).r:0.0; if(w>s){ vec3 d=abs(fr(0u,o).rgb-fr(1u,o).rgb); s=max(s,w*(knew>1u?1.0:1.0-smoothstep(0.05,0.1,max(d.r,max(d.g,d.b))))); if(s<0.02) s=0.0; } imageStore(STS,o,vec4(s));
-  imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:0.0)); }""","1 1 8 8")
+  // What changes while the words are up is none of them, for ten frames (below 0).
+  vec3 ch=abs(fr(0u,o).rgb-fr(1u,o).rgb); float was_=imageLoad(STP,o).r, no= kept>1u&&max(ch.r,max(ch.g,ch.b))>0.1?-1.0:min(was_<-0.05?was_+0.1:0.0,0.0);
+  imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:(imageLoad(STL,o).r>0.5?0.25:no))); }""","1 1 8 8")
     # Both frames are carried to the same moment and mixed by how far along it
     # is; the one of less weight is first held to what the other has within a
     # pixel, so a part the camera does not account for cannot leave a ghost.
@@ -766,7 +835,7 @@ void hook(){ if(isnew==0u||(wordy==0u&&maybe==0u)) return; ivec2 o=ivec2(gl_Glob
     # Taken together with the camera's other answer (good_, carry_): see WORDS_COME.
     p("are they words?",["BGA","CAM","ST"],1,1,"BGC",1,"""void hook(){ if(isnew==1u&&maybe>1u&&float(cnew)>200.0&&float(chere)>STAY0*float(cnew)&&float(chere-min(chere,calong))>STAY1*float(cnew)){ fades=1u; maybe=0u; good=good_; carry=carry_; wordy=12u; kept=2u; words=0u; }
   imageStore(out_image,ivec2(0),vec4(0.0)); }""".replace("STAY0",str(WORDS_STAY[0])).replace("STAY1",str(WORDS_STAY[1])),"1 1")
-    p("behind the words",["BGC","F0","F1","BG0","BG1","BGT","LAY","STS","CAM","ST"],(W+7)//8,(H+7)//8,"BGB",1,LOAD+_SAMPLE+BACK+"""vec4 last(vec2 q, vec3 at_x){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b); vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0), lo=vec3(9.0), hi=vec3(-9.0); vec4 g=vec4(0.0); float mn=1.0;
+    p("behind the words",["BGC","F0","F1","BG0","BG1","BGT","LAY","STS","STL","CAM","ST"],(W+7)//8,(H+7)//8,"BGB",1,LOAD+_SAMPLE+BACK+"""vec4 last(vec2 q, vec3 at_x){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b); vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0), lo=vec3(9.0), hi=vec3(-9.0); vec4 g=vec4(0.0); float mn=1.0;
   for(int j=0;j<4;j++)for(int k=0;k<4;k++){ ivec2 n=clamp(o+ivec2(k-1,j-1),ivec2(0),imageSize(BGT)-1); vec3 c=bg(1u-cur,n).rgb; vec4 t=imageLoad(BGT,n); float v= t.b>0.5&&top(abs(c-at_x))<0.1?0.0:t.g; s+=c*x[k]*y[j]; mn=min(mn,v);
     if(j>0&&j<3&&k>0&&k<3){ lo=min(lo,c); hi=max(hi,c); g+=vec4(c,1.0)*v*(k==1?1.0-f.x:f.x)*(j==1?1.0-f.y:f.y); } }
   return g.a<0.01?vec4(0.0):vec4(mn>0.9?clamp(s,lo,hi):g.rgb/g.a,g.a); }
@@ -775,8 +844,14 @@ void hook(){ if(isnew==0u||(wordy==0u&&maybe==0u)) return; ivec2 o=ivec2(gl_Glob
     if((kept>1u||clean>0u||maybe>0u)&&knew<4u&&(carry>0.0||words>1u||maybe>0u)&&all(greaterThan(e,vec2(1.0)))&&all(lessThan(e,S-1.0))){ vec4 w=last(e,f[1]); float n=(1.0-c)+c*w.a; if(n>0.01) v=vec4(((1.0-c)*v.rgb+c*w.a*w.rgb)/n,-n); }
     float s=max(imageLoad(STS,o).r,nw); if(s>0.0){ vec4 b[2]; b[0]=bg(1u-cur,o); vec4 tr=imageLoad(BGT,o); b[0].a= tr.b>0.5||(b[0].a>0.0&&top(abs(f[0]-f[1]))<0.04)?0.0:tr.g; b[1]=v; float n=0.0, d=0.0, near=9.0, off=0.0; for(int i=0;i<2;i++) if(abs(b[i].a)>0.5){ n+=dot(f[i],b[i].rgb); d+=dot(b[i].rgb,b[i].rgb); near=min(near,top(abs(f[i]-b[i].rgb))); }
       float k= d<0.01?1.0:clamp(n/d,0.0,1.0); for(int i=0;i<2;i++) if(abs(b[i].a)>0.5) off=max(off,top(abs(f[i]-k*b[i].rgb)));
-      float quick=smoothstep(2.0,5.0,length(m)); lay=vec4(smoothstep(SOFT0,SOFT1,s)*max(smoothstep(0.03,0.1,near),1.0-quick),k,d<0.01?0.0:(1.0-smoothstep(0.06,0.14,off))*smoothstep(0.01,0.06,d)*quick,c); } }
-  if(maybe>0u) lay.a=imageLoad(BGT,o).a; imageStore(LAY,o,lay); if(cur==0u) imageStore(BG0,o,v); else imageStore(BG1,o,v); }""".replace("SOFT0",str(STAY_SOFT[0])).replace("SOFT1",str(STAY_SOFT[1])),"1 1 8 8")
+      float quick=smoothstep(2.0,5.0,length(m)); lay=vec4(smoothstep(SOFT0,SOFT1,s)*max(smoothstep(0.03,0.1,near),1.0-quick),k,d<0.01?0.0:(1.0-smoothstep(0.06,0.14,off))*smoothstep(0.01,0.06,d)*quick,c);
+      // **Ink is held whatever is behind it** (27 December 2026, his second picture of
+      // Yozakura S01E08 3:33: white flecks along the frame's lines). `near` asks if the
+      // film differs from what is behind; with a window's dark outline behind a black
+      // line it does not, the line was let go, and the glass beside the outline showed
+      // through between the frames. Ink and the pixel round it are not asked.
+      if(inks>0u){ float ink=0.0; for(int j=0;j<9;j++){ ivec2 q=o+ivec2(j%3-1,j/3-1); vec3 a_=fr(0u,q).rgb, b_=fr(1u,q).rgb; if(imageLoad(STL,q).r>0.5&&(((inks&1u)>0u&&top(max(a_,b_))<INK_DARK)||((inks&2u)>0u&&-top(-min(a_,b_))>INK_BRIGHT)||((inks&4u)>0u&&top(b_)>INK_BRIGHT&&top(b_)+top(-b_)>INK_VIVID))) ink=1.0; } if(ink>0.5) lay=vec4(1.0,k,0.0,c); } } }
+  if(maybe>0u) lay.a=imageLoad(BGT,o).a; imageStore(LAY,o,lay); if(cur==0u) imageStore(BG0,o,v); else imageStore(BG1,o,v); }""".replace("SOFT0",str(STAY_SOFT[0])).replace("SOFT1",str(STAY_SOFT[1])).replace("INK_DARK",str(INK_DARK)).replace("INK_BRIGHT",str(INK_BRIGHT)).replace("INK_VIVID",str(INK_VIVID)),"1 1 8 8")
     p("draw",["BGB","F0","F1","BG0","BG1","LAY","STS","SUB","CAM","ST"],W,H,None,4,LOAD+_SAMPLE+BACK+"vec4 lay(vec2 q){ return imageLoad(LAY,clamp(ivec2(q),ivec2(0),imageSize(LAY)-1)); }\nfloat still(vec2 q){ return imageLoad(STS,clamp(ivec2(q),ivec2(0),imageSize(STS)-1)).r; }\nfloat soft(vec2 q){ return 1.0-smoothstep(SOFT0,SOFT1,still(q)); }\nvec4 back(uint i, vec2 q){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b); vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0), lo=vec3(9.0), hi=vec3(-9.0); vec4 g=vec4(0.0); float mn=1.0; for(int j=0;j<4;j++)for(int k=0;k<4;k++){ vec4 c=bg(i,o+ivec2(k-1,j-1)); float v=abs(c.a); s+=c.rgb*x[k]*y[j]; mn=min(mn,v); if(j>0&&j<3&&k>0&&k<3){ lo=min(lo,c.rgb); hi=max(hi,c.rgb); g+=vec4(c.rgb,1.0)*v*(k==1?1.0-f.x:f.x)*(j==1?1.0-f.y:f.y); } } return g.a<0.01?vec4(0.0):vec4(mn>0.9?clamp(s,lo,hi):g.rgb/g.a,g.a); }\nvec3 sub1(vec2 q){ vec2 h=q*0.5-0.5; ivec2 i=ivec2(floor(h)), n=imageSize(SUB)-1; vec2 f=h-vec2(i); return mix(mix(imageLoad(SUB,clamp(i,ivec2(0),n)).rgb,imageLoad(SUB,clamp(i+ivec2(1,0),ivec2(0),n)).rgb,f.x),mix(imageLoad(SUB,clamp(i+ivec2(0,1),ivec2(0),n)).rgb,imageLoad(SUB,clamp(i+ivec2(1,1),ivec2(0),n)).rgb,f.x),f.y); }\nvec3 sub(vec2 q){ vec3 s=sub1(q); for(int j=0;j<8;j++) s+=sub1(q+4.0*vec2(cos(0.7854*float(j)),sin(0.7854*float(j)))); return s/9.0; }\n".replace("SOFT0",str(STAY_SOFT[0])).replace("SOFT1",str(STAY_SOFT[1]))+f"""void hook(){{ ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec2 x=vec2(o)+0.5, S=vec2(am_w,am_h); float t=clamp(phase,0.0,1.0); uint P=1u-cur, C=cur; bool early=t<0.5; vec3 r=fr(early?P:C,o).rgb;
   vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(x0>0u) lo.x+=2.0; if(y0>0u) lo.y+=2.0; if(hi.x<S.x) hi.x-=2.0; if(hi.y<S.y) hi.y-=2.0;
   if(carry>0.0&&all(greaterThan(x,lo))&&all(lessThan(x,hi))){{ float u= early?t*carry:1.0-(1.0-t)*carry; float R=0.5*max(S.x,S.y); mat2 B=mat2(ca.y,cb.y,ca.z,cb.z)/R; vec2 a=vec2(ca.x,cb.x);
@@ -918,6 +993,7 @@ def build(W, H, step, reach=(8, 5)):
   if(diffcnt>2u || seen==0u){{ isnew=1u; phase=clamp(phase-1.0,0.0,1.5*st); if(phase>st) phase=max(st,phase-0.1*st); }}
   else if(phase>1.0+1.5*st){{ isnew=1u; phase-=1.0; }}
   if(isnew==1u) stays= nlet>40u&&float(nsame)>0.5*float(nlet)?1u:0u; nlet=0u; nsame=0u;
+  if(isnew==1u){{ if(wordy==0u) inks=0u; if(edges>={STAY_MANY}u) inks|=(float(darks)>{INK_MOST[0]}*float(edges)?1u:0u)+(float(brights)>{INK_MOST[1]}*float(edges)?2u:0u)+(float(vivids)>{INK_MOST[2]}*float(edges)?4u:0u); inked= float(edges)>={INK_EDGES*H/1080:.1f}&&float(max(darks,max(brights,vivids)))>{INK_SURE}*float(edges)?min(inked+1u,9u):0u; edges=0u; darks=0u; brights=0u; vivids=0u; }}
   diffcnt=0u; if(isnew==1u){{ cur=1u-cur; csum=0u; ccnt=0u; }}
   seen=min(seen+isnew,9u);
   imageStore(out_image,ivec2(0),vec4(0.0)); }}""","1 1")

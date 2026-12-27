@@ -1885,3 +1885,27 @@ an anime's 45-75s opening to 90s back from its end, only where the file's own
 subtitle lines are quiet but for one title line. **Real short openings exist** (The
 World Is Still Beautiful, 70s; Mononoke, 80s): run any change against those.
 An episode no source has an opening for (Yozakura S02E03) still has no button.
+
+## Skip times are held against the file itself (27 December 2026)
+
+His ask: *"check the latest uploaded Black Clover ep and why the skip intro is
+miss timed, also on the anime I am watching now"*. Two causes, one each.
+
+- **A release's chapters can all be late by the same amount.** EMBER's Mission:
+  Yozakura Family marks its opening 78.0-168.0 on S01E11; by its frames it is
+  75.0-165.0. `skiptimes.chapter_shift` holds the marks against the picture's
+  keyframes in the Matroska index (`mkv_subs.video_keyframes`, no decoding): 0-1 of
+  5-6 marks on a keyframe as written, 4-5 with everything 2.96-3.04s earlier. Over
+  his cache ten files moved, all Yozakura, and correct ones (DKB E08, Anitsu E11, Black
+  Clover E12, A-Rank Party) did not. **Two databases agreed with the late chapters**
+  (78-168 on E11), so agreement does not settle this one.
+- **TheIntroDB, alone, files Black Clover S02E13's opening at 144.0-228.2**, over
+  fifteen spoken lines; it runs 0:00-1:30. `skiptimes.misfiled_opening` moves a lone
+  row only when there is talk where it is filed and the file's first 90 seconds hold
+  nothing but title cards. Tried from 47 places on every indexed file in the cache,
+  it moved nothing but that episode. A file whose tracks all subtitle the song
+  (Buzz-Subs) keeps the wrong place.
+
+"Post-Credits Scene" was read as credits and offered Next Episode over the scene
+(`player._chapter_words`). Frozen build, a copy of his data: both buttons came up over
+the song and landed on the first shot after it.
