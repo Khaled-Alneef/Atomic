@@ -1601,6 +1601,12 @@ needs:
   and his outline went with the forest. The count that tells them apart is still
   edges that move at once (motion.JUMP_SHARE): 0.30-0.57 for him, 0.05 at most for
   titles, fading or not. The shot then plays the film's own frames.
+- **A blurred thing in front of a pan outruns it** (28 December 2026, Yozakura
+  S01E16 22:19: an arm at 1.75x the sky, an eased pan of up to 33px a frame). Only
+  soft places are looked for further along the camera's way (motion.NEAR), and an
+  eased pan is trusted at once only on one line (PICKS_UP): on speed alone,
+  hand-held shots were carried in bursts of 2-6 frames. Count short runs, not only
+  carried frames, after any change here.
 - **Layers of one pan at different depths are carried whole.** A part off the
   camera by up to PARALLAX (a quarter) of its motion counts as reproduced; it
   glides and snaps by its difference once a frame (4-5px on A-Rank E01's

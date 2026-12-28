@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 21
+VERSION = 22
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -152,6 +152,13 @@ STILL_BETTER = (0.03, 0.06)
 # counts as reproduced: layers of one pan at different depths (see "and within
 # a share of the camera's own motion").
 PARALLAX = 0.25
+# A soft thing in front of a pan may run ahead of the camera by up to this share
+# of its motion (see "nearer than what the camera follows"); soft is no step
+# between two samples over NEAR_SOFT of its own range. And a pan along one line
+# that changes speed by up to PICKS_UP of it in a frame is still on its track.
+NEAR = 0.8
+NEAR_SOFT = 0.25
+PICKS_UP = 0.35
 # One solid thing the camera follows is carried along its own path (see "what
 # the camera follows"): it covers over this share of the picture for this many
 # frames in a row, this share of it agrees on one motion, and that motion has
@@ -554,7 +561,19 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
         if(j==4){ d0+=abs(L1_tex((mid+o)/S).r-L1_tex((mid+o)/S).g); a0=min(a0,min(a,b)); a1=max(a1,max(a,b)); } }
       dm=min(dm,d); }
     dm*=0.2; d0*=0.2; float r=a1-a0, k=smoothstep(0.015,0.08,r);
-    vec3 y=k*vec3(1.0,float(dm<0.01+0.15*r),float(d0<0.5*dm&&dm>0.02+0.15*r)); n+=y.x; shown+=y.y; still+=y.z; ys[i]=y; }
+    // **Nearer than what the camera follows** (28 December 2026, "from 22:18 to
+    // 22:20 the smoothing did not work why?", Yozakura S01E16). An eased pan of
+    // up to 33px a frame past an out-of-focus arm that goes 1.72-1.76 times as
+    // fast as the sky: 0.69-0.88 was reproduced and the film's own steps were
+    // shown. So a soft place is also looked for further on, along the camera's
+    // way only. Soft, since something sharp that outruns the camera is a person;
+    // and never where standing still serves it better.
+    float ok=float(dm<0.01+0.15*r);
+    if(ok<0.5&&k>0.0&&length(mv)>2.0){ vec2 along=normalize(mv)*2.0; float c0=9.0, c1=-9.0, st=0.0, was=0.0, dn=9.0;
+      for(int j=0;j<13;j++){ float a=L1_tex((e+along*float(j-6))/S).r; c0=min(c0,a); c1=max(c1,a); if(j>0) st=max(st,abs(a-was)); was=a; }
+      if(st<NEAR_SOFT_K*(c1-c0)+0.01) for(int j=1;j<=10;j++){ float d=0.0; for(int q=0;q<5;q++){ vec2 o=vec2(q==1?-4.0:(q==2?4.0:0.0),q==3?-4.0:(q==4?4.0:0.0)); d+=abs(L1_tex((e+o)/S).r-L1_tex((e+mv*(1.0+NEAR_K*0.1*float(j))+o)/S).g); } dn=min(dn,0.2*d); }
+      if(dn<0.01+0.15*r&&dn<d0) ok=1.0; }
+    vec3 y=k*vec3(1.0,ok,float(ok<0.5&&d0<0.5*dm&&dm>0.02+0.15*r)); n+=y.x; shown+=y.y; still+=y.z; ys[i]=y; }
   // Summed after the loop: inside it this pass took 0.48ms a refresh, not 0.18.
   for(int i=0;i<12;i++) up+=ys[i]*(1.0-float(band>>i&1u));
   part[me*6u]=n; part[me*6u+1u]=shown; part[me*6u+2u]=still; part[me*6u+3u]=up.x; part[me*6u+4u]=up.y; part[me*6u+5u]=up.z;
@@ -603,7 +622,12 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     // film's steps or glided part way. Where the picture is fully accounted
     // for and the camera moves as it did a frame ago, three such frames are
     // enough and the carry is whole at once; anything less sure still waits.
-    bool sure= want>0.99&&gap_<0.5+0.03*moved;
+    // An eased pan changes speed by up to a third of it a frame and is on its
+    // track all the same, if it stays on one line and is reproduced whole. Let
+    // through on speed alone, a hand-held camera (Silicon Valley S06E01 22:32
+    // and 9:20-10:20) was carried in bursts of 2-6 frames.
+    vec2 was_=vec2(qa.x,qb.x), is_=vec2(ca.x,cb.x); bool eased= pshown>0.97&&hurts<0.004&&moved>6.0&&dot(was_,is_)>0.0&&abs(was_.x*is_.y-was_.y*is_.x)<0.5*length(is_);
+    bool sure= want>0.99&&gap_<0.5+(eased?PICKS_UP_K:0.03)*moved;
     bool stay= cut&&wordy>0u&&stays==1u; knew= stay?4u:(cut?0u:(knew>0u?knew-1u:0u)); clean= cand&&wordy==0u&&maybe==0u?1u:0u; maybe= cand&&(clean>0u||maybe>0u)?maybe+1u:0u; fades= cut?0u:fades; cnew=0u; chere=0u; calong=0u; good_=good; carry_=carry; young= cut||(fades==0u&&maybe==0u)?0u:(clean>0u?10u:(young>0u?young-1u:0u));
     words= cut||!low?0u:(gap_<0.5+0.35*moved?min(words+1u,99u):1u); wordy= cut&&!stay?0u:(low||fade||stay?12u:(wordy>0u?wordy-1u:0u)); kept= wordy>0u?min(kept+1u,99u):0u; bool wait= low&&knew==0u&&carry<=0.0&&float(words)<clamp(WORDS_LEARN_N/max(moved,1.0),3.0,8.0);
     shows=pshown; alive= cut||pshown<0.6?0u:(alive>0u?alive-1u:0u);
@@ -615,7 +639,7 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     carry= wait||alive>0u?0.0:good<12u?min(want,carry):(want<carry||sure?want:min(want,carry+0.25));
     // ... the answer if they are words, taken by "are they words?"
     if(far<0.6) maybe=0u; if(maybe>1u){ good_=min(good_+(sure?SURE_STEP_N:1u),12u); carry_= good_<12u?min(wrest,carry_):(wrest<carry_||sure?wrest:min(wrest,carry_+0.25)); } }
-  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("WORDS_COME_N",str(WORDS_COME)).replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("WORDS_BAND_N",str(WORDS_BAND)).replace("WORDS_STILL_N",str(WORDS_STILL)).replace("WORDS_EDGE_N",str(WORDS_EDGE)).replace("WORDS_REST_N",str(WORDS_REST)).replace("WORDS_MOST_N",str(WORDS_MOST)).replace("WORDS_LEARN_N",f"{WORDS_LEARN*H/1080:.2f}").replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)),"16 16")
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("WORDS_COME_N",str(WORDS_COME)).replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("WORDS_BAND_N",str(WORDS_BAND)).replace("WORDS_STILL_N",str(WORDS_STILL)).replace("WORDS_EDGE_N",str(WORDS_EDGE)).replace("WORDS_REST_N",str(WORDS_REST)).replace("WORDS_MOST_N",str(WORDS_MOST)).replace("WORDS_LEARN_N",f"{WORDS_LEARN*H/1080:.2f}").replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)).replace("NEAR_SOFT_K",str(NEAR_SOFT)).replace("NEAR_K",str(NEAR)).replace("PICKS_UP_K",str(PICKS_UP)),"16 16")
     # **After the camera, with this pair's camera** (21 December 2026, his
     # picture of A-Rank E07 6:22: bands of a roof's tile rows drawn broken).
     # These passes ran before the camera was found and asked the last pair's;
