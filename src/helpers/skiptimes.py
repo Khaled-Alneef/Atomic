@@ -364,6 +364,8 @@ def _clean(intervals, episode_length=0.0, resolve=True):
             cleaned["sources"] = list(row["sources"])
         if row.get("snapped"):
             cleaned["snapped"] = row["snapped"]
+        if row.get("starts"):
+            cleaned["starts"] = list(row["starts"])
         out.append(cleaned)
     out.sort(key=lambda row: row["start"])
     return _resolve_overlaps(out) if resolve else out
@@ -596,7 +598,8 @@ def _merge(rows, no_intro=False):
         best = min(agreed,
                    key=lambda r: abs((r["end"] - r["start"]) - want))
         sources = sorted({r.get("source") or "" for r in agreed} - {""})
-        merged.append(dict(best, sources=sources))
+        merged.append(dict(best, sources=sources, starts=sorted(
+            {float(r["start"]) for r in cluster["rows"]})))
     kept = []
     for row in sorted(merged, key=lambda r: (-len(r["sources"]), r["start"])):
         if no_intro and row["type"] == OPENING and len(row["sources"]) < 2:
@@ -845,6 +848,75 @@ def misfiled_opening(row, tracks):
     return dict(row, start=0.0, end=WHOLE_OPENING_S, snapped="quiet start")
 
 
+# **The song itself, found in the file** (28 December 2026, his "the intro
+# button appeared 3 sec early or so, the next ep is too late!"). Mission:
+# Yozakura Family S01E13: the databases put the opening at 92 and the ending
+# at 1332 and 1345, the file's "Credits" chapter is at 1352.1, and by the
+# frames they start at 94.0 and 1336.0. A broadcast song is cut to 2157
+# frames, 89.965s, and starts and ends on a hard cut. A
+# cut is a picture several times the size of those around it, so two of them
+# one song apart are the song, and sizes are read without decoding anything.
+# The strongest pair was the true start wherever the frames could be checked,
+# but for one on E07 beginning in the last of the talk (1325.28 for 1336.0),
+# which is why the quietest pair wins and size only decides between equals.
+# Only the exact length counts: a frame or two more found E12's ending at
+# 1334.33 for 1336.0, and moved Black Clover S02E13's right 1340.2 to 1339.0.
+SONG_MIN_S = 89.935
+SONG_MAX_S = 89.995
+SONG_REACH_S = 6.0
+SONG_CUT = 3.5          # times the frames around it; false pairs mostly 1.4-3.1
+
+
+def _cuts(frames):
+    """{seconds: how many times bigger than its neighbours} for the frames
+    that stand out."""
+    out = {}
+    for i, (when, size) in enumerate(frames):
+        near = sorted(s for _t, s in frames[max(0, i - 24):i] + frames[i + 1:i + 25])
+        if len(near) >= 24:
+            ratio = size / max(1.0, near[int(len(near) * 0.75)])
+            if ratio >= SONG_CUT:
+                out[when] = ratio
+    return out
+
+
+def song_spans(start):
+    """The two stretches of the file song_at needs for a song filed at `start`."""
+    pad = SONG_REACH_S + 1.1
+    middle = (SONG_MIN_S + SONG_MAX_S) / 2
+    return [(max(0.0, start - pad), start + pad),
+            (start + middle - pad, start + middle + pad)]
+
+
+def song_at(starts, frames, tracks):
+    """(start, end) of the song filed near any of `starts`, or None.
+    `frames` holds each start's two stretches, {start: (head, tail)}; `tracks`
+    is the file's subtitle lines, without which nothing says who is talking."""
+    if not any((tracks or {}).values()):
+        return None
+    found = []
+    for near in starts:
+        head, tail = frames.get(near) or (None, None)
+        if not head or not tail:
+            continue
+        ends = _cuts(tail)
+        for a, x in _cuts(head).items():
+            if abs(a - near) > SONG_REACH_S:
+                continue
+            for b, y in ends.items():
+                if not SONG_MIN_S <= b - a <= SONG_MAX_S:
+                    continue
+                said = []
+                for lines in tracks.values():
+                    inside = [min(e, b) - max(s, a) for s, e in lines
+                              if s < b - 0.2 and e > a + 0.2]
+                    said.append((sum(inside), len(inside)))
+                talk, count = sorted(said)[len(said) // 2]
+                if count <= CARD_LINES and talk <= CARD_SHARE * (b - a):
+                    found.append((round(talk), -min(x, y), a, b))
+    return min(found)[2:] if found else None
+
+
 def _opening_length(source, imdb, season, episode, timeout):
     """One source's opening length for an episode, or None. Kept for the
     session, failures excepted: the next episode asks about the same ones."""
@@ -928,6 +1000,7 @@ def describe(rows) -> str:
            if row.get("shifted") else "")
         + (" (widened to the whole song)" if row.get("snapped") == "song"
            else " (was filed over talk)" if row.get("snapped") == "quiet start"
+           else " (start from the song's own cuts)" if row.get("snapped") == "cuts"
            else f" (end from the {row['snapped']})" if row.get("snapped") else "")
         for row in rows) or "nothing"
 

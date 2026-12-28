@@ -470,6 +470,16 @@ _CHAPTER_RECAP = ("recap", "previously")
 _CHAPTER_BESIDE = ("post", "mid", "pre", "after", "before", "scene")
 
 
+# **A numbered chapter says nothing about what is in it** (28 December 2026,
+# his "the intro skip is not good"). EMBER's Mission: Yozakura Family S01E13
+# is 'Scene 1' 0-717, 'Scene 2', 'Scene 3', 'Credits': naming its credits made
+# it a file that names its sections, so 'Scene 1' was read as story and
+# IntroDB's 92-182 was refused, with no other source to offer it. By its
+# frames the song runs 94.0-184.0. Its E11 and E12 name an 'Intro' beside the
+# same numbers, and there a number is still story.
+_CHAPTER_NUMBERED = re.compile(r"(?:(?:scene|chapter)\s*)?\d*", re.I)
+
+
 def _chapter_words(title) -> set:
     """The words a chapter's title is judged by."""
     words = set(re.findall(r"[a-z]+", str(title or "").lower()))
@@ -2714,6 +2724,7 @@ class _WorkBridge(QObject):
     skips_ready = Signal(object, int)       # list, run
     opening_widened = Signal(object, object, int)   # old row, new row, run
     chapters_shifted = Signal(float, int)           # seconds, run
+    song_found = Signal(str, float, float, int)     # kind, start, end, run
     sub_file_ready = Signal(str, str, int)  # path, label, run
     logo_ready = Signal(str, int)           # local png path, run
     # Cinemeta's real episode list for this title. No run: it belongs to
@@ -4367,6 +4378,7 @@ class PlayerPage(GlassPage):
         self._work.skips_ready.connect(self._on_skips)
         self._work.opening_widened.connect(self._on_opening_widened)
         self._work.chapters_shifted.connect(self._on_chapters_shifted)
+        self._work.song_found.connect(self._on_song_found)
         self._work.sub_file_ready.connect(self._on_subtitle_file)
         self._work.logo_ready.connect(self._on_logo)
         self._work.meta_ready.connect(self._on_meta)
@@ -14738,6 +14750,12 @@ class PlayerPage(GlassPage):
         self._story_chapters = ([(start, end) for section, start, end in named
                                  if not section and end > start]
                                 if any(section for section, _s, _e in named) else [])
+        # Nor may a numbered one refuse an opening, in a file that names none.
+        opening_named = any(_chapter_words(c.get("title")) & set(_CHAPTER_OPENING)
+                            for c in chapters)
+        self._numbered_chapters = set() if opening_named else {
+            (start, end) for chapter, (_n, start, end) in zip(chapters, named)
+            if _CHAPTER_NUMBERED.fullmatch(str(chapter.get("title") or "").strip())}
         self._chapter_starts = [start for _n, start, _e in named]
         # What an opening's end may be read off - skiptimes.snap_to_chapters.
         self._chapter_spans = [(start, end) for _n, start, end in named
@@ -14951,15 +14969,19 @@ class PlayerPage(GlassPage):
         # chapter, is that database being wrong about this episode. Two
         # sources agreeing outrank the chapter names (`sources`), and a
         # file with no section names refuses nothing.
+        filed = [dict(row) for row in found]
         refused = []
         story = list(getattr(self, "_story_chapters", None) or [])
         if self._duration:
             found = skiptimes._clean(found, self._duration, resolve=False)
         if story:
+            numbered = getattr(self, "_numbered_chapters", None) or set()
             judged = []
             for row in found:
                 start, end = float(row.get("start") or 0.0), float(row.get("end") or 0.0)
-                inside = sum(max(0.0, min(end, b) - max(start, a)) for a, b in story)
+                opening = row.get("type") == skiptimes.OPENING
+                inside = sum(max(0.0, min(end, b) - max(start, a)) for a, b in story
+                             if not (opening and (a, b) in numbered))
                 if (len(row.get("sources") or []) < 2 and end > start
                         and inside > (end - start) * 0.5):
                     refused.append(row)
@@ -15001,6 +15023,90 @@ class PlayerPage(GlassPage):
         # Intro". See skiptimes._aniskip for the raw answer.
         self._refresh_skip_button()
         self._widen_short_opening(crowd_openings)
+        self._find_songs(filed)
+
+    # How often an arriving file is asked again for the stretch a song is in.
+    SONG_POLL_S = 4.0
+    SONG_SETTLE_S = 20.0
+
+    def _find_songs(self, filed):
+        """An anime's opening and ending looked for in the file itself, near
+        every start a source gave, off the UI thread - skiptimes.song_at has
+        the why. A chapter naming the opening is left to _check_chapter_times."""
+        wanted = {}
+        for row in self._skips:
+            kind = row.get("type")
+            if kind == skiptimes.ENDING or (
+                    kind == skiptimes.OPENING and row.get("source") != "chapters"):
+                starts = {float(row["start"])}
+                for other in filed:
+                    if other.get("type") == kind:
+                        starts.update(other.get("starts") or [float(other["start"])])
+                wanted[kind] = sorted(starts)
+        media = self._local_media_path()
+        if not wanted or not media or sub_sync is None or not self._is_anime():
+            return
+        playing = str(getattr(self, "_playing_path", "") or "")
+        finished = bool(playing) and "://" not in playing
+        run = self._run
+
+        def worker():
+            try:
+                lines = {}
+                while wanted and not self._closing and run == self._run:
+                    lines = lines or sub_sync.reference_lines(media, finished=finished)
+                    for kind, starts in list(wanted.items()) if lines else ():
+                        spans = [s for start in starts
+                                 for s in skiptimes.song_spans(start)]
+                        sizes = mkv_subs.frame_sizes(media, spans)
+                        song = skiptimes.song_at(starts, {
+                            start: (sizes[2 * i], sizes[2 * i + 1])
+                            for i, start in enumerate(starts)}, lines)
+                        # Not settled on some of the stretches alone while
+                        # there is time: the right one may be still to come.
+                        due = (song[0] - self.SONG_SETTLE_S if song
+                               else max(starts) + skiptimes.SONG_MAX_S)
+                        if None in sizes and not finished and self._position < due:
+                            continue
+                        del wanted[kind]
+                        if song:
+                            self._work.song_found.emit(kind, song[0], song[1], run)
+                        else:
+                            logs.info(f"song cuts: none near the {kind} filed at "
+                                      + ", ".join(f"{s:.1f}" for s in starts))
+                    if finished:
+                        break
+                    if wanted:
+                        time.sleep(self.SONG_POLL_S)
+            except Exception:
+                logs.exception("song cuts: the check failed")
+
+        self._spawn(worker)
+
+    def _on_song_found(self, kind, start, end, run):
+        if self._closing or run != self._run:
+            return
+        rows = []
+        for row in self._skips:
+            if (row.get("type") == kind and float(row["start"]) < end
+                    and start < float(row["end"])):
+                # An ending keeps its own end: the preview after the song is
+                # still a place to offer the next episode.
+                last = max(end, float(row["end"])) if kind == skiptimes.ENDING else end
+                row = dict(row, start=start, end=last, snapped="cuts")
+            rows.append(row)
+        self._skips = skiptimes._resolve_overlaps(
+            sorted(rows, key=lambda r: float(r.get("start") or 0.0)))
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
+        self._refresh_skip_button()
+
+    def _is_anime(self) -> bool:
+        entry = self.entry or {}
+        try:
+            from helpers import anime_kind
+            return bool(anime_kind.is_anime(entry, default=entry.get("type") == "Anime"))
+        except Exception:
+            return entry.get("type") == "Anime"
 
     # How long the check below waits for an arriving file's subtitle index.
     OPENING_LINES_WAIT_S = 45.0
@@ -15014,14 +15120,8 @@ class PlayerPage(GlassPage):
                         and len(r.get("sources") or []) < 2)), None)
         if row is None or sub_sync is None:
             return
-        entry = self.entry or {}
-        try:
-            from helpers import anime_kind
-            anime = anime_kind.is_anime(entry, default=entry.get("type") == "Anime")
-        except Exception:
-            anime = entry.get("type") == "Anime"
         media = self._sync_media()
-        if not anime or not media:
+        if not media or not self._is_anime():
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
@@ -15093,7 +15193,8 @@ class PlayerPage(GlassPage):
         self._skips = [
             dict(row, start=max(0.0, float(row["start"]) + shift),
                  end=float(row["end"]) + shift, shifted=shift)
-            if row.get("source") == "chapters" and not row.get("shifted") else row
+            if row.get("source") == "chapters" and not row.get("shifted")
+            and row.get("snapped") != "cuts" else row
             for row in self._skips]
         logs.info("skip offer: " + skiptimes.describe(self._skips))
         self._refresh_skip_button()

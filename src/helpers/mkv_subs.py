@@ -219,6 +219,7 @@ _VIDEO_TRACK = 1
 _CUE_TIME = 0xB3
 _CUE_TRACK_POSITIONS = 0xB7
 _CUE_TRACK = 0xF7
+_CUE_CLUSTER = 0xF1
 # mkvmerge writes how long each subtitle line stays up beside its start -
 # present on every cue of every file in his stream cache (13 December
 # 2026: 1,918 of 1,918 on the Hobbit BONE release, all of Family Guy,
@@ -260,7 +261,7 @@ def cue_starts(path, numbers=None, budget_s=4.0):
             for track, lines in cue_lines(path, numbers, budget_s).items()}
 
 
-def cue_lines(path, numbers=None, budget_s=4.0):
+def cue_lines(path, numbers=None, budget_s=4.0, clusters=None):
     """{track number: [start seconds, ...]} for the text subtitle tracks,
     read off the Cues index alone. Empty when the file has no such index.
 
@@ -282,7 +283,10 @@ def cue_lines(path, numbers=None, budget_s=4.0):
 
     A file still downloading reads as zeros where it has no bytes, and a
     zero is not a valid EBML length, so an index not yet on disk walks
-    to nothing rather than to garbage."""
+    to nothing rather than to garbage.
+
+    `clusters`, a dict, is filled with {seconds: where that cluster begins}
+    for the wanted tracks, and the file's own time scale under "scale"."""
     stream = None
     try:
         stream, start, end = _open(path)
@@ -330,6 +334,7 @@ def cue_lines(path, numbers=None, budget_s=4.0):
             for key, value in _seek_targets(stream, body, size, start,
                                             deadline).items():
                 targets.setdefault(key, value)
+        segment = start             # `start` is a line's, further down
         if _CUES not in targets:
             return {}
         stream.seek(targets[_CUES])
@@ -349,14 +354,20 @@ def cue_lines(path, numbers=None, budget_s=4.0):
                 if child == _CUE_TIME:
                     when = _read_uint(cues.read(child_size))
                 elif child == _CUE_TRACK_POSITIONS:
-                    track = duration = None
+                    track = duration = cluster = None
                     for kid, kid_size, kid_start in _walk(
                             cues, child_start + child_size, deadline):
                         if kid == _CUE_TRACK:
                             track = _read_uint(cues.read(kid_size))
                         elif kid == _CUE_DURATION:
                             duration = _read_uint(cues.read(kid_size))
+                        elif kid == _CUE_CLUSTER:
+                            cluster = _read_uint(cues.read(kid_size))
                         cues.seek(kid_start + kid_size)
+                    if clusters is not None and track in wanted \
+                            and cluster is not None and when is not None:
+                        clusters["scale"] = scale
+                        clusters[when * scale / 1e9] = segment + cluster
                     if track is not None:
                         tracks.append((track, duration))
                 cues.seek(child_start + child_size)
@@ -396,6 +407,88 @@ def video_keyframes(path, budget_s=4.0):
             return []
         return [when for when, _end in
                 cue_lines(stream, [number], budget_s).get(number, [])]
+    except Exception:
+        return []
+    finally:
+        _close(stream, path)
+
+
+def frame_sizes(path, spans, budget_s=4.0):
+    """For each (from, to) in `spans`, the picture's [(seconds, bytes)] in
+    order, or None where that stretch is not all on disk. Only the blocks'
+    headers are read, never a picture. For a file on this disk: over a link
+    every step would be a request."""
+    out = [None] * len(spans)
+    stream = None
+    try:
+        number = next((t["number"] for t in _all_tracks(path)
+                       if t["type"] == _VIDEO_TRACK), None)
+        if number is None:
+            return out
+        clusters = {}
+        cue_lines(path, [number], budget_s, clusters)
+        scale = clusters.pop("scale", 0)
+        if not clusters:
+            return out
+        stream, _start, end = _open(path)
+        deadline = time.monotonic() + float(budget_s)
+        for index, (low, high) in enumerate(spans):
+            before = [t for t in clusters if t <= low]
+            stream.seek(clusters[max(before) if before else min(clusters)])
+            frames, whole = [], False
+            for element, size, offset in _walk(stream, end, deadline):
+                if element != _CLUSTER:
+                    continue
+                base = 0
+                for child, child_size, child_start in _walk(
+                        stream, offset + size, deadline):
+                    if child == _CLUSTER_TIME:
+                        base = _read_uint(stream.read(child_size))
+                        continue
+                    if child == _BLOCK_GROUP:
+                        for kid, kid_size, _at in _walk(
+                                stream, child_start + child_size, deadline):
+                            if kid == _BLOCK:
+                                child, child_size = kid, kid_size
+                                break
+                    if child not in (_SIMPLE_BLOCK, _BLOCK):
+                        continue
+                    if _read_vint(stream) != number:
+                        continue
+                    header = stream.read(2)
+                    when = (base + int.from_bytes(header, "big", signed=True)
+                            ) * scale / 1e9
+                    frames.append((when, child_size))
+                # A hole reads as zeros and ends the walk short of the
+                # cluster's own end.
+                if stream.tell() < offset + size:
+                    break
+                if base * scale / 1e9 > high:
+                    whole = True
+                    break
+            else:
+                whole = stream.tell() >= end
+            if whole:
+                out[index] = sorted(f for f in frames if low <= f[0] <= high)
+        return out
+    except Exception:
+        return out
+    finally:
+        _close(stream, path)
+
+
+def _all_tracks(path):
+    """Every track of the file, not only the text ones."""
+    stream = None
+    try:
+        stream, _start, end = _open(path)
+        deadline = time.monotonic() + 4.0
+        for element, size, offset in _walk(stream, end, deadline):
+            if element == _TRACKS:
+                return _tracks_from(stream, offset + size, deadline)
+            if element == _CLUSTER:
+                break
+        return []
     except Exception:
         return []
     finally:

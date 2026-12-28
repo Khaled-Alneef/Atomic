@@ -1909,3 +1909,25 @@ miss timed, also on the anime I am watching now"*. Two causes, one each.
 "Post-Credits Scene" was read as credits and offered Next Episode over the scene
 (`player._chapter_words`). Frozen build, a copy of his data: both buttons came up over
 the song and landed on the first shot after it.
+
+## A song's own two cuts say when the buttons come (28 December 2026)
+
+*"the skip intro button appeared 3 sec early or so, the next ep is too late!"*
+Yozakura S01E13: IntroDB filed the opening at 92-182 (94.01-183.98 by its frames)
+and the file's "Credits" chapter is 1352.1 for an ending that starts at 1336.0.
+
+- **A broadcast song is 2157 frames, 89.965s, between two hard cuts**, and a cut is a
+  compressed frame several times its neighbours' size. `mkv_subs.frame_sizes` reads
+  the sizes from block headers, `skiptimes.song_at` finds the pair near any source's
+  start, `player._find_songs` keeps asking while a torrent arrives. Nothing is decoded.
+- **Only the exact length counts.** Allowing a frame or two more moved Black Clover
+  S02E13's right 1340.2 to 1339.0. The pair with the least talk between it wins, not
+  the largest: E07's largest was at 1325.3, still talking.
+- Keyframes alone do not do it: 94.01 is not one. Right on E13 and E14 (both songs),
+  E07 and E12 (endings); E11's ending is 0.35s late; no pair on the openings of E07,
+  E11 and E12, which keep the filed time.
+- Not covered: links, .mp4, a file with no text track. A jump straight to the ending
+  of a torrent still arriving keeps the old time until the song's end is on disk.
+
+The same episode had no Skip Intro at all before: "Scene 1" is a number, not a name,
+and `_on_skips` had refused the opening as inside a story chapter (`_CHAPTER_NUMBERED`).
