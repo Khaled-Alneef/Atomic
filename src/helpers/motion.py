@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 20
+VERSION = 21
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -228,6 +228,20 @@ STAY_EXACT = 0.02
 # thing is still all over").
 STAY_DRIFT = 6.0
 STAY_VOTE = 0.5
+# **A still thing that jumps is a person** (28 December 2026, Mission: Yozakura
+# Family S01E16 3:58, EMBER, "there is an issue in the smoothing as you can see":
+# a man walking before a forest that pans 4.6px a frame, his outline in dashes).
+# He is drawn on threes: the same to the pixel for two frames, then 3px up or down.
+# Standing, his face passed every test a title does and was held in place, but his
+# outline was not, and went with the forest. A title never jumps: where a still edge
+# was a frame ago and the search now finds it moved, is counted. JUMP_SHARE of them
+# at once, over JUMP_MANY of the picture, and it is someone the camera follows: the
+# film's own frames, as for THING_MOST, which only looks under a FAST camera. On
+# that shot 0.30-0.57 of them jump every third frame, of the title printed beside
+# him 0.01. It holds for JUMP_HOLD film frames after the last jump, or to the cut.
+JUMP_SHARE = 0.25
+JUMP_MANY = 0.0005
+JUMP_HOLD = 48
 # Above this share of the detail the still layer is the picture, not a thing on
 # it, and the camera is decided as it was before there was one.
 STILL_SHARE = 0.4
@@ -390,6 +404,10 @@ _CAM = """//!BUFFER CAM
 //!VAR uint vivids
 //!VAR uint inks
 //!VAR uint inked
+//!VAR uint stood
+//!VAR uint jumped
+//!VAR uint alive
+//!VAR float shows
 //!STORAGE
 
 """
@@ -588,11 +606,13 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     bool sure= want>0.99&&gap_<0.5+0.03*moved;
     bool stay= cut&&wordy>0u&&stays==1u; knew= stay?4u:(cut?0u:(knew>0u?knew-1u:0u)); clean= cand&&wordy==0u&&maybe==0u?1u:0u; maybe= cand&&(clean>0u||maybe>0u)?maybe+1u:0u; fades= cut?0u:fades; cnew=0u; chere=0u; calong=0u; good_=good; carry_=carry; young= cut||(fades==0u&&maybe==0u)?0u:(clean>0u?10u:(young>0u?young-1u:0u));
     words= cut||!low?0u:(gap_<0.5+0.35*moved?min(words+1u,99u):1u); wordy= cut&&!stay?0u:(low||fade||stay?12u:(wordy>0u?wordy-1u:0u)); kept= wordy>0u?min(kept+1u,99u):0u; bool wait= low&&knew==0u&&carry<=0.0&&float(words)<clamp(WORDS_LEARN_N/max(moved,1.0),3.0,8.0);
+    shows=pshown; alive= cut||pshown<0.6?0u:(alive>0u?alive-1u:0u);
     if(cut){ good=12u; want=0.0; } else good= want>0.0?min(good+(sure?SURE_STEP_N:1u),12u):0u;
     // Under half a pixel a frame there is nothing to see, and a still shot is
     // left perfectly still.
     float far=0.0; for(int i=0;i<4;i++) far=max(far,length(model(vec2(i%2==0?-1.0:1.0,i<2?-0.5:0.5)))); want*=smoothstep(0.3,0.6,far);
-    carry= wait?0.0:good<12u?min(want,carry):(want<carry||sure?want:min(want,carry+0.25));
+    if(alive>0u) good=0u;
+    carry= wait||alive>0u?0.0:good<12u?min(want,carry):(want<carry||sure?want:min(want,carry+0.25));
     // ... the answer if they are words, taken by "are they words?"
     if(far<0.6) maybe=0u; if(maybe>1u){ good_=min(good_+(sure?SURE_STEP_N:1u),12u); carry_= good_<12u?min(wrest,carry_):(wrest<carry_||sure?wrest:min(wrest,carry_+0.25)); } }
   imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("WORDS_COME_N",str(WORDS_COME)).replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("WORDS_BAND_N",str(WORDS_BAND)).replace("WORDS_STILL_N",str(WORDS_STILL)).replace("WORDS_EDGE_N",str(WORDS_EDGE)).replace("WORDS_REST_N",str(WORDS_REST)).replace("WORDS_MOST_N",str(WORDS_MOST)).replace("WORDS_LEARN_N",f"{WORDS_LEARN*H/1080:.2f}").replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)),"16 16")
@@ -765,7 +785,9 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
   if(s>0.25&&(s<0.75||was(o))) for(int y=-{STAY_REACH};y<={STAY_REACH};y++)for(int x=-{STAY_REACH};x<={STAY_REACH};x++) if(near<{STAY_SOME}.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) near+=1.0;
   v= near>={STAY_SOME}.0?1.0:0.0;
   if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if(n.y>{STAY_VOTE}*n.x||n.x*64.0<{STAY_MANY}.0) v=0.0; }}
-  if(float(o.y)>mix(float(y0)*2.0,float(y1)*2.0+2.0,1.0-{WORDS_BAND})){{
+  bool band=float(o.y)>mix(float(y0)*2.0,float(y1)*2.0+2.0,1.0-{WORDS_BAND});
+  if((wordy==0u||!band)&&imageLoad(STP,o).r>0.5){{ atomicAdd(stood,1u); if(SS_tex((vec2(o)+0.5)*SS_pt).g>0.5) atomicAdd(jumped,1u); }}
+  if(band){{
     if(s>0.75&&v>0.0){{ float a=9.0, b=-9.0; bool vv=false; for(int j=0;j<9;j++){{ vec3 c=fr(cur,o+ivec2(j%3-1,j/3-1)).rgb; vv=vv||vivid(c); a=min(a,hi_(c)); b=max(b,lo_(c)); }} atomicAdd(edges,1u); if(a<{INK_DARK}) atomicAdd(darks,1u); if(b>{INK_BRIGHT}) atomicAdd(brights,1u); if(vv) atomicAdd(vivids,1u); }}
     uint k= v<0.5&&wordy>0u&&inks>0u&&imageLoad(STP,o).r>-0.05?ink(o):0u;
     // Held before is asked of STP (a quarter there), not of STS: that is an average
@@ -777,6 +799,8 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
       float clear=c1[0]*c2[0]+c1[1]*c2[1]+c1[2]*c2[2]+c1[3]*c2[3];
       if(one[0]*two[0]+one[1]*two[1]+one[2]*two[2]+one[3]*two[3]>0.5) for(int j=1;j<={INK_REACH};j++) for(int i=0;i<4;i++) if(v<0.5&&on[i]>0.5){{ ivec2 q=ivec2(x+(i<2?w:n)*float(i%2==0?j:-j)); bool same=ink(q)==k; if(same&&clear>0.5&&imageLoad(STP,q).r>0.2) v=1.0; if(SS_tex((vec2(q)+0.5)*SS_pt).r>0.75&&was(q)) v=1.0; if(!same) on[i]=0.0; }} }} }} }}
   imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
+    p("is it alive",["NIL7","CAM","ST"],1,1,"NIL13",1,f"""void hook(){{ if(isnew==1u){{ if(shows>0.8&&float(jumped)>{JUMP_MANY}*am_w*am_h&&float(jumped)>{JUMP_SHARE}*float(stood)){{ alive={JUMP_HOLD}u; carry=0.0; good=0u; }} stood=0u; jumped=0u; }}
+  imageStore(out_image,ivec2(0),vec4(0.0)); }}""","1 1")
     # **A soft margin round the letters** (the same picture). Holding just what was
     # found still, the picture gliding past picked up the letters' thin shadow, and
     # at each pixel it was one frame or the other. So STS is how much of what is
@@ -786,7 +810,7 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
     # the two edges alone, 2 with both (51 at worst). A title fading in over a pan
     # (E01 5:20) was broken for 7 film frames and is rough for one faint one. Nine
     # scenes with no words over a moving camera are the same to the pixel.
-    p("for the next frame",["SS","NIL7","F0","F1","STL","STS","STP","CAM","ST"],(W+7)//8,(H+7)//8,"NIL8",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
+    p("for the next frame",["SS","NIL13","F0","F1","STL","STS","STP","CAM","ST"],(W+7)//8,(H+7)//8,"NIL8",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   float s=0.0; ivec2 m=imageSize(STL)-1; for(int j=0;j<25;j++) s+=imageLoad(STL,clamp(o+2*ivec2(j%5-2,j/5-2),ivec2(0),m)).r; s/=25.0; float w=kept>1u?imageLoad(STS,o).r:0.0; if(w>s){ vec3 d=abs(fr(0u,o).rgb-fr(1u,o).rgb); s=max(s,w*(knew>1u?1.0:1.0-smoothstep(0.05,0.1,max(d.r,max(d.g,d.b))))); if(s<0.02) s=0.0; } imageStore(STS,o,vec4(s));
   // What changes while the words are up is none of them, for ten frames (below 0).
   vec3 ch=abs(fr(0u,o).rgb-fr(1u,o).rgb); float was_=imageLoad(STP,o).r, no= kept>1u&&max(ch.r,max(ch.g,ch.b))>0.1?-1.0:min(was_<-0.05?was_+0.1:0.0,0.0);
@@ -833,7 +857,7 @@ void hook(){ if(isnew==0u||(wordy==0u&&maybe==0u)) return; ivec2 o=ivec2(gl_Glob
       new=t*smoothstep(NEW_LO,NEW_HI,top(max(l-f,f-h))); } }
   imageStore(BGT,o,vec4(c,v,own,new)); }""".replace("EDGE_N",str(WORDS_EDGE)).replace("WORDS_BAND_N",str(WORDS_BAND)).replace("NEW_LO",str(WORDS_NEW[0])).replace("NEW_HI",str(WORDS_NEW[1])),"1 1 8 8")
     # Taken together with the camera's other answer (good_, carry_): see WORDS_COME.
-    p("are they words?",["BGA","CAM","ST"],1,1,"BGC",1,"""void hook(){ if(isnew==1u&&maybe>1u&&float(cnew)>200.0&&float(chere)>STAY0*float(cnew)&&float(chere-min(chere,calong))>STAY1*float(cnew)){ fades=1u; maybe=0u; good=good_; carry=carry_; wordy=12u; kept=2u; words=0u; }
+    p("are they words?",["BGA","CAM","ST"],1,1,"BGC",1,"""void hook(){ if(isnew==1u&&alive==0u&&maybe>1u&&float(cnew)>200.0&&float(chere)>STAY0*float(cnew)&&float(chere-min(chere,calong))>STAY1*float(cnew)){ fades=1u; maybe=0u; good=good_; carry=carry_; wordy=12u; kept=2u; words=0u; }
   imageStore(out_image,ivec2(0),vec4(0.0)); }""".replace("STAY0",str(WORDS_STAY[0])).replace("STAY1",str(WORDS_STAY[1])),"1 1")
     p("behind the words",["BGC","F0","F1","BG0","BG1","BGT","LAY","STS","STL","CAM","ST"],(W+7)//8,(H+7)//8,"BGB",1,LOAD+_SAMPLE+BACK+"""vec4 last(vec2 q, vec3 at_x){ q-=0.5; vec2 b=floor(q), f=q-b; ivec2 o=ivec2(b); vec4 x=w4(f.x), y=w4(f.y); vec3 s=vec3(0.0), lo=vec3(9.0), hi=vec3(-9.0); vec4 g=vec4(0.0); float mn=1.0;
   for(int j=0;j<4;j++)for(int k=0;k<4;k++){ ivec2 n=clamp(o+ivec2(k-1,j-1),ivec2(0),imageSize(BGT)-1); vec3 c=bg(1u-cur,n).rgb; vec4 t=imageLoad(BGT,n); float v= t.b>0.5&&top(abs(c-at_x))<0.1?0.0:t.g; s+=c*x[k]*y[j]; mn=min(mn,v);

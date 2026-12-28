@@ -1595,6 +1595,12 @@ needs:
   `fps=240,hwupload,libplacebo=custom_shader_path=...` on an ffv1 cut, with
   `carry` written into an 8x8 corner; check text pixels against the film's own
   two frames, never against one still reference (titles fade).
+- **A still thing that jumps is a person** (28 December 2026, Yozakura S01E16
+  3:58: a man walking before a slow pan, his outline in dashes). Drawn on threes,
+  he is still to the pixel for two frames, so half his face was held as a title is
+  and his outline went with the forest. The count that tells them apart is still
+  edges that move at once (motion.JUMP_SHARE): 0.30-0.57 for him, 0.05 at most for
+  titles, fading or not. The shot then plays the film's own frames.
 - **Layers of one pan at different depths are carried whole.** A part off the
   camera by up to PARALLAX (a quarter) of its motion counts as reproduced; it
   glides and snaps by its difference once a frame (4-5px on A-Rank E01's
