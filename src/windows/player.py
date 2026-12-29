@@ -4451,6 +4451,7 @@ class PlayerPage(GlassPage):
         self._work.sub_page.connect(self._on_sub_page)
         self._work.sub_arrived.connect(self._on_sub_arrived)
         self._sub_page_token = 0
+        self._sub_page_owed = None      # see _open_owed_page
         self._work.sub_synced.connect(self._on_sub_synced)
         self._work.sub_fit.connect(self._on_sub_fit)
 
@@ -6499,6 +6500,8 @@ class PlayerPage(GlassPage):
         # its own search is what _auto_apply_subtitle matches against.
         self._sub_auto_done = False
         self._pending_sub_choice = None
+        self._sub_page_owed = None
+        self._sub_page_token += 1       # nor a wait for the last one's file
         # And its own search, deferred to the first frame - see
         # _ensure_subtitle_search.
         self._subs_search_started = False
@@ -7117,6 +7120,7 @@ class PlayerPage(GlassPage):
         self._auto_apply_subtitle()
         if final:
             self._maybe_start_fit()
+            self._open_owed_page()
 
     def _auto_apply_subtitle(self):
         """Load the subtitle this title was last watched with.
@@ -7431,6 +7435,7 @@ class PlayerPage(GlassPage):
                     # one keeps the delay it already has.
                     self._start_sub_sync(path, run)
                 self._remember_subtitle_choice()
+                self._open_owed_page()      # a machine's took a person's place
                 if self._panel is not None                         and getattr(self._panel, "kind", "") == "subs":
                     self._open_subtitle_panel(rebuild=True)
                 return
@@ -8084,7 +8089,8 @@ class PlayerPage(GlassPage):
             logs.info("subtitle fit: nothing fits and the release does not name "
                       f"this title - {sub_sync.file_name(media)}")
             show_toast(self._toast_anchor(), self.WRONG_SHOW_TEXT)
-        self._auto_fit_pick()
+        if not self._auto_fit_pick():
+            self._open_owed_page()
 
     def _auto_fit_pick(self):
         """Load the row made for this file, when nothing of his stands in
@@ -8198,8 +8204,13 @@ class PlayerPage(GlassPage):
             if failed_url == self._fit_pick_url and self._auto_fit_pick():
                 return
             self._auto_apply_subtitle()
-            if self._sub_auto_done:
+            # By the row, not _sub_auto_done: that is set as well when there
+            # is no remembered pick at all, and "Loading Subtitle..." was
+            # then left up with nothing loading.
+            if self._sub_row is not None:
                 return      # a replacement is loading; its toast owns the box
+            if self._open_owed_page():
+                return
             # Nothing left to try. A site out of downloads is the reason
             # worth giving, whichever row happened to fail last.
             message = next(filter(None, (
@@ -12049,17 +12060,59 @@ class PlayerPage(GlassPage):
         """The site has no downloads left for the app: open the row's page
         and wait for the file he downloads there (helpers/subtitle_inbox).
 
-        Only for a row he pressed. An automatic pick fails as it always did
-        and goes on to the next row - nothing opens a browser over an
-        episode by itself."""
+        At once for a row he pressed. An automatic pick is noted and goes on
+        to the next row first; _open_owed_page decides once they have all
+        had their turn."""
         if self._closing or run != self._run:
             return
         if self._sub_auto_url:
+            if self._sub_page_owed is None:
+                self._sub_page_owed = (result, label)
             self._on_failed(subtitles_module.limit_message(result)
                             or "That Subtitle Could Not Be Downloaded", run)
             return
         if not self._sub_row or self._sub_row[0] is not result:
             return              # another row was pressed since
+        self._open_sub_page(result, label, run)
+
+    def _open_owed_page(self):
+        """Open the page of the row the app wanted by itself and was refused.
+        True when it did.
+
+        His report, 30 December 2026: "when pressed next ep, and the SubDL
+        could not load, it did not open the site for me!" - "I did not press
+        anything". His log, Yozakura S01E25 and E26: every SubDL row refused
+        within a second of the first frame, then a machine translation on
+        one and nothing on the other, and the page only when he pressed a
+        row himself. So it opens when no person's translation is on screen,
+        on its way or left to try. Once an episode, never over a pick of his
+        own or Off, for the first row refused: the one matching what he
+        last watched with."""
+        if self._sub_page_owed is None or self._closing \
+                or self._sub_hand_pick or not self._subs_search_done \
+                or self._pending_sub_choice is not None:
+            return False
+        result, label = self._sub_page_owed
+        current, provider = self._sub_row or (None, None)
+        if provider or (current and not current.get("translated")):
+            return False
+        lang = str(result.get("lang") or "").lower()
+        if not self._fit_done and any(
+                str(s.get("lang") or "").lower() == lang
+                and not s.get("translated")
+                and str(s.get("url") or "") not in self._sub_auto_failed
+                for s in self._subtitles):
+            return False                # the fit pass has still to choose
+        if any(subtitles_module.is_arabic_code(t.get("lang"))
+               for t in self._muxed_subs()):
+            return False
+        self._sub_page_owed = None
+        if not subtitles_module.browser_page(result):
+            return False
+        self._open_sub_page(result, label, self._run)
+        return True
+
+    def _open_sub_page(self, result, label, run):
         page = subtitles_module.browser_page(result)
         before = subtitle_inbox.snapshot(subtitle_inbox.folder())
         # The browser is about to cover the picture.

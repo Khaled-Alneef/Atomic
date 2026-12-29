@@ -1964,6 +1964,9 @@ Cloudflare check: never read its pages from the app. A row he clicks opens in hi
 browser and `helpers/subtitle_inbox` watches Downloads for 10 minutes;
 `subtitles.adopt` files what arrives as that row's own. The address Windows keeps
 beside a download (`:Zone.Identifier`) says which row it is, and turns away other
-sites' files. An automatic pick never opens a browser. The API's `subtitlePage` is not
+sites' files. An automatic pick opens it too since 30
+December 2026 (his Next Episode: "I did not press anything"), but only once no person's
+translation is loaded, loading or left to try, and once an episode
+(`player._open_owed_page`). The API's `subtitlePage` is not
 in its documentation: without it the show's season list opens, whose address needs
 some word after the id (`/sd1671873` is a 404, `/sd1671873/title` redirects).

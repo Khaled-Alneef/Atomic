@@ -43,6 +43,8 @@ NOTES = {
         "When SubDL has no downloads left for the day, clicking one of its "
         "subtitles opens its page in your browser. Press Download there and "
         "Atomic loads the file into the video.",
+        "That page also opens by itself when an episode starts and SubDL is the "
+        "only place left with a proper Arabic translation.",
     ],
     "3.55": [
         "A different show can no longer play in place of the one you picked "
