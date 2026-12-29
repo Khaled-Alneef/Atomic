@@ -1832,6 +1832,22 @@ episodes 11 and 12, AnimeTosho's 86 release pages none, SubSource all 12.
   say whether that was his pick.
 - `subtitles.search` logs a source that raises. Two had died there in silence.
 
+## TheSubtitleDB is a source, with no key (29 December 2026)
+
+*"the damn subdl had no more credits, find me another site that has Arabic
+subtitles for the anime I am watching"*. `subtitles._thesubtitledb`
+(api.thesubtitledb.org): 500 downloads an hour per address, 0.3s an answer, Arabic
+for 13 of Yozakura's 51 episodes and for most of his library. It ranks ahead of
+SubDL so the fit pass spends SubDL last.
+
+- **Nothing but SubDL had Arabic for Yozakura S01E21-24.** Asked and empty: subf2m,
+  gestdown, AnimeTosho's Erai-raws, VARYG and ToonsHub releases (no Arabic track in
+  season 1). Podnapisi is gone; Wyzie wants a key.
+- **Its terms want its credit where a user finds it**: Settings, under the subtitle
+  keys (`TSDB_CREDIT`). It stays.
+- Its ids are not OpenSubtitles' file numbers (0 of 13), so one file can be listed
+  from both. Some rows filed Arabic are French or ruined: `_holds_arabic`.
+
 ## A release date is checked by how near it is (25 December 2026)
 
 His ask: *"check the black clover dates of ep release, and make it check for the
@@ -1931,3 +1947,12 @@ and the file's "Credits" chapter is 1352.1 for an ending that starts at 1336.0.
 
 The same episode had no Skip Intro at all before: "Scene 1" is a number, not a name,
 and `_on_skips` had refused the opening as inside a story chapter (`_CHAPTER_NUMBERED`).
+
+**A download is kept on disk** (the same evening). His log: Yozakura S01E24's Arabic
+came down at 18:38, Atomic was reopened at 18:47, and SubDL refused the same file until
+3:00 AM. `subtitle_files/` in the data folder holds what the site sent (30MB, oldest
+used goes first) until the episode is marked watched (`forget_files`; a pack until its last
+episode, anything unused 14 days), and `fetch` and `cached_text` read it before asking anybody. A SubDL
+row naming a run of episodes ("[1 ~ 27] Complete") carries `want` now: it had been
+opened at its largest file, and one download serves the whole season. Tested on made-up
+zips only (rule 15).

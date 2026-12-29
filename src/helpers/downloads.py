@@ -1059,6 +1059,8 @@ def _run_video(job) -> str:
                     lang = str(chosen.get("lang") or "ar").lower()[:2] or "ar"
                     with open(f"{base}.{lang}.{suffix}", "w", encoding="utf-8") as handle:
                         handle.write(text)
+                    # Beside the video now, so no second copy is kept.
+                    subtitles.forget_files([chosen])
                 else:
                     logs.info(f"download: the subtitle for {job.get('label')} "
                               f"could not be fetched ({chosen.get('source')})")

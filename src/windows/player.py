@@ -58,6 +58,7 @@ import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from PyQt6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF,
                           QRect, QRectF, QRegularExpression, Qt, QTimer,
@@ -4111,6 +4112,18 @@ class _KeyRelay(QObject):
         return event.isAccepted()
 
 
+def _sweep_subtitle_folders():
+    """The player's subtitle folders an earlier run left behind: one goes with
+    its page, so an app that was ended with the player open leaves it. Only
+    those a day old, since a second Atomic may be playing."""
+    try:
+        for folder in Path(tempfile.gettempdir()).glob("atomic-subs-*"):
+            if time.time() - folder.stat().st_mtime > 86400:
+                shutil.rmtree(folder, ignore_errors=True)
+    except OSError:
+        pass
+
+
 class PlayerPage(GlassPage):
     """The player, as a page covering the whole window.
 
@@ -6964,6 +6977,7 @@ class PlayerPage(GlassPage):
 
     def _write_subtitle(self, text, fmt):
         if self._temp_dir is None:
+            _sweep_subtitle_folders()
             self._temp_dir = tempfile.mkdtemp(prefix="atomic-subs-")
         suffix = "ass" if str(fmt).lower() in ("ass", "ssa") else "srt"
         path = os.path.join(self._temp_dir, f"{uuid.uuid4().hex}.{suffix}")
@@ -10927,6 +10941,8 @@ class PlayerPage(GlassPage):
         if _mark_watched(self.entry, self.season, self.episode):
             show_toast(self._toast_anchor(), "Marked As Watched")
         clear_resume(self.entry, self.season, self.episode)
+        # The one on screen is mpv's own copy, so this takes nothing away.
+        subtitles_module.forget_files(self._subtitles)
 
     def _watch_cadence(self):
         """Watch how the picture is actually being presented, and step

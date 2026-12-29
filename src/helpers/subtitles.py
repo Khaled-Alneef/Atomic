@@ -43,6 +43,7 @@ still answer.
 
 import concurrent.futures
 import gzip
+import hashlib
 import html
 import io
 import json
@@ -53,9 +54,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 
-from . import app_settings, logs, net, title_match
+from . import app_settings, logs, net, storage, title_match
 
 # A long anime's broadcast numbering (see _overall_query); a build where
 # it fails to import asks OpenSubtitles by season only, as before.
@@ -834,6 +836,14 @@ def _subdl(query, deadline) -> list:
                     continue
             except Exception:
                 pass
+        link = urllib.parse.urljoin("https://dl.subdl.com/", path)
+        # "[1 ~ 27] Complete" is one zip for the season, and with nothing to
+        # say which episode was wanted _unpack took its largest file. The
+        # fragment is never sent (see _subsource).
+        want = None
+        if want_episode is not None and _names_a_pack(name):
+            want = [want_season or 1, want_episode, overall or None]
+            link += f"#S{want[0]:02d}E{want_episode:02d}"
         results.append({
             "source": "SubDL",
             "name": name[:120],
@@ -841,7 +851,8 @@ def _subdl(query, deadline) -> list:
             "lang": str(code or "ar").lower()[:5],
             # The API hands back a site-relative path; the files live on
             # the dl host, zipped.
-            "url": urllib.parse.urljoin("https://dl.subdl.com/", path),
+            "url": link,
+            "want": want,
             # Read off the row rather than asserted: an .ass handed to
             # mpv named .srt is the bug that silently broke every .ass
             # from every source once already (see _parse_ass).
@@ -1026,6 +1037,98 @@ def _subsource(query, deadline) -> list:
     return results
 
 
+# TheSubtitleDB (api.thesubtitledb.org), no key and no account.
+#
+# **The owner, 29 December 2026**: "the damn subdl had no more credits,
+# find me another site that has Arabic subtitles for the anime I am
+# watching". It gives an address 500 downloads an hour where SubDL gives a
+# number a day (_REFUSED_UNTIL). Measured that evening: an answer in 0.3s
+# (20s twice in about 200), and Arabic for 13 of Mission: Yozakura Family's 51 episodes (S01E01-03 and E10, S02E01,
+# E15-17, E19-23), Black Clover S02E13 11, Vikings S01E01 43, Attack on
+# Titan S01E05 33. Nothing for Yozakura S01E11-27: SubDL alone had those.
+#
+# Its terms want its credit where a user can find it: Settings carries it
+# under the subtitle keys (TSDB_CREDIT). Do not remove that line.
+_TSDB_API = "https://api.thesubtitledb.org"
+TSDB_CREDIT = ("This product uses the TSDB API but is not endorsed by or "
+               "affiliated with TSDB.")
+TSDB_URL = "https://thesubtitledb.org"
+_TSDB_MAX_ROWS = 30             # The Dark Knight has 104
+
+
+def _thesubtitledb_items(imdb_id, season, episode, deadline):
+    """Its Arabic rows for a film or an episode, None when it has no such
+    episode (a 404)."""
+    path = f"/v1/by-imdb/{urllib.parse.quote(imdb_id, safe='')}"
+    if episode:
+        path += f"/season/{int(season or 1)}/episode/{int(episode)}"
+    url = f"{_TSDB_API}{path}?lang=ar&limit=100"
+    timeout = net.step_timeout(deadline, DEFAULT_TIMEOUT)
+    if timeout is None or refused(url):
+        return []
+    try:
+        body = json.loads(_get_text(url, timeout))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        if error.code == 429:
+            _note_refusal(url, error)
+            return []
+        raise
+    block = (body if isinstance(body, dict) else {}).get("subtitles")
+    items = block.get("items") if isinstance(block, dict) else None
+    return [i for i in items or [] if isinstance(i, dict)]
+
+
+def _thesubtitledb(query, deadline) -> list:
+    imdb_id = str(query.get("imdb_id") or "")
+    if not imdb_id.startswith("tt"):
+        return []
+    season = int(query.get("season") or 1)
+    episode = int(query.get("episode") or 0) or None
+    items = _thesubtitledb_items(imdb_id, season, episode, deadline)
+    overall = None
+    if episode and season > 1 and items != []:
+        # One Piece is one long season there (S21E01 is a 404, S01E892 has
+        # ten), and a fansub's name counts the same way inside a season:
+        # Black Clover S02E13's rows are all "- 064".
+        numbered = _overall_query(query, deadline)
+        overall = numbered["episode"] if numbered else None
+        if items is None and numbered:
+            items = _thesubtitledb_items(imdb_id, 1, overall, deadline)
+    playing = str(query.get("release") or "")
+    results = []
+    for item in items or []:
+        url = str(item.get("download_url") or "")
+        if not url.startswith(_TSDB_API + "/") \
+                or not is_arabic_code(item.get("language")):
+            continue
+        # A row fitting several releases names one to a line.
+        names = [n.strip() for n in str(item.get("release_name") or "").splitlines()
+                 if n.strip()] or ["Arabic subtitle"]
+        if episode:
+            # Vikings S01E01 held a "Vikings.S02E02" among its 43. With no
+            # broadcast number to read "- 064" by, only a name stating its
+            # season as well can be called another episode.
+            names = [n for n in names
+                     if not _names_other_episode(n, season, episode, overall)
+                     or (season > 1 and not overall and not _NAME_SXE_RE.search(n))]
+            if not names:
+                continue
+        name = min(names, key=lambda n: _timeline_rank(n, playing))[:120]
+        row = {"source": "TheSubtitleDB", "name": name, "release": name,
+               "lang": "ar", "url": url,
+               "format": str(item.get("format") or "").lower().replace("ssa", "ass"),
+               "rating": 0}
+        # Not folded with OpenSubtitles' copy of the same file: none of 13
+        # file numbers known from there is an id here.
+        if item.get("ai") or item.get("ai_transcribed"):
+            row["translated"] = True
+        results.append(row)
+    results.sort(key=lambda r: _timeline_rank(r["name"], playing))
+    return results[:_TSDB_MAX_ROWS]
+
+
 # The same episode, numbered the way OpenSubtitles files a long anime.
 #
 # **The owner, 7 November 2026**: One Piece is seasons here and "one very
@@ -1083,6 +1186,19 @@ _NAME_SEASON_RE = re.compile(r"\b(?:S|Season\s?)(\d{1,2})(?![\dE])", re.I)
 _NAME_SXE_RANGE_RE = re.compile(
     r"\bS(\d{1,2})[\s._-]?E(\d{1,4})\s*(?:~|-|to)\s*E?(\d{1,4})(?=\s*(?:$|[\[(]))", re.I)
 _NAME_RANGE_RE = re.compile(r"(?<![\d.])(\d{1,4})\s*(?:~|-|to)\s*(\d{1,4})(?![\d.]*\d)", re.I)
+
+
+def _names_a_pack(name) -> bool:
+    """True when `name` states a run of episodes: "S01E01-E12", "[1 ~ 27]"."""
+    try:
+        text = indexers._strip_noise(name) if indexers is not None else name
+    except Exception:
+        text = name
+    pack = _NAME_SXE_RANGE_RE.search(text)
+    if pack:
+        return int(pack.group(2)) < int(pack.group(3))
+    return not _NAME_SXE_RE.search(text) and any(
+        int(a) < int(b) for a, b in _NAME_RANGE_RE.findall(text))
 
 
 def _names_other_episode(name, season, episode, overall=None) -> bool:
@@ -1182,6 +1298,7 @@ _SOURCES = (
     # The same two, numbered as one long season - see _overall_query.
     ("OpenSubtitles", _opensubtitles_v3_overall),
     ("OpenSubtitles", _opensubtitles_org_overall),
+    ("TheSubtitleDB", _thesubtitledb),
     ("SubtitleCat", _subtitlecat),
     ("AnimeTosho", _animetosho),
 )
@@ -1294,8 +1411,12 @@ def search(title, *, year=None, season=None, episode=None, imdb_id=None,
 # SubtitleCat is last from 20 December 2026. It stood ahead of AnimeTosho
 # while it answered nothing at all; now that it answers, most of it is
 # machine translation, and that does not go above a release's own Arabic.
-SOURCE_PRIORITY = {"OpenSubtitles": 0, "SubDL": 1, "SubSource": 2,
-                   "AnimeTosho": 3, "SubtitleCat": 4}
+#
+# TheSubtitleDB stands ahead of SubDL (29 December 2026) because the fit
+# pass downloads in this order and stops at three that fit: what it finds
+# there is taken from no daily limit, and SubDL's had run out by 18:47.
+SOURCE_PRIORITY = {"OpenSubtitles": 0, "TheSubtitleDB": 1, "SubDL": 2,
+                   "SubSource": 3, "AnimeTosho": 4, "SubtitleCat": 5}
 
 
 # The words in a release name that decide whether two files share a
@@ -1486,9 +1607,124 @@ def _note_refusal(url, error):
                      f"again by the fit pass for {wait / 3600:.1f}h")
 
 
+# **A file downloaded once is kept on this disk.** The owner, 29 December
+# 2026: "the damn subdl had no more credits". His log: the Arabic for
+# Yozakura S01E24 came down at 18:38, Atomic was reopened at 18:47, and the
+# same file was asked for again and refused until 3:00 AM - _FETCHED dies
+# with the process and the player's own copy with the page. What is kept is
+# what the site sent, before unpacking, so a season's zip bought for one
+# episode answers all of them.
+#
+# **And deleted when the episode is finished** (his word the same evening:
+# "make sure that the subtitles are deleted locally when ep is finished, so
+# it does not take much size") - forget_files, from the player's watched
+# mark. A season's zip stays until the last episode it names. What nobody
+# finishes goes after SHELF_DAYS unused, or past SHELF_BYTES.
+SHELF_BYTES = 30 * 1024 * 1024
+SHELF_DAYS = 14
+_FINISHED = set()       # shelf names let go of, not kept again this session
+
+
+def _shelf(url):
+    name = hashlib.sha1(row_identity(url).split("#")[0].encode("utf-8"))
+    return storage.DATA_DIR / "subtitle_files" / (name.hexdigest() + ".bin")
+
+
+def _shelf_load(url) -> bytes:
+    try:
+        path = _shelf(url)
+        raw = path.read_bytes()
+        os.utime(path)          # the oldest *used* is what goes first
+        return raw
+    except OSError:
+        return b""
+
+
+def _shelf_save(url, raw):
+    try:
+        path = _shelf(url)
+        if path.name in _FINISHED:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # A name of its own: the fit pass saves from several threads.
+        fresh = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
+        fresh.write_bytes(raw)
+        os.replace(fresh, path)
+        total, stale = 0, time.time() - SHELF_DAYS * 86400
+        for old in sorted(path.parent.glob("*.bin"),
+                          key=lambda p: p.stat().st_mtime, reverse=True):
+            total += old.stat().st_size
+            if old != path and (total > SHELF_BYTES
+                                or old.stat().st_mtime < stale):
+                old.unlink()
+    except OSError as error:
+        logs.warning(f"subtitles: a download could not be kept ({error})")
+
+
+def _last_of_pack(name) -> int:
+    """The last episode a pack's name states."""
+    pack = _NAME_SXE_RANGE_RE.search(name)
+    if pack:
+        return int(pack.group(3))
+    return max((int(b) for a, b in _NAME_RANGE_RE.findall(name)
+                if int(a) < int(b)), default=0)
+
+
+def forget_files(rows):
+    """Delete what is kept for an episode that is finished: every row of its
+    list, since the fit pass downloads several. Never raises."""
+    gone = 0
+    for row in rows or ():
+        try:
+            if not row.get("url"):
+                continue
+            want = row.get("want")
+            name = str(row.get("release") or row.get("name") or "")
+            if want and _names_a_pack(name) \
+                    and max(int(n or 0) for n in want[1:]) < _last_of_pack(name):
+                continue        # the episodes after this one are in it
+            path = _shelf(row["url"])
+            _FINISHED.add(path.name)
+            if path.exists():
+                path.unlink()
+                gone += 1
+        except Exception as error:
+            logs.warning(f"subtitles: a kept file could not be deleted ({error})")
+    if gone:
+        logs.info(f"subtitles: episode finished, {gone} kept file(s) deleted")
+
+
+def _text_of(entry, raw) -> str:
+    """The subtitle in what a site sent, or None when there is none."""
+    text = decode(_unpack(raw, entry.get("name") or "", want=entry.get("want")))
+    # A downloaded HTML error page decodes perfectly and is not a
+    # subtitle; parse() would return zero cues and the player would show
+    # a blank track with no explanation.
+    if not text or (not _TIME_RE.search(text) and "dialogue:" not in text.lower()):
+        return None
+    return text
+
+
+def _remember(entry, text) -> str:
+    if len(_FETCHED) >= _FETCHED_MAX:
+        _FETCHED.pop(next(iter(_FETCHED)))
+    _FETCHED[row_identity(entry["url"])] = text
+    _note_format(entry, text)
+    return text
+
+
 def cached_text(entry) -> str:
-    """The text of a row already fetched this session, or None."""
-    return _FETCHED.get(row_identity((entry or {}).get("url")))
+    """The text of a row already downloaded, this session or before, or
+    None. Asks no site."""
+    if not entry or not entry.get("url"):
+        return None
+    kept = _FETCHED.get(row_identity(entry["url"]))
+    if kept is not None:
+        _note_format(entry, kept)
+        return kept
+    raw = _shelf_load(entry["url"])
+    text = _text_of(entry, raw) if raw else None
+    return _remember(entry, text) if text else None
 
 
 def fetch(entry: dict, deadline=None, polite=False) -> str:
@@ -1499,10 +1735,11 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
     `polite`: skip a host that has refused us (see _REFUSED_UNTIL)."""
     if not entry or not entry.get("url"):
         return None
-    key = row_identity(entry["url"])
-    if key in _FETCHED:
-        _note_format(entry, _FETCHED[key])
-        return _FETCHED[key]
+    kept = cached_text(entry)
+    if kept is not None:
+        return kept
+    if entry.get("want") and _shelf_load(entry["url"]):
+        return None             # the season's zip is here, without this episode
     if testing():
         return None
     if polite and refused(entry["url"]):
@@ -1521,18 +1758,26 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
         return None
     except Exception:
         return None
-    raw = _unpack(raw, entry.get("name") or "", want=entry.get("want"))
-    text = decode(raw)
-    # A downloaded HTML error page decodes perfectly and is not a
-    # subtitle; parse() would return zero cues and the player would show
-    # a blank track with no explanation.
-    if not text or (not _TIME_RE.search(text) and "dialogue:" not in text.lower()):
+    text = _text_of(entry, raw)
+    if not text:
+        if entry.get("want") and raw[:2] == b"PK":
+            _shelf_save(entry["url"], raw)
+            logs.info(f"subtitles: the {entry.get('source')} pack does not "
+                      f"name episode {entry['want'][1]}")
         return None
-    if len(_FETCHED) >= _FETCHED_MAX:
-        _FETCHED.pop(next(iter(_FETCHED)))
-    _FETCHED[key] = text
-    _note_format(entry, text)
-    return text
+    if entry.get("source") == "TheSubtitleDB" and not _holds_arabic(text):
+        logs.info("subtitles: a TheSubtitleDB row filed as Arabic is not")
+        return None
+    _shelf_save(entry["url"], raw)
+    return _remember(entry, text)
+
+
+def _holds_arabic(text) -> bool:
+    """Whether a file filed as Arabic is. Of 33 downloaded from
+    TheSubtitleDB two were French and one was letters already ruined (38
+    Arabic of 24,934); the smallest real one had 97 of 804."""
+    letters = len(_ARABIC_RANGE.findall(text))
+    return letters >= 200 or letters * 100 >= len(text)
 
 
 def _note_format(entry, text):

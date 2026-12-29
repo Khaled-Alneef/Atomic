@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 from . import (
     app_settings, changes, data_transfer, global_search, launchers, logs,
     nav_config, startup, storage, theme, uninstall, updater,
+    subtitles,
 )
 from .widgets import (confirm, finish_toast, frameless_dialog, inform,
                       show_toast, smooth_buttons, smooth_combo, use_hover_cursor)
@@ -1568,6 +1569,19 @@ class SettingsDialog(QDialog):
 
                 self.api_key_edits[name] = edit
                 self.api_key_states[name] = state
+            if "subdl" in names:
+                # Its terms ask for this wording and the link, where a
+                # user can find them (subtitles._thesubtitledb).
+                credit = QLabel(
+                    f'<a href="{subtitles.TSDB_URL}" style="color: '
+                    f'{theme.ACCENT};">TheSubtitleDB ↗</a> · Arabic '
+                    f"subtitles, no key needed. {subtitles.TSDB_CREDIT}",
+                    objectName="Muted")
+                credit.setWordWrap(True)
+                credit.setOpenExternalLinks(True)
+                credit.setTextInteractionFlags(
+                    Qt.TextInteractionFlag.TextBrowserInteraction)
+                form.addWidget(credit)
 
         form.addSpacing(18)
         show_keys = QCheckBox("Show keys")

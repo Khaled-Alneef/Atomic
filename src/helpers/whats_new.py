@@ -35,6 +35,11 @@ NOTES = {
         "new Motion Smoothing button next to the speed button. Your choice is "
         "kept for everything you watch.",
         "Turning it on while the video is paused keeps the picture on screen.",
+        "Arabic subtitles from TheSubtitleDB, with no key needed. They are "
+        "tried before SubDL, so its daily downloads last longer.",
+        "A subtitle you have downloaded once is kept, so watching the episode "
+        "again does not spend another download. It is deleted once you finish "
+        "the episode.",
     ],
     "3.55": [
         "A different show can no longer play in place of the one you picked "
