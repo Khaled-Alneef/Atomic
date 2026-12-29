@@ -1956,3 +1956,14 @@ episode, anything unused 14 days), and `fetch` and `cached_text` read it before 
 row naming a run of episodes ("[1 ~ 27] Complete") carries `want` now: it had been
 opened at its largest file, and one download serves the whole season. Tested on made-up
 zips only (rule 15).
+
+**A refused SubDL row opens its page** (the same night). Nothing but SubDL had
+Yozakura S01E24. Its limit is **300 downloads a day per internet address**, not the
+key's (subdl.com/api-doc; only a paid key has its own), and its site is behind a
+Cloudflare check: never read its pages from the app. A row he clicks opens in his
+browser and `helpers/subtitle_inbox` watches Downloads for 10 minutes;
+`subtitles.adopt` files what arrives as that row's own. The address Windows keeps
+beside a download (`:Zone.Identifier`) says which row it is, and turns away other
+sites' files. An automatic pick never opens a browser. The API's `subtitlePage` is not
+in its documentation: without it the show's season list opens, whose address needs
+some word after the id (`/sd1671873` is a 404, `/sd1671873/title` redirects).

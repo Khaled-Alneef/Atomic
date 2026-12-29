@@ -92,6 +92,7 @@ try:
 except ImportError:                                     # pragma: no cover
     streams_module = None
 try:
+    from helpers import subtitle_inbox
     from helpers import subtitles as subtitles_module
 except ImportError:                                     # pragma: no cover
     subtitles_module = None
@@ -2791,6 +2792,11 @@ class _WorkBridge(QObject):
     # A subtitle sync measurement: result dict, run, sync token, the
     # media file it was measured against, delay edits at its start.
     sub_synced = Signal(object, int, int, str, int)
+    # A row whose site is out of downloads and has a page to press instead
+    # (_on_sub_page), and the row whose file then arrived: row, label, run
+    # and, for the second, the wait it belongs to.
+    sub_page = Signal(object, object, int)
+    sub_arrived = Signal(object, object, int, int)
     # The fit pass over the Arabic rows (PlayerPage._sub_fit_worker):
     # {row identity: fit}, run, fit token, the media it was measured on.
     sub_fit = Signal(object, int, int, str)
@@ -4442,6 +4448,9 @@ class PlayerPage(GlassPage):
         # already holding rather than in a 2s box of its own that fades
         # while the translator is still working (see _pick_subtitle).
         self._work.note.connect(self._on_sub_note)
+        self._work.sub_page.connect(self._on_sub_page)
+        self._work.sub_arrived.connect(self._on_sub_arrived)
+        self._sub_page_token = 0
         self._work.sub_synced.connect(self._on_sub_synced)
         self._work.sub_fit.connect(self._on_sub_fit)
 
@@ -6893,6 +6902,12 @@ class PlayerPage(GlassPage):
             else:
                 text = subtitles_module.fetch(
                     result, net.deadline_in(SUBTITLE_BUDGET_S))
+                if not text and subtitles_module.browser_page(result):
+                    if subtitle_inbox.already_here(result):
+                        text = subtitles_module.cached_text(result)
+                    else:
+                        self._work.sub_page.emit(result, label, run)
+                        return
             if not text:
                 _say_sub_failure(result, "nothing came back from the download")
                 self._work.failed.emit(
@@ -11901,6 +11916,7 @@ class PlayerPage(GlassPage):
         # and the switch would look like it had done nothing.
         self._sub_auto_done = True
         self._sub_hand_pick = True      # Off is his too: nothing auto loads over it
+        self._sub_page_token += 1
         self._sub_row = None
         self._pending_sub_choice = None
         try:
@@ -12020,6 +12036,7 @@ class PlayerPage(GlassPage):
         # by a translator must not become the thing every future episode
         # of this title tries first.
         self._pending_sub_choice = (result, provider, label)
+        self._sub_page_token += 1       # a wait for another row's file ends
         self._sync_token += 1
         self._sync_skip = self._keeps_own_delay(result)
         self._drop_sub_toast()
@@ -12027,6 +12044,65 @@ class PlayerPage(GlassPage):
                                      toast_text, duration_ms=None)
         self._spawn(self._fetch_subtitle_worker, result, self._run,
                     provider, label)
+
+    def _on_sub_page(self, result, label, run):
+        """The site has no downloads left for the app: open the row's page
+        and wait for the file he downloads there (helpers/subtitle_inbox).
+
+        Only for a row he pressed. An automatic pick fails as it always did
+        and goes on to the next row - nothing opens a browser over an
+        episode by itself."""
+        if self._closing or run != self._run:
+            return
+        if self._sub_auto_url:
+            self._on_failed(subtitles_module.limit_message(result)
+                            or "That Subtitle Could Not Be Downloaded", run)
+            return
+        if not self._sub_row or self._sub_row[0] is not result:
+            return              # another row was pressed since
+        page = subtitles_module.browser_page(result)
+        before = subtitle_inbox.snapshot(subtitle_inbox.folder())
+        # The browser is about to cover the picture.
+        if not self._paused:
+            self.toggle_pause()
+        try:
+            import webbrowser
+            opened = webbrowser.open(page)
+        except Exception:
+            opened = False
+        if not opened:
+            self._on_failed("The Subtitle's Page Could Not Be Opened", run)
+            return
+        logs.info(f"subtitle: {result.get('source')} is out of downloads; its "
+                  f"page is open and the Downloads folder is watched")
+        self._on_sub_note(f"{result.get('source')}'s Limit Is Reached. Press "
+                          f"Download on Its Page and It Loads Here", run)
+        self._sub_page_token += 1
+        self._spawn(self._sub_page_worker, result, label, run,
+                    self._sub_page_token, before)
+
+    def _sub_page_worker(self, result, label, run, token, before):
+        def stopped():
+            return (self._closing or run != self._run
+                    or token != self._sub_page_token)
+        try:
+            row = subtitle_inbox.wait_for(
+                result, list(self._subtitles or []), before, stopped)
+            if stopped():
+                return
+            if row is None:
+                self._work.failed.emit("No Subtitle Was Downloaded", run)
+            else:
+                self._work.sub_arrived.emit(
+                    row, label if row is result else row.get("display_name"),
+                    run, token)
+        except Exception:
+            logs.exception("Waiting for a downloaded subtitle failed")
+
+    def _on_sub_arrived(self, row, label, run, token):
+        if self._closing or run != self._run or token != self._sub_page_token:
+            return
+        self._pick_subtitle(row, label=label)
 
     def _drop_sub_toast(self):
         """Close a subtitle toast still up from an earlier pick, so two
@@ -12400,6 +12476,7 @@ class PlayerPage(GlassPage):
         halves of what a person means by picking one."""
         self._sub_auto_done = True      # a hand pick owns this episode
         self._sub_hand_pick = True
+        self._sub_page_token += 1
         self._sub_row = None
         # **What was showing is no longer showing.** mpv's `sid` holds
         # one value, so selecting a track inside the file replaces

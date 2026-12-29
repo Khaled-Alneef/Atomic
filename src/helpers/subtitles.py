@@ -794,6 +794,7 @@ def _subdl(query, deadline) -> list:
     want_episode = int(query.get("episode") or 0) or None
     wanted_title = str(query.get("title") or "").strip()
     overall = False         # the broadcast number, asked once on first need
+    show_page = _subdl_show_page(body, want_season)
     for item in body.get("subtitles") or []:
         if not isinstance(item, dict):
             continue
@@ -853,6 +854,10 @@ def _subdl(query, deadline) -> list:
             # the dl host, zipped.
             "url": link,
             "want": want,
+            # For a browser, when the downloads are used up (adopt).
+            "page": _subdl_page(item) or show_page,
+            "episode": ([want_season or 1, want_episode, overall or None]
+                        if want_episode is not None else None),
             # Read off the row rather than asserted: an .ass handed to
             # mpv named .srt is the bug that silently broke every .ass
             # from every source once already (see _parse_ass).
@@ -861,6 +866,34 @@ def _subdl(query, deadline) -> list:
             "rating": 0,
         })
     return results
+
+
+_SUBDL_SITE = "https://subdl.com"
+_SEASON_WORDS = ("first", "second", "third", "fourth", "fifth", "sixth",
+                 "seventh", "eighth", "ninth", "tenth")
+
+
+def _subdl_page(item) -> str:
+    """The row's own page, when the API names it. The field is not in its
+    documentation, so the show's page stands behind it."""
+    path = str(item.get("subtitlePage") or "")
+    return _SUBDL_SITE + path if path.startswith("/s/") else ""
+
+
+def _subdl_show_page(body, season) -> str:
+    """The show's Arabic list for one season, or the title's own page. Any
+    word serves for the name part - the site redirects to the right one -
+    but it cannot be left out (404, 29 December 2026)."""
+    shows = body.get("results")
+    show = shows[0] if isinstance(shows, list) and shows else None
+    number = re.sub(r"\D", "", str((show or {}).get("sd_id") or "")) \
+        if isinstance(show, dict) else ""
+    if not number:
+        return ""
+    page = f"{_SUBDL_SITE}/subtitle/sd{number}/title"
+    if season and 1 <= season <= len(_SEASON_WORDS):
+        page += f"/{_SEASON_WORDS[season - 1]}-season/arabic"
+    return page
 
 
 # SubSource - Subscene's successor, and where the Arabic anime translators
@@ -1593,6 +1626,13 @@ def limit_message(entry) -> str:
     return f"{name}'s {limit} Is Reached, Try Again After {back.lstrip('0')}"
 
 
+def browser_page(entry) -> str:
+    """The page to download this row from by hand, or "" while its site
+    still gives it to the app."""
+    page = str((entry or {}).get("page") or "")
+    return page if page.startswith(_SUBDL_SITE + "/") and limit_message(entry) else ""
+
+
 def _note_refusal(url, error):
     host = _host(url)
     try:
@@ -1770,6 +1810,42 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
         return None
     _shelf_save(entry["url"], raw)
     return _remember(entry, text)
+
+
+def adopt(entry, path) -> bool:
+    """Take a file he downloaded himself as this row's own, so the row loads,
+    is remembered and is deleted like any other (subtitle_inbox)."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(MAX_SUBTITLE_BYTES + 1)
+    except OSError:
+        return False
+    if len(raw) > MAX_SUBTITLE_BYTES:
+        return False
+    want = entry.get("want") or entry.get("episode")
+    if want:
+        # A lone file is taken by _unpack whatever it is called.
+        names = [os.path.basename(str(path))]
+        if raw[:2] == b"PK":
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    names = [os.path.basename(n) for n in archive.namelist()
+                             if n.lower().endswith((".srt", ".ass", ".ssa", ".vtt", ".sub"))]
+            except Exception:
+                return False
+        # SubDL's own file numbers ("3411837-8335278") read as a range.
+        if len(names) == 1 and _names_other_episode(
+                re.sub(r"\d{5,}", " ", names[0]), *want):
+            return False
+    text = _text_of({"name": os.path.basename(str(path)), "want": want}, raw)
+    if not text or not _holds_arabic(text):
+        return False
+    entry["format"] = format_of("", text)
+    # A season's zip is kept whole only for a row that knows to look inside;
+    # any other row would open it at its largest file next time.
+    _shelf_save(entry["url"], raw if entry.get("want") else text.encode("utf-8"))
+    _remember(entry, text)
+    return True
 
 
 def _holds_arabic(text) -> bool:

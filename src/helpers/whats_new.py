@@ -40,6 +40,9 @@ NOTES = {
         "A subtitle you have downloaded once is kept, so watching the episode "
         "again does not spend another download. It is deleted once you finish "
         "the episode.",
+        "When SubDL has no downloads left for the day, clicking one of its "
+        "subtitles opens its page in your browser. Press Download there and "
+        "Atomic loads the file into the video.",
     ],
     "3.55": [
         "A different show can no longer play in place of the one you picked "
