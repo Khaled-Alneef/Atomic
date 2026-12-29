@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 22
+VERSION = 24
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -159,6 +159,23 @@ PARALLAX = 0.25
 NEAR = 0.8
 NEAR_SOFT = 0.25
 PICKS_UP = 0.35
+# **A layer that slides across the camera's way** (29 December 2026, Yozakura
+# S01E21 20:55: "the smoothing was not on in the whole scene"). A tilt easing
+# from 15px a frame to nothing past a wall, with a fireplace in front that goes
+# down as fast and 8-12px sideways besides. The camera settled on the wall, the
+# fireplace then counted as not reproduced, and 82% shown is under SHOWN: of the
+# tilt's 3.2 seconds the first 0.4 and the last 1.4 played at 24.
+# A place counts as such a layer when its own motion goes the camera's way as
+# fast as the camera (PARALLAX) and is off it sideways by at most ACROSS pixels
+# at 1080p. HIDDEN: what a layer passes over is in one frame only, so as much
+# unfound detail as HIDDEN of the layer is put down to it. SLIDES is the layer's
+# least share of the picture (9-28% there, 3.4% at most in the gun's shot), and
+# SLIDES_ON the share a run already going must keep. The layer itself still
+# steps sideways once a frame; everything's way down is smooth.
+ACROSS = 16.0
+HIDDEN = 0.9
+SLIDES = 0.05
+SLIDES_ON = 0.80
 # One solid thing the camera follows is carried along its own path (see "what
 # the camera follows"): it covers over this share of the picture for this many
 # frames in a row, this share of it agrees on one motion, and that motion has
@@ -187,6 +204,19 @@ FAST = 0.012
 # bite taken out of it (Silicon Valley S06E01 22:32), 6-15% for him.
 THING_MOST = 0.01
 THING_FAST = 0.01
+# **Under a slower pan it can neither be cut out nor held** (29 December 2026,
+# Mission: Yozakura Family S01E21 17:56, a gun barrel with its outline in dashes).
+# The pan goes 15.3px a frame, under THING_FAST, so it was not cut out; the gun
+# drifts about 1px a frame, so half its outline passed for a still thing and the
+# rest went with the floor. Cutting it out there took 2,567 damaged pixels a
+# picture to 715-844, but left ghost lines and scraps against the pink shirt behind
+# it. So a thing over SLOW_SHARE of the picture that moves under SLOW_MOST of the
+# camera's own motion, for FOLLOW_RUN frames of a camera the picture otherwise
+# accounts for (SLOW_SHOWN), lets the shot go to the film's own frames, for
+# JUMP_HOLD. In ten other minutes of eight episodes it let go no carried frame.
+SLOW_SHARE = 0.0008
+SLOW_MOST = 0.25
+SLOW_SHOWN = 0.9
 THING_WIDE = 0.05
 # How far apart, in half-size pixels, two parts of it may be and still have the
 # flat inside between them counted as its own.
@@ -395,6 +425,7 @@ _CAM = """//!BUFFER CAM
 //!VAR uint folrun
 //!VAR uint person
 //!VAR uint bigrun
+//!VAR uint slowrun
 //!VAR uint wx
 //!VAR uint wy
 //!VAR uint wxx
@@ -415,6 +446,9 @@ _CAM = """//!BUFFER CAM
 //!VAR uint jumped
 //!VAR uint alive
 //!VAR float shows
+//!VAR uint slides
+//!VAR float slid
+//!VAR float went
 //!STORAGE
 
 """
@@ -640,6 +674,32 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     // ... the answer if they are words, taken by "are they words?"
     if(far<0.6) maybe=0u; if(maybe>1u){ good_=min(good_+(sure?SURE_STEP_N:1u),12u); carry_= good_<12u?min(wrest,carry_):(wrest<carry_||sure?wrest:min(wrest,carry_+0.25)); } }
   imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("WORDS_COME_N",str(WORDS_COME)).replace("FIT_LO",str(FIT[0])).replace("FIT_HI",str(FIT[1])).replace("HURT_LO",str(HURT[0])).replace("HURT_HI",str(HURT[1])).replace("SHOWN_LO",str(SHOWN[0])).replace("SHOWN_HI",str(SHOWN[1])).replace("STILL_LO",str(STILL_BETTER[0])).replace("STILL_HI",str(STILL_BETTER[1])).replace("HOLD_N",f"{HOLD}u").replace("STILL_SHARE_N",str(STILL_SHARE)).replace("WORDS_BAND_N",str(WORDS_BAND)).replace("WORDS_STILL_N",str(WORDS_STILL)).replace("WORDS_EDGE_N",str(WORDS_EDGE)).replace("WORDS_REST_N",str(WORDS_REST)).replace("WORDS_MOST_N",str(WORDS_MOST)).replace("WORDS_LEARN_N",f"{WORDS_LEARN*H/1080:.2f}").replace("SURE_STEP_N",f"{SURE_STEP}u").replace("PARALLAX_K",str(PARALLAX)).replace("NEAR_SOFT_K",str(NEAR_SOFT)).replace("NEAR_K",str(NEAR)).replace("PICKS_UP_K",str(PICKS_UP)),"16 16")
+    # **A pass of its own, and it can only add** (29 December 2026). Counted inside
+    # "the camera" instead, the same test took a right pan away: Yozakura S01E14
+    # 1:32, 50px a frame, went from 100% shown to 85-96% and 31 frames of it from
+    # smooth to 24, with nothing sliding in it. Not explained: with the new part
+    # switched off but its code left in, it still read 86-99%.
+    p("a layer that slides",["NIL6","M1","L1","STL","CAM","ST"],16,16,"NIL14",1,"""shared float part[1024]; shared float all_[4];
+float stl(vec2 q){ return imageLoad(STL,clamp(ivec2(q),ivec2(0),imageSize(STL)-1)).r; }
+void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h); float R=0.5*max(S.x,S.y); vec4 sum=vec4(0.0);
+  vec2 lo=vec2(x0,y0)*2.0, hi=vec2(x1,y1)*2.0+2.0; if(hi.x<=lo.x){ lo=vec2(0.0); hi=S; }
+  if(isnew==1u) for(int i=0;i<12;i++){ uint n=me+uint(i)*256u; vec2 q=(lo+(vec2(n%64u,n/64u)+0.5)/vec2(64.0,48.0)*(hi-lo))/S; q=(floor(q*M1_size)+0.5)*M1_pt; vec4 m=M1_tex(q); bool back=(n/64u+n)%2u==1u;
+    vec2 u=back?m.zw:m.xy; vec4 o=M1_tex(q+(back?-u:u)/S); float gap=length((back?o.xy:o.zw)-u);
+    vec2 mid=q*S+(back?-0.5:0.5)*u; vec3 z=vec3(1.0,(mid-0.5*S)/R); vec2 mv=vec2(dot(ca.xyz,z),dot(cb.xyz,z)), a=mid-0.5*u, b=mid+0.5*u;
+    if(any(lessThan(min(a,b),lo+6.0))||any(greaterThan(max(a,b),hi-6.0))||stl(mid)>0.5) continue;
+    float d=0.0, d0=0.0, dc=0.0, l0=9.0, l1=-9.0;
+    for(int j=0;j<5;j++){ vec2 h=vec2(j==1?-4.0:(j==2?4.0:0.0),j==3?-4.0:(j==4?4.0:0.0)); float e=L1_tex((a+h)/S).r, f=L1_tex((b+h)/S).g; d+=0.2*abs(e-f); d0+=0.2*abs(L1_tex((mid+h)/S).r-L1_tex((mid+h)/S).g); dc+=0.2*abs(L1_tex((mid-0.5*mv+h)/S).r-L1_tex((mid+0.5*mv+h)/S).g); l0=min(l0,min(e,f)); l1=max(l1,max(e,f)); }
+    float k=smoothstep(0.015,0.08,l1-l0), l=length(mv), by=abs(dot(u-mv,mv))/max(l,1e-3), over=abs(u.x*mv.y-u.y*mv.x)/max(l,1e-3); vec2 off=u-mv;
+    bool found= gap<1.5+0.03*length(u)&&d<0.01+0.15*(l1-l0), with= dc<0.01+0.15*(l1-l0)||(found&&length(off)<max(1.5,PARALLAX_K*l)), side= found&&!with&&by<max(1.0,PARALLAX_K*l)&&over<ACROSS_N&&length(off)<length(u)&&d<d0;
+    sum+=k*vec4(1.0,float(with),float(side),float(!found)); }
+  for(int j=0;j<4;j++) part[me*4u+uint(j)]=sum[j];
+  barrier(); if(me<4u){ float t=0.0; for(uint n=0u;n<256u;n++) t+=part[n*4u+me]; all_[me]=t; }
+  barrier(); if(me==0u&&isnew==1u){ float n=max(all_[0],1e-3), far=0.0; slid=all_[2]/n; float all=(all_[1]+all_[2]+min(all_[3],HIDDEN_K*all_[2]))/n;
+    for(int i=0;i<4;i++){ vec3 k=vec3(1.0,i%2==0?-1.0:1.0,i<2?-0.5:0.5); far=max(far,length(vec2(dot(ca.xyz,k),dot(cb.xyz,k)))); }
+    bool cut= age==0u, yes= !cut&&all_[0]>4.0&&slid>SLIDES_K&&all>(slides>=3u?SLIDES_ON:SHOWN_LO)&&slowrun==0u&&far>0.6&&alive==0u&&wordy==0u&&maybe==0u;
+    slides= cut?3u:(yes?min(slides+1u,9u):0u);
+    if(yes&&(slides>=3u||went>0.5)) carry=max(carry,min(1.0,went+0.25)*smoothstep(0.3,0.6,far));
+    went= cut?0.0:carry; } imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(0.0)); }""".replace("PARALLAX_K",str(PARALLAX)).replace("HIDDEN_K",str(HIDDEN)).replace("SLIDES_K",str(SLIDES)).replace("SLIDES_ON",str(SLIDES_ON)).replace("SHOWN_LO",str(SHOWN[0])).replace("ACROSS_N",f"{ACROSS*H/1080:.2f}"),"16 16")
     # **After the camera, with this pair's camera** (21 December 2026, his
     # picture of A-Rank E07 6:22: bands of a roof's tile rows drawn broken).
     # These passes ran before the camera was found and asked the last pair's;
@@ -690,9 +750,10 @@ void hook(){ uint me=gl_LocalInvocationIndex; vec2 S=vec2(am_w,am_h), R=vec2(0.5
     p("and who shares it",["NIL9","FC","CAM","ST"],(W2+3)//4,(H2+3)//4,"FG",1,"""void hook(){ if(isnew==0u) return; vec4 c=FC_tex((vec2(gl_GlobalInvocationID.xy)+0.5)*FC_pt); bool y=c.z>0.5&&length(c.xy-vec2(subx,suby))<3.0;
   if(y){ uvec2 g=gl_GlobalInvocationID.xy; atomicAdd(wx,g.x); atomicAdd(wy,g.y); atomicAdd(wxx,g.x*g.x); atomicAdd(wyy,g.y*g.y); atomicAdd(agree,1u); atomicAdd(folx,uint(clamp(c.x*16.0+8192.5,0.0,16384.0))); atomicAdd(foly,uint(clamp(c.y*16.0+8192.5,0.0,16384.0))); } imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(y?1.0:0.0)); }""")
     p("is it one thing",["FG","CAM","ST"],1,1,"NIL10",1,"""void hook(){ if(isnew==1u){ float n=max(float(agree),1.0); vec2 mid=vec2(float(wx),float(wy))/n; spread=8.0*sqrt(max(float(wxx)/n+float(wyy)/n-dot(mid,mid),0.0))/am_w; wx=0u; wy=0u; wxx=0u; wyy=0u; bool one= agree>0u&&float(agree)>ONE_THING*float(fol); if(agree>0u){ subx=(float(folx)/float(agree)-8192.0)/16.0; suby=(float(foly)/float(agree)-8192.0)/16.0; }
-  if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ folrun=0u; trail=0u; person=0u; bigrun=0u; } else { float s=one?float(agree)*64.0/(am_w*am_h):0.0; folrun= s>FOLLOWED_N&&spread<THING_WIDE_N?folrun+1u:0u; bigrun= s>THING_MOST_N?bigrun+1u:0u; person= bigrun>=FOLLOW_RUN_N||(person>0u&&s>0.3*THING_MOST_N)?1u:0u;
-    if(person==0u&&s<THING_MOST_N&&spread<THING_WIDE_N&&((folrun>=FOLLOW_RUN_N&&length(vec2(ca.x,cb.x))>THING_FAST_N*am_w)||(trail>0u&&s>0.2*FOLLOWED_N))) trail=min(trail+1u,2u); else trail=0u; if(person>0u){ carry=0.0; good=0u; } if(trail==2u){ orgx+=subx; orgy+=suby; } else { orgx=0.0; orgy=0.0; } }
-  fol=0u; folx=0u; foly=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }""".replace("ONE_THING",str(ONE_THING)).replace("FOLLOWED_N",str(FOLLOWED)).replace("FOLLOW_RUN_N",f"{FOLLOW_RUN}u").replace("THING_MOST_N",str(THING_MOST)).replace("THING_FAST_N",str(THING_FAST)).replace("THING_WIDE_N",str(THING_WIDE)),"1 1")
+  if(float(csum)/4096.0/max(float(ccnt),1.0)>0.045){ folrun=0u; trail=0u; person=0u; bigrun=0u; slowrun=0u; } else { float s=one?float(agree)*64.0/(am_w*am_h):0.0; folrun= s>FOLLOWED_N&&spread<THING_WIDE_N?folrun+1u:0u; bigrun= s>THING_MOST_N?bigrun+1u:0u; person= bigrun>=FOLLOW_RUN_N||(person>0u&&s>0.3*THING_MOST_N)?1u:0u;
+    if(person==0u&&s<THING_MOST_N&&spread<THING_WIDE_N&&((folrun>=FOLLOW_RUN_N&&length(vec2(ca.x,cb.x))>THING_FAST_N*am_w)||(trail>0u&&s>0.2*FOLLOWED_N))) trail=min(trail+1u,2u); else trail=0u; if(person>0u){ carry=0.0; good=0u; } float cm=length(vec2(ca.x,cb.x)); slowrun= trail==0u&&shows>SLOW_SHOWN_N&&float(agree)*64.0/(am_w*am_h)>SLOW_SHARE_N&&length(vec2(subx,suby))<SLOW_MOST_N*cm&&cm<THING_FAST_N*am_w?slowrun+1u:0u; if(slowrun>=FOLLOW_RUN_N) alive=JUMP_HOLD_N; if(slowrun>=FOLLOW_RUN_N||(slowrun>0u&&age<6u)){ carry=0.0; good=0u; }
+    if(trail==2u){ orgx+=subx; orgy+=suby; } else { orgx=0.0; orgy=0.0; } }
+  fol=0u; folx=0u; foly=0u; } imageStore(out_image,ivec2(0),vec4(0.0)); }""".replace("ONE_THING",str(ONE_THING)).replace("SLOW_SHARE_N",str(SLOW_SHARE)).replace("SLOW_MOST_N",str(SLOW_MOST)).replace("SLOW_SHOWN_N",str(SLOW_SHOWN)).replace("JUMP_HOLD_N",f"{JUMP_HOLD}u").replace("FOLLOWED_N",str(FOLLOWED)).replace("FOLLOW_RUN_N",f"{FOLLOW_RUN}u").replace("THING_MOST_N",str(THING_MOST)).replace("THING_FAST_N",str(THING_FAST)).replace("THING_WIDE_N",str(THING_WIDE)),"1 1")
     for name,i in (("H0","1u-cur"),("H1","cur")):
         p("in colour",["NIL10","F0","F1","CAM","ST"],W2,H2,name,3,LOAD+f"""void hook(){{ if(isnew==0u||trail==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); vec3 s=vec3(0.0); for(int j=0;j<4;j++) s+=fr({i},o*2+ivec2(j%2,j/2)).rgb; imageStore(out_image,o,vec4(0.25*s,1.0)); }}""")
     # Which pixels, at half size, in each frame: 1 only its motion explains, -1
@@ -733,10 +794,10 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
     p("still places",["NIL12","F0","F1","M1","CAM","ST"],W,H,"SS",2,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
   vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*S)/(0.5*max(S.x,S.y))); vec2 mf=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); ivec2 m=ivec2(round(mf));
   ivec2 w=ivec2(round(mf/max(length(mf),1e-3)*STAY_ALONG_PX));
-  vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl));
-  float lo=9.0, hi=-9.0, dx=0.0; vec3 s1=vec3(0.0), s2=vec3(0.0); float sab=0.0, smb=0.0, along=0.0, sl_=0.0, sll=0.0, slb=0.0;
+  vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl)), wl=length(vl-mf)>0.5*length(mf)?w:ivec2(round(normalize(vl)*STAY_ALONG_PX));
+  float lo=9.0, hi=-9.0, dx=0.0; vec3 s1=vec3(0.0), s2=vec3(0.0); float sab=0.0, smb=0.0, along=0.0, own_way=0.0, sl_=0.0, sll=0.0, slb=0.0;
   for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); float a=fr(P,t).a, b=fr(C,t).a, c=fr(P,t-m).a, d=fr(P,t-ml).a; lo=min(lo,min(a,b)); hi=max(hi,max(a,b));
-    s1+=vec3(a,b,c); s2+=vec3(a*a,b*b,c*c); sab+=a*b; smb+=c*b; along=max(along,abs(a-fr(P,t+w).a)); dx=max(dx,abs(a-b)); sl_+=d; sll+=d*d; slb+=d*b; }
+    s1+=vec3(a,b,c); s2+=vec3(a*a,b*b,c*c); sab+=a*b; smb+=c*b; along=max(along,abs(a-fr(P,t+w).a)); own_way=max(own_way,abs(a-fr(P,t+wl).a)); dx=max(dx,abs(a-b)); sl_+=d; sll+=d*d; slb+=d*b; }
   vec3 v=max(s2/9.0-s1*s1/81.0,vec3(0.0)); float cs=(sab/9.0-s1.x*s1.y/81.0)/sqrt(max(v.x*v.y,1e-10)), cm=(smb/9.0-s1.z*s1.y/81.0)/sqrt(max(v.z*v.y,1e-10));
   float vd=max(sll/9.0-sl_*sl_/81.0,0.0), cl=(slb/9.0-sl_*s1.y/81.0)/sqrt(max(vd*v.y,1e-10));
   // The same pattern in both frames where it stands - brighter, darker or
@@ -759,11 +820,19 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
   // (asked from 1px, the title lost 2% of its letters: 0.1% -> 2.1% off), or
   // the camera's own motion, which the test above has already asked about
   // (asked wherever the search found 3px or more, still 1.0% off).
+  // **The way is this place's own, too** (29 December 2026, S01E21 20:55: the
+  // upright edges of a door frame in steps). A tilt of 15px a frame whose
+  // layers also slide sideways: an edge slanted along its own layer's motion
+  // changes along the camera's way, looks the same where it stands, and was
+  // held. So it must change along the block search's motion as well, where that
+  // is within half the camera's; anything further off is noise around printed
+  // words (used everywhere, S01E08's building name changed in 144 of 671
+  // pictures, for the worse; so limited, in none).
   // A pattern along the way is not refused, only not taken on its own word:
   // like a flat inside, it joins a still thing whose edges are found near it
   // (alone, the top edge of フ along the pan was carried and its corner notched).
   bool like= hi-lo>STAY_EDGE&&v.x>STAY_SD*STAY_SD&&v.y>STAY_SD*STAY_SD&&cs>STAY_CORR&&cs>cm+STAY_BEAT&&(dx<STAY_EXACT||length(vl)<STAY_LOCAL_MIN||length(vl-mf)<STAY_LOCAL_MIN||cs>cl+STAY_BEAT);
-  bool kept= like&&along>STAY_ALONG*(hi-lo);
+  bool kept= like&&min(along,own_way)>STAY_ALONG*(hi-lo);
   float own=abs(fr(P,o).a-fr(C,o).a);
   bool drifts= hi-lo>STAY_EDGE&&length(vl)>0.75&&length(vl)<STAY_DRIFT_PX&&(length(vl)<0.5*length(mf)||length(vl-mf)>0.75*length(mf))&&cl>STAY_CORR&&cl>cs+STAY_BEAT;
   imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0),drifts?1.0:0.0,0.0,0.0)); }""".replace("STAY_DRIFT_PX",str(STAY_DRIFT)).replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
@@ -1226,8 +1295,8 @@ def plan(width, height, video_fps, display_fps, speed=1.0, screen_height=None,
     if takes > 1000.0 / display_fps * GPU_SHARE:
         return (f"the GPU would need {takes:.1f}ms of every "
                 f"{1000.0 / display_fps:.1f}ms")
-    if pixels * display_fps >= _lost_at:
-        return "it lost frames here earlier"
+    if pixels * display_fps >= _lost_at and time.monotonic() < _lost_until:
+        return "it lost frames a moment ago"
     # **The filter's rate does not follow the speed upwards** (21 December
     # 2026, his 2x hold stuttering at the press and the release). Pictures
     # are made at the screen's rate in video time, so 2x wanted half the
@@ -1242,21 +1311,36 @@ def plan(width, height, video_fps, display_fps, speed=1.0, screen_height=None,
             "frame_s": 1.0 / video_fps, "size": size}
 
 
-# The least work it has been seen to lose frames at. For this run of the app
-# only: a game open beside it is the likelier reason, and games are closed.
+# The least work it has been seen to lose frames at, and until when that keeps
+# it off. **For a while, not for the rest of the run** (29 December 2026, "on ep
+# 22 7:07 the smoothing did not work!"): something else had the GPU for four
+# minutes, two bad seconds switched it off until Atomic was opened again, and
+# nothing on screen said so. What loads a GPU goes away, so it is tried again
+# after RETRY_S, and twice as long after each loss that follows, up to
+# RETRY_MOST_S: a machine that never keeps up pays two seconds of it, rarely.
+RETRY_S = 60.0
+RETRY_MOST_S = 1800.0
 _lost_at = float("inf")
+_lost_until = 0.0
+_wait = 0.0
 
 
-def too_slow(size, display_fps):
-    """It lost frames at this size and rate: not tried again in this run."""
-    global _lost_at
+def too_slow(size, display_fps) -> float:
+    """It lost frames at this size and rate. How long it is left off for."""
+    global _lost_at, _lost_until, _wait
+    now = time.monotonic()
+    if now - _lost_until > RETRY_MOST_S:
+        _wait = 0.0                     # it has kept up for long since
+    _wait = min(max(RETRY_S, 2.0 * _wait), RETRY_MOST_S)
     _lost_at = min(_lost_at, size[0] * size[1] * display_fps)
+    _lost_until = now + _wait
+    return _wait
 
 
 def try_again():
     """Forget the frames it lost: he has just pressed On."""
-    global _lost_at
-    _lost_at = float("inf")
+    global _lost_at, _lost_until, _wait
+    _lost_at, _lost_until, _wait = float("inf"), 0.0, 0.0
 
 
 def shader_file(size, step) -> str:

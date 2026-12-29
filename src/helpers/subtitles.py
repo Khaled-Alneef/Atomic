@@ -1193,6 +1193,12 @@ def sources() -> tuple:
     return tuple(dict.fromkeys(name for name, _ in _SOURCES))
 
 
+def testing() -> bool:
+    """A test run, which may ask no subtitle site for anything (CLAUDE.md
+    rule 15): his sites count what he downloads in a day."""
+    return os.environ.get("ATOMIC_NO_SUBTITLES") == "1"
+
+
 def search(title, *, year=None, season=None, episode=None, imdb_id=None,
            kind="series", deadline=None, on_partial=None, release=None) -> list:
     """Arabic subtitles for this episode or film, best match first.
@@ -1204,6 +1210,8 @@ def search(title, *, year=None, season=None, episode=None, imdb_id=None,
     streams.find_streams uses, and for the same reason.
 
     Never raises, never returns None."""
+    if testing():
+        return []
     if deadline is None:
         deadline = net.deadline_in(24)
     # `release` is the *name of the file being played*, and it is only
@@ -1495,6 +1503,8 @@ def fetch(entry: dict, deadline=None, polite=False) -> str:
     if key in _FETCHED:
         _note_format(entry, _FETCHED[key])
         return _FETCHED[key]
+    if testing():
+        return None
     if polite and refused(entry["url"]):
         return None
     if deadline is None:

@@ -2062,6 +2062,24 @@ def _smooth_cut(w, h, radius, square, solid):
     return region
 
 
+def _native_box(widget):
+    """Where a native child stands in its parent's client area, in real
+    pixels: (x, y, width, height), or None."""
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetParent.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(int(widget.winId()))
+        box = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(box)):
+            return None
+        # Two points at once: MapWindowPoints takes a RECT as a pair.
+        user32.MapWindowPoints(None, ctypes.c_void_p(user32.GetParent(hwnd)),
+                               ctypes.byref(box), 2)
+        return (box.left, box.top, box.right - box.left, box.bottom - box.top)
+    except Exception:
+        return None
+
+
 class _CornerPiece(QWidget):
     """One smooth corner: a native, per-pixel-alpha window the size of
     the square _round_overlay cut out, click-through, so a press in it
@@ -2322,8 +2340,21 @@ class _SmoothCorners(QObject):
                                       and self.pieces[name].isVisible()
                                       for name in wanted):
             return          # nothing moved: no render, no push, no raise
-        side = max(1, int(round(radius * dpr)))
         origins = _corner_origins(w, h, radius)
+        # **Each piece stands on the real pixels its hole was cut from** (29
+        # December 2026, his picture of Motion Smoothing: "why is the window as
+        # some lines"). At 125% the panel, its region and a piece were rounded
+        # to whole pixels each on its own, and a piece landed a pixel short of
+        # its hole or over the body: a light line, or a dark one, down the
+        # square's inner side. Of 64 panels at 1.25, 21 had a fault, 957 pixels
+        # short and 653 over in all; none after, nor at 1.0 and 1.5.
+        def device(value):
+            return int(value * dpr + 0.5)       # as Qt rounds the region
+
+        body = _native_box(owner) or (device(geometry.x()), device(geometry.y()),
+                                      device(w), device(h))
+        # The panel as drawn, in its own units: a whole number of real pixels.
+        real_w, real_h = body[2] / dpr, body[3] / dpr
         columns = {}
         for name in wanted:
             x, y = origins[name]
@@ -2355,35 +2386,38 @@ class _SmoothCorners(QObject):
                 columns[col_x] = column
             column = columns[col_x]
             edge = QColor.fromRgba(column.pixel(0, 0))
-            image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+            left, top = device(x), device(y)
+            wide = max(1, min(device(x + radius), body[2]) - left)
+            tall = max(1, min(device(y + radius), body[3]) - top)
+            image = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
             image.fill(0)
             image.setDevicePixelRatio(dpr)
             painter = QPainter(image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-            painter.translate(-x, -y)
+            painter.translate(-left / dpr, -top / dpr)
             # The column stretched across: every row its own ground.
-            painter.drawImage(QRectF(0, 0, w, h), column)
+            painter.drawImage(QRectF(0, 0, real_w, column.height() / dpr), column)
             # The outline's side border, along the curve.
             painter.setBrush(Qt.BrushStyle.NoBrush)
             pen = QPen(edge)
             pen.setWidthF(1.0)
             painter.setPen(pen)
-            painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1),
+            painter.drawRoundedRect(QRectF(0.5, 0.5, real_w - 1, real_h - 1),
                                     radius - 0.5, radius - 0.5)
             painter.end()
             # The curve, antialiased, at the owner's DWM alpha: a mask
             # image over the whole piece, so the pixels outside the
             # outline go to nothing too.
-            mask = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+            mask = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
             mask.fill(0)
             mask.setDevicePixelRatio(dpr)
             painter = QPainter(mask)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(0, 0, 0, self.alpha))
-            painter.translate(-x, -y)
-            painter.drawRoundedRect(QRectF(0, 0, w, h), radius, radius)
+            painter.translate(-left / dpr, -top / dpr)
+            painter.drawRoundedRect(QRectF(0, 0, real_w, real_h), radius, radius)
             painter.end()
             painter = QPainter(image)
             painter.setCompositionMode(
@@ -2402,7 +2436,10 @@ class _SmoothCorners(QObject):
                 user32.SetWindowLongW(hwnd, _GWL_EXSTYLE,
                                       style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT)
                 from helpers import player_top_bar_live_patch as live_bar
-                live_bar._push_layered(piece, image, side, side)
+                # NOZORDER | NOACTIVATE
+                user32.SetWindowPos(ctypes.c_void_p(hwnd), None, body[0] + left,
+                                    body[1] + top, wide, tall, 0x0004 | 0x0010)
+                live_bar._push_layered(piece, image, wide, tall)
             except Exception:
                 logs.exception("A smooth corner could not be drawn")
                 continue
@@ -11084,9 +11121,11 @@ class PlayerPage(GlassPage):
         self._motion_bad = self._motion_bad + 1 if bad else 0
         if self._motion_bad < 2:
             return
+        wait = motion.too_slow(self._motion["size"], self._motion["display"])
+        # _save_position asks _fit_motion again every few seconds, which is
+        # what brings it back once the wait is over.
         logs.info(f"motion: {lost - before:.0f} frames lost in a second, twice "
-                  f"running - leaving it off until Atomic is opened again")
-        motion.too_slow(self._motion["size"], self._motion["display"])
+                  f"running - off for {wait:.0f}s, then tried again")
         self._fit_motion()
 
     def _picture_runs(self, limit, window, blink=None):

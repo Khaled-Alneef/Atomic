@@ -35,6 +35,7 @@ no translator - the option simply is not offered.
 
 import hashlib
 import json
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -177,7 +178,10 @@ def _reason_for(provider, error) -> str:
 
 
 def providers_available() -> list:
-    """Which translators the user has actually supplied a key for."""
+    """Which translators the user has actually supplied a key for;
+    none in a test run, which may not spend them (CLAUDE.md rule 15)."""
+    if os.environ.get("ATOMIC_NO_SUBTITLES") == "1":
+        return []
     return [name for name in PROVIDERS if app_settings.get_api_key(name)]
 
 

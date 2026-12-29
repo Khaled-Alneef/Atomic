@@ -430,3 +430,17 @@ couldn't.
     typing. Started through WMI it never took it, and no window touched his
     panel, with his own Atomic open throughout. The steps are in
     `.claude/skills/test/SKILL.md`.
+
+15. **No subtitles in any test.** His rule, 29 December 2026: *"DO NOT USE
+    ANY SUBTITLES WHILE YOU TEST make this a rule, because I do not want you
+    to finish my credits!!!!"* His subtitle sites count downloads and
+    requests a day, and the AI translators bill his keys, so a test spends
+    what he needs to watch something that evening.
+
+    - A run of the app has `ATOMIC_NO_SUBTITLES=1`: no site is searched,
+      nothing is downloaded, no translator is offered. `rig.py` always sets
+      it; a harness that starts the player itself, or imports
+      `helpers/subtitles` or `helpers/ai_translate`, sets it before importing.
+    - A picture taken off a file asks for the video alone (`-map 0:v:0`).
+    - A change to the subtitle code is tested on made-up rows and files. If it
+      can only be proved against a real site, say so and ask him first.
