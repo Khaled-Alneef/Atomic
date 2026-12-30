@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 25
+VERSION = 26
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -381,6 +381,21 @@ INK_REACH = 24
 # changed in the five of them that are carried and have no such words is 106 pixels at
 # most (Silicon Valley S06E01 7:14, a shirt's edge, for the better).
 WHITE_MOST = 0.6
+# **And black words anywhere** (30 December 2026, his picture of Yozakura S02E03 at
+# 11:05: "the smoothing has some issues!"). "The next day" in black brackets, top right,
+# over a tilt of a house: the level strokes stepped wherever roof or bricks passed
+# behind them, for black was still looked for in the bottom band alone. The same rule as
+# white, by BLACK_MOST of the still edges, and black once held stays while it does not
+# change: a thin bracket has under STAY_MANY edges near its ends, and bricks behind
+# a stroke hide its edges for a frame at a time.
+# **Black here is BLACK, not INK_DARK**: a printed letter reads 0 (median), what is merely
+# dark in a film 7-18 of 255. By INK_DARK a suitcase's handle and a cabinet's side were
+# held as letters and came out ragged (Silicon Valley S06E01 7:16, S05E06 7:20).
+# Letters' pixels lost a picture over that shot: 194 (1,257 at worst) -> 2.8 (40). Other
+# scenes that are carried (A-Rank E07 6:08, Yozakura S02E01 5:00, both of the above)
+# are the same to the pixel.
+BLACK_MOST = 0.5
+BLACK = 0.03
 # Film, anime and television. 50 and 60 a second already move.
 MAX_SOURCE_FPS = 31.0
 # A screen under this many refreshes a source frame has little to show.
@@ -851,8 +866,8 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
   bool kept= like&&min(along,own_way)>STAY_ALONG*(hi-lo);
   float own=abs(fr(P,o).a-fr(C,o).a);
   bool drifts= hi-lo>STAY_EDGE&&length(vl)>0.75&&length(vl)<STAY_DRIFT_PX&&(length(vl)<0.5*length(mf)||length(vl-mf)>0.75*length(mf))&&cl>STAY_CORR&&cl>cs+STAY_BEAT;
-  float white=0.0; if(kept) for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); vec3 g=min(fr(P,t).rgb,fr(C,t).rgb); if(min(g.r,min(g.g,g.b))>INK_BRIGHT) white=1.0; }
-  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0),drifts?1.0:0.0,white,0.0)); }""".replace("STAY_DRIFT_PX",str(STAY_DRIFT)).replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("INK_BRIGHT",str(INK_BRIGHT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
+  float white=0.0, black=0.0; if(kept) for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); vec3 g=min(fr(P,t).rgb,fr(C,t).rgb), d=max(fr(P,t).rgb,fr(C,t).rgb); if(min(g.r,min(g.g,g.b))>INK_BRIGHT) white=1.0; if(max(d.r,max(d.g,d.b))<BLACK_IS) black=1.0; }
+  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0),drifts?1.0:0.0,white,black)); }""".replace("STAY_DRIFT_PX",str(STAY_DRIFT)).replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("INK_BRIGHT",str(INK_BRIGHT)).replace("BLACK_IS",str(BLACK)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
     # **A still thing is still all over** (22 December 2026, his picture of
     # Family Guy S09E07 17:17-17:21: a snowmobile full of white and black
     # specks). The camera follows it at 24px a frame and it drifts 2-4px up the
@@ -863,9 +878,9 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
     # they match at the drift and not standing still. A title has none of those.
     # Pinned pixels on the sled, mean a refresh: 1,127 -> 4. Titles over a
     # moving camera (A-Rank E01 5:20 and its ED at 22:26): 0.0% and 0.1% lost.
-    p("how the edges around vote",["SS","ST"],(W+7)//8,(H+7)//8,"SV",4,"""void hook(){ if(isnew==0u) return; vec2 o=vec2(gl_GlobalInvocationID.xy)*8.0; vec3 n=vec3(0.0);
-  for(int j=0;j<64;j++){ vec3 s=SS_tex((o+vec2(j%8,j/8)+0.5)*SS_pt).rgb; n+=vec3(s.r>0.75?1.0:0.0,s.gb); }
-  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(n/64.0,0.0)); }""")
+    p("how the edges around vote",["SS","ST"],(W+7)//8,(H+7)//8,"SV",4,"""void hook(){ if(isnew==0u) return; vec2 o=vec2(gl_GlobalInvocationID.xy)*8.0; vec4 n=vec4(0.0);
+  for(int j=0;j<64;j++){ vec4 s=SS_tex((o+vec2(j%8,j/8)+0.5)*SS_pt); n+=vec4(s.r>0.75?1.0:0.0,s.gba); }
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),n/64.0); }""")
     # **Still in this pair of frames and the last** (the same picture, after
     # the two tests above): a moving mesh still lines up with itself here and
     # there, by accident - at another place each frame as the ship goes. A
@@ -890,22 +905,25 @@ bool vivid(vec3 c){{ return hi_(c)>{INK_BRIGHT}&&hi_(c)-lo_(c)>{INK_VIVID}; }}
 uint ink(ivec2 q){{ vec3 a=fr(0u,q).rgb, b=fr(1u,q).rgb; if(hi_(abs(a-b))>0.1) return 0u; return hi_(max(a,b))<{INK_DARK}?1u:(lo_(min(a,b))>{INK_BRIGHT}?2u:(vivid(b)?4u:0u)); }}
 // Clearly another brightness, not the speckle of dark cloth.
 bool far_(ivec2 q, uint k){{ vec3 a=fr(0u,q).rgb, b=fr(1u,q).rgb; return k==1u?hi_(max(a,b))>{INK_DARK}+{INK_CLEAR}:(k==2u?lo_(min(a,b))<{INK_BRIGHT}-{INK_CLEAR}:!vivid(b)); }}
-bool white_(ivec2 o){{ vec3 n=vec3(0.0); for(int j=0;j<49;j++) n+=4.0*SV_tex((vec2(o)+0.5)/8.0*SV_pt+2.0*vec2(j%7-3,j/7-3)*SV_pt).rgb; return n.x*64.0>={STAY_MANY}.0&&n.z>{WHITE_MOST}*n.x&&n.y<{STAY_VOTE}*n.x; }}
+// Printed black, not something dark: it or a pixel beside it is black.
+bool pure(ivec2 o){{ float a=9.0; for(int j=0;j<9;j++){{ ivec2 q=o+ivec2(j%3-1,j/3-1); a=min(a,hi_(max(fr(0u,q).rgb,fr(1u,q).rgb))); }} return a<{BLACK}; }}
+// Which inks the still edges round here are printed in: 2 white, 1 black.
+uint around(ivec2 o){{ vec4 n=vec4(0.0); for(int j=0;j<49;j++) n+=4.0*SV_tex((vec2(o)+0.5)/8.0*SV_pt+2.0*vec2(j%7-3,j/7-3)*SV_pt); if(n.x*64.0<{STAY_MANY}.0||n.y>={STAY_VOTE}*n.x) return 0u; return (n.z>{WHITE_MOST}*n.x?2u:0u)+(n.w>{BLACK_MOST}*n.x?1u:0u); }}
 void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v=0.0, near=0.0;
   if(s>0.25&&(s<0.75||was(o))) for(int y=-{STAY_REACH};y<={STAY_REACH};y++)for(int x=-{STAY_REACH};x<={STAY_REACH};x++) if(near<{STAY_SOME}.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) near+=1.0;
   v= near>={STAY_SOME}.0?1.0:0.0;
-  if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if((n.y>{STAY_VOTE}*n.x||n.x*64.0<{STAY_MANY}.0)&&!white_(o)) v=0.0; }}
+  if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if((n.y>{STAY_VOTE}*n.x||n.x*64.0<{STAY_MANY}.0)&&around(o)==0u) v=0.0; }}
   bool band=float(o.y)>mix(float(y0)*2.0,float(y1)*2.0+2.0,1.0-{WORDS_BAND});
   if((wordy==0u||!band)&&imageLoad(STP,o).r>0.5){{ atomicAdd(stood,1u); if(SS_tex((vec2(o)+0.5)*SS_pt).g>0.5) atomicAdd(jumped,1u); }}
   if(band){{
     if(s>0.75&&v>0.0){{ float a=9.0, b=-9.0; bool vv=false; for(int j=0;j<9;j++){{ vec3 c=fr(cur,o+ivec2(j%3-1,j/3-1)).rgb; vv=vv||vivid(c); a=min(a,hi_(c)); b=max(b,lo_(c)); }} atomicAdd(edges,1u); if(a<{INK_DARK}) atomicAdd(darks,1u); if(b>{INK_BRIGHT}) atomicAdd(brights,1u); if(vv) atomicAdd(vivids,1u); }}
   }}
-  bool said=band&&wordy>0u&&inks>0u; uint k= v<0.5&&(!said||imageLoad(STP,o).r>-0.05)?ink(o):0u, may=inks; if(!said){{ if(k!=2u||!white_(o)) k=0u; may=2u; }}
+  bool said=band&&wordy>0u&&inks>0u; uint k= v<0.5&&(!said||imageLoad(STP,o).r>-0.05)?ink(o):0u, may=inks; if(!said){{ if(k==4u||(k==1u&&!pure(o))) k=0u; may= k==0u?0u:(k==1u&&imageLoad(STP,o).r>0.2?1u:around(o)); }}
     // Held before is asked of STP (a quarter there), not of STS: that is an average
     // over 9px, and the 8px side of a frame never reads whole in it.
     // (Arrays: D3D's compiler refuses a vector written to by a loop's index.)
-    if(k>0u&&(may&k)>0u){{ if(imageLoad(STL,o).r>0.5) v=1.0; else {{
+    if(k>0u&&(may&k)>0u){{ if(imageLoad(STL,o).r>0.5||(!said&&k==1u&&imageLoad(STP,o).r>0.2)) v=1.0; else {{
       vec2 w=vec2(ca.x,cb.x); if(!said){{ vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*vec2(am_w,am_h))/(0.5*max(am_w,am_h))); w=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); }} w/=max(length(w),1e-3); vec2 n=vec2(-w.y,w.x), x=vec2(o)+0.5; float one[4], two[4], on[4], c1[4], c2[4]; for(int i=0;i<4;i++){{ one[i]=0.0; two[i]=0.0; c1[i]=0.0; c2[i]=0.0; on[i]=1.0; }}
       for(int j={INK_THICK}/3;j<={INK_THICK};j+={INK_THICK}/3)for(int i=0;i<4;i++){{ vec2 h=(i==0?n:(i==1?w:(i==2?0.7071*(n+w):0.7071*(n-w))))*float(j); if(ink(ivec2(x+h))!=k) one[i]=1.0; if(ink(ivec2(x-h))!=k) two[i]=1.0; if(far_(ivec2(x+h),k)) c1[i]=1.0; if(far_(ivec2(x-h),k)) c2[i]=1.0; }}
       float clear=c1[0]*c2[0]+c1[1]*c2[1]+c1[2]*c2[2]+c1[3]*c2[3];

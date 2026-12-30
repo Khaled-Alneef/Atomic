@@ -4006,6 +4006,14 @@ def playing_file_path(info_hash: str) -> str:
         return ""
 
 
+def cached_files(ending: str) -> list:
+    """Every file in the scratch cache with this ending. Present is not
+    whole: a pack leaves files of the right name with nothing in them."""
+    return [os.path.join(root, name)
+            for root, _dirs, files in os.walk(_CACHE_DIR)
+            for name in files if name.lower().endswith(ending)]
+
+
 def raise_files(info_hash: str, indexes) -> bool:
     """Additionally want these files, keeping everything already wanted.
     The download queue calls this once per season job with every sibling

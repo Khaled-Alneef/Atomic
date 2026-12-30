@@ -67,10 +67,11 @@ QUIET_FRAMES = 50
 _lock = threading.Lock()        # one decode at a time; they are I/O bound
 
 
-def _decode(source, start, length, channels):
-    """16-bit samples of [start, start+length) at RATE (an `array`), or
+def _decode(source, start, length, channels, rate=RATE, reader=None):
+    """16-bit samples of [start, start+length) at `rate` (an `array`), or
     None. Pure Python on purpose: numpy is excluded from the build
-    (packaging/Atomic.spec - it segfaulted the video child)."""
+    (packaging/Atomic.spec - it segfaulted the video child).
+    `reader` opens the bytes in place of mpv's own reader (song_match)."""
     from helpers import video_backend
     if not video_backend.available():
         return None
@@ -78,7 +79,7 @@ def _decode(source, start, length, channels):
     handle, out = tempfile.mkstemp(prefix="atomic-voice-", suffix=".pcm")
     os.close(handle)
     options = dict(vo="null", vid="no", sid="no", ao="pcm", ao_pcm_file=out,
-                   ao_pcm_waveheader=False, audio_samplerate=str(RATE),
+                   ao_pcm_waveheader=False, audio_samplerate=str(rate),
                    audio_format="s16", start=f"{start:.2f}",
                    end=f"{start + length:.2f}", ytdl=False, terminal=False,
                    input_default_bindings=False, config=False,
@@ -93,8 +94,18 @@ def _decode(source, start, length, channels):
     try:
         with _lock:
             player = mpv.MPV(**options)
+            if reader is not None:
+                from helpers import seek_preview
+                seek_preview._register_stream(mpv, player, reader)
+                source = "preview://song"
             player.play(source)
             player.wait_for_playback(timeout=DECODE_TIMEOUT_S)
+            # Closed before it is read (30 December 2026): the end of the
+            # file is written as the player goes. Read ahead of that, 112 of
+            # 180 decodes were short of their last 4KB and 2 were empty; 0
+            # of 180 once closed.
+            player.terminate()
+            player = None
         samples = array.array("h")
         with open(out, "rb") as handle:
             samples.frombytes(handle.read())

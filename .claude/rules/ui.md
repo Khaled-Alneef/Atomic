@@ -1625,6 +1625,10 @@ needs:
   test knew only the bottom band. The dots round the names were a filter reading every
   second pixel of a speckled mask. **A control the shader does not carry proves
   nothing**: five of ten here were at 24 before and after; print the carried share.
+- **So are black words, by a stricter black** (the same day, Yozakura S02E03 11:05, "the
+  next day" over a tilt with its brackets stepped: motion.BLACK). Printed black reads 0,
+  dark things in a film 7-18 of 255; by INK_DARK a suitcase's handle was held as a letter.
+  194 -> 2.8 damaged pixels a picture.
 - **The bench takes his GPU.** Five unthrottled ffmpeg runs lost his player 122
   frames in a second and switched smoothing off while he watched ("on ep 22 7:07
   the smoothing did not work!"; the shader carried that shot). Give every run

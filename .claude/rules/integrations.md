@@ -1980,3 +1980,25 @@ The file mpv is handed (`%TEMP%\atomic-subs-*`) goes the moment mpv has it
 memory for a reload and the sync. At every close `subtitles.drop_watched` deletes the
 kept files and zips of every episode History has ticked, by hand or long ago
 (`subtitle_episodes.json` says whose each is); an unwatched episode's stay.
+
+## A season's songs are known by their sound (30 December 2026)
+
+*"why is the skip intro did not work?"* Mission: Yozakura Family S02E03, a day old: AniSkip,
+TheIntroDB and IntroDB had 0 rows and its chapters are "Scene 1/2/3", so `song_at` had no
+start to look near. `helpers/song_match` finds the songs of another episode of the season in
+it: opening 24.95-114.95, ending 1215.03-1304.97, both right by the frames. A database's
+time always wins; this only fills a kind that has none (`player._listen_for_songs`,
+source "sound").
+
+- One bit a sample, the sign of the sound at 500Hz, compared by XOR. The same song reads
+  0.87-0.98 across releases, anything else 0.66 at most, over five Family Guy files too.
+- The prints are kept (`song_prints.json`), learnt from the episode playing once a
+  source has timed it. Before that, an earlier episode still in the cache is read. **With
+  neither, there is no button**: the first episode of a season nobody has timed.
+- A new ending song in the middle of a season is not heard (S01E01's reads 0.59).
+- **`speech_sync._decode` read its file before mpv had closed it**: 114 of 180 runs came
+  back short or empty. It ends mpv first now, which the subtitles' voice check gains by too.
+- **mpv's own http reader cannot seek a link** here; it read on from the front and called an
+  ending 2.4s early. `player_seekable_stream_patch._open_direct` is handed to it. A test
+  server on 127.0.0.1 is taken for the torrent engine, not a link (`remote_file._LOOPBACK`),
+  which hid that for an hour. Not run on a real debrid link.

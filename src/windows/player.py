@@ -2795,6 +2795,7 @@ class _WorkBridge(QObject):
     opening_widened = Signal(object, object, int)   # old row, new row, run
     chapters_shifted = Signal(float, int)           # seconds, run
     song_found = Signal(str, float, float, int)     # kind, start, end, run
+    song_heard = Signal(str, float, float, int)     # the same, by its sound
     sub_file_ready = Signal(str, str, int)  # path, label, run
     logo_ready = Signal(str, int)           # local png path, run
     # Cinemeta's real episode list for this title. No run: it belongs to
@@ -4477,6 +4478,7 @@ class PlayerPage(GlassPage):
         self._work.opening_widened.connect(self._on_opening_widened)
         self._work.chapters_shifted.connect(self._on_chapters_shifted)
         self._work.song_found.connect(self._on_song_found)
+        self._work.song_heard.connect(self._on_song_heard)
         self._work.sub_file_ready.connect(self._on_subtitle_file)
         self._work.logo_ready.connect(self._on_logo)
         self._work.meta_ready.connect(self._on_meta)
@@ -15307,6 +15309,7 @@ class PlayerPage(GlassPage):
         self._refresh_skip_button()
         self._widen_short_opening(crowd_openings)
         self._find_songs(filed)
+        self._listen_for_songs()
 
     # How often an arriving file is asked again for the stretch a song is in.
     SONG_POLL_S = 4.0
@@ -15380,6 +15383,51 @@ class PlayerPage(GlassPage):
             rows.append(row)
         self._skips = skiptimes._resolve_overlaps(
             sorted(rows, key=lambda r: float(r.get("start") or 0.0)))
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
+        self._refresh_skip_button()
+
+    def _listen_for_songs(self):
+        """The songs no source has a time for, found by their sound from
+        another episode of the season, and the ones with a time kept for the
+        next - helpers/song_match has the why. Off the UI thread, for as long
+        as this episode's file is still arriving."""
+        if sub_sync is None or not self.episode:
+            return
+        run = self._run
+        entry, season, episode = dict(self.entry or {}), self.season, self.episode
+        try:
+            from windows import tracker
+            imdb = tracker._entry_imdb_id(self.entry) or _imdb_of(self.entry)
+        except Exception:
+            imdb = _imdb_of(self.entry)
+
+        def worker():
+            try:
+                from helpers import song_match
+                session = song_match.Session(entry, imdb, season, episode)
+                while not self._closing and run == self._run and not session.done:
+                    media = self._sync_media()
+                    remote = sub_sync.is_remote(media)
+                    playing = str(getattr(self, "_playing_path", "") or "")
+                    for kind, start, end in session.step(
+                            media, remote, bool(playing) and "://" not in playing,
+                            float(self._duration or 0.0),
+                            float(self._position or 0.0), list(self._skips)):
+                        self._work.song_heard.emit(kind, start, end, run)
+                    time.sleep(self.SONG_POLL_S)
+            except Exception:
+                logs.exception("song print: the check failed")
+
+        self._spawn(worker)
+
+    def _on_song_heard(self, kind, start, end, run):
+        if self._closing or run != self._run \
+                or any(row.get("type") == kind for row in self._skips):
+            return
+        self._skips = skiptimes._resolve_overlaps(sorted(
+            self._skips + [{"type": kind, "start": start, "end": end,
+                            "source": "sound", "sources": ["sound"]}],
+            key=lambda row: float(row.get("start") or 0.0)))
         logs.info("skip offer: " + skiptimes.describe(self._skips))
         self._refresh_skip_button()
 
