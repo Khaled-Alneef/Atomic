@@ -2023,14 +2023,25 @@ def _round_overlay(widget, radius=BAR_RADIUS, square=(), smooth=True):
     widget.setMask(region)
 
 
-def _corner_origins(w, h, radius):
-    """Each corner's r x r square, by name, in the widget's coordinates."""
-    return {"tl": (0, 0), "tr": (w - radius, 0),
-            "bl": (0, h - radius), "br": (w - radius, h - radius)}
+def _corner_boxes(body, radius, dpr):
+    """Each corner's square in the overlay's own real pixels, by name:
+    (left, top, side). The hole (_smooth_cut) and the piece that fills it
+    (_SmoothCorners.refresh) both come from here, so they cannot differ."""
+    wide, tall = body[2], body[3]
+    side = max(1, min(int(radius * dpr + 0.5), wide // 2, tall // 2))
+    return {"tl": (0, 0, side), "tr": (wide - side, 0, side),
+            "bl": (0, tall - side, side), "br": (wide - side, tall - side, side)}
 
 
-def _smooth_cut(w, h, radius, square, solid):
-    """The window region under a set of smooth corners (_SmoothCorners).
+def _smooth_cut(hwnd, body, radius, square, solid, dpr):
+    """Give a window its region under a set of smooth corners
+    (_SmoothCorners), in real pixels.
+
+    **SetWindowRgn, not setMask** (30 December 2026, his picture of Motion
+    Smoothing cut at three corners). Qt scales a mask's rectangles one by one,
+    position and size rounded apart. Atomic draws the 2K panel at 1.3333
+    (screen_scale), a scale the fix of the day before was not tried at: 12 of
+    48 panels had a gap or an overlap there, and 1 at 1.25.
 
     Translucent, each rounded corner's r x r square is cut out whole and
     the corner piece is all there is of it - a piece over the window's
@@ -2048,22 +2059,36 @@ def _smooth_cut(w, h, radius, square, solid):
     hard-edged corner of the right colour instead, and the piece then
     only adds the anti-aliased rim: at alpha 255 a piece over the body is
     the body, so nothing changes where they overlap."""
-    rect_kind = QRegion.RegionType.Rectangle
-    region = QRegion(0, 0, w, h, rect_kind)
-    centres = {"tl": (radius, radius), "tr": (w - radius, radius),
-               "bl": (radius, h - radius), "br": (w - radius, h - radius)}
-    inner = radius - 1
-    for name, (x, y) in _corner_origins(w, h, radius).items():
+    gdi32 = ctypes.WinDLL("gdi32")
+    handle = ctypes.c_void_p
+    for make in (gdi32.CreateRectRgn, gdi32.CreateEllipticRgn):
+        make.restype = handle
+    gdi32.CombineRgn.argtypes = [handle, handle, handle, ctypes.c_int]
+    gdi32.DeleteObject.argtypes = [handle]
+    both, either, without = 1, 2, 4         # RGN_AND, RGN_OR, RGN_DIFF
+    region = gdi32.CreateRectRgn(0, 0, body[2], body[3])
+    for name, (x, y, side) in _corner_boxes(body, radius, dpr).items():
         if name in square:
             continue
-        box = QRegion(x, y, radius, radius, rect_kind)
-        region = region.subtracted(box)
+        box = gdi32.CreateRectRgn(x, y, x + side, y + side)
+        gdi32.CombineRgn(region, region, box, without)
+        inner = side - max(1, int(dpr + 0.5))
         if solid and inner > 0:
-            cx, cy = centres[name]
-            disc = QRegion(cx - inner, cy - inner, 2 * inner, 2 * inner,
-                           QRegion.RegionType.Ellipse)
-            region = region.united(disc.intersected(box))
-    return region
+            cx = side if name in ("tl", "bl") else body[2] - side
+            cy = side if name in ("tl", "tr") else body[3] - side
+            disc = gdi32.CreateEllipticRgn(cx - inner, cy - inner,
+                                           cx + inner + 1, cy + inner + 1)
+            gdi32.CombineRgn(disc, disc, box, both)
+            gdi32.CombineRgn(region, region, disc, either)
+            gdi32.DeleteObject(disc)
+        gdi32.DeleteObject(box)
+    user32 = ctypes.WinDLL("user32")
+    user32.SetWindowRgn.argtypes = [handle, handle, wintypes.BOOL]
+    # Windows owns the region from here, unless the call failed.
+    if not user32.SetWindowRgn(hwnd, region, True):
+        gdi32.DeleteObject(region)
+        return False
+    return True
 
 
 def _native_box(widget):
@@ -2197,6 +2222,7 @@ class _SmoothCorners(QObject):
         self.pieces = {}
         self.released = False       # release(): the owner is being retired
         self._drawn = None          # what the pieces were last pushed for
+        self._cut = None            # what the window was last cut for
         owner.installEventFilter(self)
         owner.destroyed.connect(self._drop)
 
@@ -2285,12 +2311,21 @@ class _SmoothCorners(QObject):
         radius = max(0, min(self.radius, w // 2, h // 2))
         if radius == 0:
             return
-        region = _smooth_cut(w, h, radius, self.square, self.alpha >= 255)
         try:
-            if owner.mask() != region:
-                owner.setMask(region)
+            hwnd = int(owner.winId())
+            dpr = float(owner.devicePixelRatioF() or 1.0)
+            body = _native_box(owner)
+            if body is None:
+                return
+            solid = self.alpha >= 255
+            key = (hwnd, body[2:], radius, tuple(sorted(self.square)), solid, dpr)
+            if key != self._cut and _smooth_cut(hwnd, body, radius, self.square,
+                                                solid, dpr):
+                self._cut = key
         except RuntimeError:
             pass
+        except Exception:
+            logs.exception("An overlay's corners could not be cut")
 
     def piece_hwnds(self):
         found = set()
@@ -2344,29 +2379,22 @@ class _SmoothCorners(QObject):
                                       and self.pieces[name].isVisible()
                                       for name in wanted):
             return          # nothing moved: no render, no push, no raise
-        origins = _corner_origins(w, h, radius)
-        # **Each piece stands on the real pixels its hole was cut from** (29
-        # December 2026, his picture of Motion Smoothing: "why is the window as
-        # some lines"). At 125% the panel, its region and a piece were rounded
-        # to whole pixels each on its own, and a piece landed a pixel short of
-        # its hole or over the body: a light line, or a dark one, down the
-        # square's inner side. Of 64 panels at 1.25, 21 had a fault, 957 pixels
-        # short and 653 over in all; none after, nor at 1.0 and 1.5.
-        def device(value):
-            return int(value * dpr + 0.5)       # as Qt rounds the region
-
-        body = _native_box(owner) or (device(geometry.x()), device(geometry.y()),
-                                      device(w), device(h))
+        # Each piece stands on the real pixels its hole was cut from: a pixel
+        # short is a light line over the video, a pixel over is a dark one.
+        body = _native_box(owner)
+        if body is None:
+            return
+        boxes = _corner_boxes(body, radius, dpr)
         # The panel as drawn, in its own units: a whole number of real pixels.
         real_w, real_h = body[2] / dpr, body[3] / dpr
         columns = {}
         for name in wanted:
-            x, y = origins[name]
+            left, top, side = boxes[name]
             # The ground beside the square, inside the mask (see above).
             col_x = radius if name in ("tl", "bl") else w - radius - 1
             if col_x not in columns:
                 column = QImage(max(1, int(round(dpr))),
-                                max(1, int(round(h * dpr))),
+                                max(1, body[3]),
                                 QImage.Format.Format_ARGB32_Premultiplied)
                 column.fill(0)
                 column.setDevicePixelRatio(dpr)
@@ -2390,10 +2418,7 @@ class _SmoothCorners(QObject):
                 columns[col_x] = column
             column = columns[col_x]
             edge = QColor.fromRgba(column.pixel(0, 0))
-            left, top = device(x), device(y)
-            wide = max(1, min(device(x + radius), body[2]) - left)
-            tall = max(1, min(device(y + radius), body[3]) - top)
-            image = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
+            image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
             image.fill(0)
             image.setDevicePixelRatio(dpr)
             painter = QPainter(image)
@@ -2413,7 +2438,7 @@ class _SmoothCorners(QObject):
             # The curve, antialiased, at the owner's DWM alpha: a mask
             # image over the whole piece, so the pixels outside the
             # outline go to nothing too.
-            mask = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
+            mask = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
             mask.fill(0)
             mask.setDevicePixelRatio(dpr)
             painter = QPainter(mask)
@@ -2432,7 +2457,8 @@ class _SmoothCorners(QObject):
             if piece is None:
                 piece = _CornerPiece(parent)
                 self.pieces[name] = piece
-            piece.setGeometry(geometry.x() + x, geometry.y() + y, radius, radius)
+            piece.setGeometry(geometry.x() + int(left / dpr),
+                              geometry.y() + int(top / dpr), radius, radius)
             try:
                 hwnd = int(piece.winId())
                 user32 = ctypes.windll.user32
@@ -2440,15 +2466,18 @@ class _SmoothCorners(QObject):
                 user32.SetWindowLongW(hwnd, _GWL_EXSTYLE,
                                       style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT)
                 from helpers import player_top_bar_live_patch as live_bar
+                # Shown before it is placed: a show puts the piece back on
+                # Qt's own rounding (at 1.3333, a pixel off in 12 of 48).
+                # Nothing is seen of it until the push below.
+                if not piece.isVisible():
+                    piece.show()
                 # NOZORDER | NOACTIVATE
                 user32.SetWindowPos(ctypes.c_void_p(hwnd), None, body[0] + left,
-                                    body[1] + top, wide, tall, 0x0004 | 0x0010)
-                live_bar._push_layered(piece, image, wide, tall)
+                                    body[1] + top, side, side, 0x0004 | 0x0010)
+                live_bar._push_layered(piece, image, side, side)
             except Exception:
                 logs.exception("A smooth corner could not be drawn")
                 continue
-            if not piece.isVisible():
-                piece.show()
             _raise_native(piece)
         self._drawn = key
 

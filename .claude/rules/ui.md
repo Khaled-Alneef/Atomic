@@ -1686,6 +1686,12 @@ needs:
   (29 December 2026, lines at the Motion Smoothing panel's corners). At 125% the
   panel, its region and each corner were rounded separately: 21 of 64 panels had a
   one-pixel gap or overlap, 0 after (`player._native_box`). Invisible at 100%.
+  **His 2K panel is drawn at 1.3333, not 125%** (screen_scale: 2560/1920), and that
+  fix was tried at 1, 1.25 and 1.5 only: he saw the lines again the next day, 12 of
+  48 panels at 1.3333. The hole is cut with SetWindowRgn now, from the same squares as
+  the pieces (`_corner_boxes`), and a piece is shown before it is placed, because a
+  show puts it back on Qt's rounding. 0 of 48 at 1, 1.25, 1.3333, 1.5 and 1.75. Try
+  any player window at 1.3333 (`QT_SCREEN_SCALE_FACTORS`).
 - **Look for his own run before a build**: he runs `app\Atomic.exe` himself, and
   build.py ends by deleting `app\`. On 29 December 2026 a build was stopped 30s
   into it while he was watching; it was built into another folder instead.
