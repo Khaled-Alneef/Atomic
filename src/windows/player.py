@@ -4546,6 +4546,9 @@ class PlayerPage(GlassPage):
         self._skips = []
         self._story_chapters = []
         self._chapter_spans = []
+        # Which file the skip checks belong to; a worker of the last one's
+        # answers to a number that has moved. See _forget_skips.
+        self._skip_run = 0
         # A resolution the user pinned by hand (see _switch_stream). It
         # holds for the whole episode now, not just until the pick loads.
         self._requested_quality = None
@@ -6586,13 +6589,7 @@ class PlayerPage(GlassPage):
         # A new episode has its own opening, its own chapters and its own
         # AniSkip row - keeping the last one's would offer to skip into
         # the middle of this one.
-        self._skips = []
-        self._story_chapters = []
-        self._chapter_spans = []
-        self._skips_asked = False
-        # Whether the crowd lookup has reported for this episode - see
-        # _current_skip, which holds a 0:00 chapter opening until it has.
-        self._skips_answered = False
+        self._forget_skips()
         # A resolution the user pinned by hand. Cleared *here*, at an
         # episode boundary, and nowhere else on the success path - see
         # _on_stream_prepared for the report that made that the rule.
@@ -10661,6 +10658,9 @@ class PlayerPage(GlassPage):
             self.seek_bar.set_position(self._position)
             self._update_time_label()
             self._check_watched()
+            # Two files of one length: no new duration ever arrives.
+            if self._file_ready and self._duration:
+                self._ask_skips()
             self._refresh_skip_button()
             self._maybe_prewarm_next()
             if self._resume_target is not None and self._position >= \
@@ -10694,6 +10694,12 @@ class PlayerPage(GlassPage):
             # Kept for helpers/mkv_subs: an embedded track can only
             # be read out of the file mpv is actually playing, and
             # only when that is a local one - _embedded_feedstock.
+            # And another file has its own chapters and its own cut. They
+            # were read once an episode, so after a change of source the last
+            # file's stood: his S02E08 (30 December 2026) had "Intro" at 161s
+            # and no button, because the file before it had none to offer.
+            if value and str(value) != self._playing_path:
+                self._forget_skips()
             self._playing_path = str(value or "")
             # Another source is another cut, maybe: its rows are
             # measured again (a no-op while the search is running, or
@@ -10707,14 +10713,9 @@ class PlayerPage(GlassPage):
             # The file is loaded by the time a duration exists, so its
             # chapters are readable now - and AniSkip wants the length,
             # which is what lets it reject an interval belonging to a
-            # different cut of the episode. Once per run, not once per
+            # different cut of the episode. Once per file, not once per
             # duration update.
-            if not self._skips_asked:
-                self._skips_asked = True
-                self._skips = self._skips_from_chapters()
-                self._refresh_skip_button()
-                self._check_chapter_times()
-                self._load_skip_times()
+            self._ask_skips()
         elif name == "demuxer-cache-time" and value is not None:
             # Kept on the page as well as drawn: it is what tells a seek
             # whether its target is data mpv already holds or data the
@@ -14989,6 +14990,30 @@ class PlayerPage(GlassPage):
         self.toggle_pause()
 
     # ---- skipping the opening / ending -------------------------------
+    def _forget_skips(self):
+        """Another file, or another episode: nothing known of the last one's
+        openings and endings applies, nor anything still being worked out."""
+        self._skip_run += 1
+        self._skips = []
+        self._story_chapters = []
+        self._chapter_spans = []
+        self._chapter_starts = []
+        self._numbered_chapters = set()
+        self._skips_asked = False
+        # Whether the crowd lookup has reported for this file - see
+        # _current_skip, which holds a 0:00 chapter opening until it has.
+        self._skips_answered = False
+
+    def _ask_skips(self):
+        """This file's chapters, and the databases, once."""
+        if self._skips_asked:
+            return
+        self._skips_asked = True
+        self._skips = self._skips_from_chapters()
+        self._refresh_skip_button()
+        self._check_chapter_times()
+        self._load_skip_times()
+
     def _skips_from_chapters(self):
         """Skip intervals taken from the file's own chapter markers.
 
@@ -15134,7 +15159,7 @@ class PlayerPage(GlassPage):
         if skiptimes is None or not self.episode:
             return
         title = (self.entry or {}).get("title") or ""
-        season, episode, run = self.season, self.episode, self._run
+        season, episode, run = self.season, self.episode, self._skip_run
         spans = list(getattr(self, "_chapter_spans", None) or [])
         try:
             from windows import tracker
@@ -15175,7 +15200,7 @@ class PlayerPage(GlassPage):
             # An empty list is a real answer: it means the crowd has
             # nothing, so the file's own chapters are all there is and
             # they should be trusted.
-            if not self._closing and run == self._run:
+            if not self._closing and run == self._skip_run:
                 self._work.skips_ready.emit(list(found or []), run)
 
         self._spawn(worker)
@@ -15196,7 +15221,7 @@ class PlayerPage(GlassPage):
             return False
 
     def _on_skips(self, found, run):
-        if self._closing or run != self._run:
+        if self._closing or run != self._skip_run:
             return
         # The crowd has now spoken, whatever it said - see _current_skip
         # for what was being held back until it did.
@@ -15242,7 +15267,6 @@ class PlayerPage(GlassPage):
         # Live action is untouched: AniSkip is keyed by MyAnimeList id
         # and answers nothing at all there, so `crowd` is empty and
         # every chapter marker stands exactly as before.
-        crowd_kinds = {row.get("type") for row in found}
         # **The release's chapters can refuse a lone crowd interval**
         # (19 December 2026). His Studio Apartment S01E01, EMBER, chapters
         # Intro 0-126 / Main EP 126-1325 / ED / PV: AniSkip's one
@@ -15273,16 +15297,23 @@ class PlayerPage(GlassPage):
                     continue
                 judged.append(row)
             found = judged
+        # Counted here, not before: a row just refused as story has no say in
+        # whether the file's own "Opening" chapter stands. It had one until
+        # 30 December 2026 - chapter 6-96 right, database 161-251 refused,
+        # and no button at all. A chapter at 0:00 still loses to either:
+        # Studio Apartment's "Intro" is two spoken minutes.
+        crowd_kinds = {row.get("type") for row in found}
+        filed_kinds = {row.get("type") for row in filed}
         crowd_openings = [row for row in found
                           if row.get("type") == skiptimes.OPENING]
         kept = []
         for row in self._skips:
             if (row.get("source") == "chapters"
                     and row.get("type") == skiptimes.OPENING
-                    and skiptimes.OPENING in crowd_kinds):
+                    and skiptimes.OPENING in filed_kinds):
                 if float(row.get("start") or 0.0) < CHAPTER_OPENING_MIN_START_S:
                     continue
-                if not any(self._overlaps(row, other) for other in crowd_openings):
+                if skiptimes.OPENING in crowd_kinds and not any(self._overlaps(row, other) for other in crowd_openings):
                     continue
             kept.append(row)
         have = {row.get("type") for row in kept
@@ -15334,12 +15365,12 @@ class PlayerPage(GlassPage):
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
-        run = self._run
+        run = self._skip_run
 
         def worker():
             try:
                 lines = {}
-                while wanted and not self._closing and run == self._run:
+                while wanted and not self._closing and run == self._skip_run:
                     lines = lines or sub_sync.reference_lines(media, finished=finished)
                     for kind, starts in list(wanted.items()) if lines else ():
                         spans = [s for start in starts
@@ -15370,7 +15401,7 @@ class PlayerPage(GlassPage):
         self._spawn(worker)
 
     def _on_song_found(self, kind, start, end, run):
-        if self._closing or run != self._run:
+        if self._closing or run != self._skip_run:
             return
         rows = []
         for row in self._skips:
@@ -15393,7 +15424,7 @@ class PlayerPage(GlassPage):
         as this episode's file is still arriving."""
         if sub_sync is None or not self.episode:
             return
-        run = self._run
+        run = self._skip_run
         entry, season, episode = dict(self.entry or {}), self.season, self.episode
         try:
             from windows import tracker
@@ -15405,7 +15436,7 @@ class PlayerPage(GlassPage):
             try:
                 from helpers import song_match
                 session = song_match.Session(entry, imdb, season, episode)
-                while not self._closing and run == self._run and not session.done:
+                while not self._closing and run == self._skip_run and not session.done:
                     media = self._sync_media()
                     remote = sub_sync.is_remote(media)
                     playing = str(getattr(self, "_playing_path", "") or "")
@@ -15421,7 +15452,7 @@ class PlayerPage(GlassPage):
         self._spawn(worker)
 
     def _on_song_heard(self, kind, start, end, run):
-        if self._closing or run != self._run \
+        if self._closing or run != self._skip_run \
                 or any(row.get("type") == kind for row in self._skips):
             return
         self._skips = skiptimes._resolve_overlaps(sorted(
@@ -15456,7 +15487,7 @@ class PlayerPage(GlassPage):
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
-        run, crowd = self._run, [dict(c) for c in crowd]
+        run, crowd = self._skip_run, [dict(c) for c in crowd]
 
         def worker():
             try:
@@ -15467,7 +15498,7 @@ class PlayerPage(GlassPage):
                             or time.monotonic() >= stop:
                         break
                     time.sleep(self.SUB_SYNC_POLL_S)
-                    if self._closing or run != self._run:
+                    if self._closing or run != self._skip_run:
                         return
                 wide = skiptimes.misfiled_opening(row, lines)
                 if wide is row:
@@ -15479,7 +15510,7 @@ class PlayerPage(GlassPage):
                 elif wide is row:
                     logs.info("short opening kept: " + skiptimes.describe([row])
                               + ("" if lines else " (no subtitle lines to check)"))
-                elif not self._closing and run == self._run:
+                elif not self._closing and run == self._skip_run:
                     self._work.opening_widened.emit(row, wide, run)
             except Exception:
                 logs.exception("short opening: the check failed")
@@ -15495,7 +15526,7 @@ class PlayerPage(GlassPage):
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
-        run = self._run
+        run = self._skip_run
 
         def worker():
             try:
@@ -15506,12 +15537,12 @@ class PlayerPage(GlassPage):
                             or time.monotonic() >= stop:
                         break
                     time.sleep(self.SUB_SYNC_POLL_S)
-                    if self._closing or run != self._run:
+                    if self._closing or run != self._skip_run:
                         return
                 shift = skiptimes.chapter_shift(starts, keys)
                 logs.info(f"chapter times: {len(starts)} marks against "
                           f"{len(keys)} keyframes, moved {shift:+.2f}s")
-                if shift and not self._closing and run == self._run:
+                if shift and not self._closing and run == self._skip_run:
                     self._work.chapters_shifted.emit(shift, run)
             except Exception:
                 logs.exception("chapter times: the check failed")
@@ -15519,7 +15550,7 @@ class PlayerPage(GlassPage):
         self._spawn(worker)
 
     def _on_chapters_shifted(self, shift, run):
-        if self._closing or run != self._run:
+        if self._closing or run != self._skip_run:
             return
         self._skips = [
             dict(row, start=max(0.0, float(row["start"]) + shift),
@@ -15531,7 +15562,7 @@ class PlayerPage(GlassPage):
         self._refresh_skip_button()
 
     def _on_opening_widened(self, row, wide, run):
-        if self._closing or run != self._run or row not in self._skips:
+        if self._closing or run != self._skip_run or row not in self._skips:
             return
         self._skips = skiptimes._resolve_overlaps(sorted(
             [wide if r == row else r for r in self._skips],

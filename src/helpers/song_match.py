@@ -237,10 +237,12 @@ def take(source, start, end):
 
 # -- an earlier episode still in the cache -----------------------------------
 
-def neighbours(entry, season, episode):
+def neighbours(entry, imdb, season, episode):
     """[(episode, path)] of this season's other episodes in the player's
     cache, nearest first. Names only; nothing is opened."""
-    from . import torrent_engine
+    from . import stremio, torrent_engine
+    parts = indexers.season_parts(
+        (stremio.cached_meta(imdb) or {}).get("videos") if imdb else (), season)
     names, found = release_names.names_of(entry), []
     near = sorted((e for e in range(max(1, episode - EPISODES_AWAY),
                                     episode + EPISODES_AWAY + 1) if e != episode),
@@ -248,7 +250,8 @@ def neighbours(entry, season, episode):
     for path in torrent_engine.cached_files(".mkv"):
         name = os.path.basename(path)
         for order, other in enumerate(near):
-            if indexers.episode_match(name, season, other) == "exact":
+            if indexers.episode_match(name, season, other) == "exact" \
+                    and not indexers.other_part(name, season, other, parts):
                 if release_names.is_release_of(entry, name, names):
                     found.append((order, other, path))
                 break
@@ -276,7 +279,7 @@ def learn_from_cache(entry, imdb, season, episode, wanted):
     """Prints for the kinds in `wanted` from episodes still in the cache."""
     title, wanted = str(entry.get("title") or ""), set(wanted)
     tried = 0
-    for other, path in neighbours(entry, season, episode):
+    for other, path in neighbours(entry, imdb, season, episode):
         if not wanted or tried >= FILES_TRIED:
             break
         if not on_disk(path, 0.0, 1.0):

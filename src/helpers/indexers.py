@@ -57,6 +57,7 @@ sources, never an error.
 """
 
 import concurrent.futures
+import datetime
 import json
 import re
 import urllib.parse
@@ -370,6 +371,59 @@ def episode_conflict(release_title: str, season, episode,
                 return False
         return True
     return False
+
+
+# **"S02 Part 2 - E08" is not S02E08** (30 December 2026, his "the op is not
+# detected on the ep I am watching!!!"). Mission: Yozakura Family's season 2
+# aired as E1-12 from April and E13-24 from October; that release's 08 is
+# "Mission 47", E20, and it won the race for E08. _strip_noise takes "Part 2"
+# out before any number is read, so nothing had seen it. Only directly after
+# a stated season: "S02E08 The Trial Part 2" is an episode's name, and a film
+# is a "Part 2" too.
+_PART_OF_SEASON_RE = re.compile(
+    r"(?:(?<![a-z0-9])(?P<a>\d{1,2})(?:st|nd|rd|th)[\s._-]*season"
+    r"|season[\s._-]*0?(?P<b>\d{1,2})"
+    r"|(?<![a-z0-9])s0?(?P<c>\d{1,2}))"
+    r"[\s._-]*(?:part|cour|p)[\s._-]*0?(?P<part>\d)(?!\d)", re.I)
+# A season's halves are months apart; a week lost to a holiday is not one.
+PART_GAP_DAYS = 45
+
+
+def season_parts(videos, season) -> list:
+    """[(first, last)] episode of each part `season` aired in, from
+    Cinemeta's own list. One part, or none, when the dates show no break."""
+    dated = {}
+    for video in videos or []:
+        try:
+            if int(video.get("season")) != int(season):
+                continue
+            number = int(video.get("episode") or video.get("number"))
+            dated[number] = datetime.date.fromisoformat(
+                str(video.get("released") or "")[:10])
+        except (AttributeError, TypeError, ValueError):
+            continue
+    parts, last = [], None
+    for number in sorted(dated):
+        if last is None or (dated[number] - dated[last]).days > PART_GAP_DAYS:
+            parts.append([number, number])
+        parts[-1][1] = last = number
+    return [tuple(part) for part in parts]
+
+
+def other_part(release_title: str, season, episode, parts) -> bool:
+    """Whether the name says it is of a part of the season this episode is
+    not in. False whenever the dates cannot say."""
+    found = _PART_OF_SEASON_RE.search(release_title or "")
+    if not found or not episode:
+        return False
+    stated = int(found["a"] or found["b"] or found["c"])
+    part = int(found["part"])
+    if stated != int(season or 1) or not 1 <= part <= len(parts or []) \
+            or len(parts) < 2:
+        return False
+    first, last = parts[part - 1]
+    # The last part may have more to come than the list holds.
+    return int(episode) < first or (part < len(parts) and int(episode) > last)
 
 
 def _strip_noise(title: str) -> str:

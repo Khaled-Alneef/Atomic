@@ -2002,3 +2002,23 @@ source "sound").
   ending 2.4s early. `player_seekable_stream_patch._open_direct` is handed to it. A test
   server on 127.0.0.1 is taken for the torrent engine, not a link (`remote_file._LOOPBACK`),
   which hid that for an hour. Not run on a real debrid link.
+
+## "S02 Part 2 - E08" is S02E20 (30 December 2026)
+
+*"the op is not detected on the ep I am watching!!!"* His Mission: Yozakura Family S02E08
+opened on "[Onalrie] ... S02 Part 2 - E08", which is "Mission 47", the eighth episode of the
+second half. `_strip_noise` takes "Part 2" out before any number is read, so it matched.
+
+- `indexers.other_part` refuses a part this episode is not in. The parts are the breaks over
+  45 days in Cinemeta's own air dates (S2: 1-12, 13-24); no dates, no verdict. Only "Part"
+  straight after a stated season counts: "S02E08 The Trial Part 2" is a name. It refused
+  Onalrie and Erai-raws rows for E08 and E09. **Not covered**: E20 is still not offered the
+  Onalrie file, and a wrong number inside the right half is not caught.
+- **Skip times belong to the file, not the episode.** He changed to the right release, whose
+  "Intro" is 161-251, and its chapters were never read. `player._forget_skips` runs on every
+  new path, and the workers answer to `_skip_run`, so a late one of the last file is dropped.
+- A database row refused as story no longer cancels the file's own "Opening" chapter, except
+  one at 0:00 (Studio Apartment's "Intro" is talk).
+- **The build carries `_internal/rd_token.txt`**, so a test copy with no key in Settings still
+  reaches his Real-Debrid account. Hold that file aside for the run, and give the run its own
+  TEMP: the video cache is in it and his Atomic may be playing from it.

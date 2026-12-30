@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 26
+VERSION = 27
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -279,6 +279,27 @@ STAY_VOTE = 0.5
 JUMP_SHARE = 0.25
 JUMP_MANY = 0.0005
 JUMP_HOLD = 48
+# **Or it stands and is gone and stands again** (30 December 2026, his picture of
+# Yozakura S02E08 at 20:13, a small dog on a red lead before a pan of 28px a frame,
+# its outline in chips and its eye torn). Drawn on twos: still edges read 12,950, 456,
+# 12,897, 484, one frame and the next. So fast a pan leaves the search no way to say
+# where it went (535 "moved" at most, 4%, under JUMP_SHARE), but no title does this:
+# in 50s of A-Rank E07 words stood on 199 frames and never once. GONE: under this share
+# of what stood, over STOOD_MANY of the picture, and over RETURNS of it again within
+# GONE_FRAMES. Looser (a quarter, over JUMP_MANY) it let go of clean pans: credits
+# coming in over the opening of S02E02 (2,307 -> 572 once) and the tilt over a field
+# with five people on threes, A-Rank E07 6:16 (9,440 at most, and nothing torn).
+# Only under a camera going THING_FAST of the width a frame: a tear is as wide as the
+# camera's step, and under slow ones it stopped two clean shots (that field, and two
+# men by a car, Silicon Valley S06E01 7:23, where the still count comes and goes).
+# In the first SETTLE frames of a shot the picture is not carried on the frame
+# something begins to stand, nor while it is gone: until it has done one or the other,
+# a dog and a title are the same.
+STOOD_MANY = 0.003
+GONE = 0.1
+RETURNS = 0.5
+GONE_FRAMES = 4
+SETTLE = 6
 # Above this share of the detail the still layer is the picture, not a thing on
 # it, and the camera is decided as it was before there was one.
 STILL_SHARE = 0.4
@@ -475,6 +496,8 @@ _CAM = """//!BUFFER CAM
 //!VAR uint inked
 //!VAR uint stood
 //!VAR uint jumped
+//!VAR float stoodat
+//!VAR uint gone
 //!VAR uint alive
 //!VAR float shows
 //!VAR uint slides
@@ -929,7 +952,11 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
       float clear=c1[0]*c2[0]+c1[1]*c2[1]+c1[2]*c2[2]+c1[3]*c2[3];
       if(one[0]*two[0]+one[1]*two[1]+one[2]*two[2]+one[3]*two[3]>0.5) for(int j=1;j<={INK_REACH};j++) for(int i=0;i<4;i++) if(v<0.5&&on[i]>0.5){{ ivec2 q=ivec2(x+(i<2?w:n)*float(i%2==0?j:-j)); bool same=ink(q)==k; if(same&&clear>0.5&&imageLoad(STP,q).r>0.2) v=1.0; if(SS_tex((vec2(q)+0.5)*SS_pt).r>0.75&&was(q)) v=1.0; if(!same) on[i]=0.0; }} }} }}
   imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
-    p("is it alive",["NIL7","CAM","ST"],1,1,"NIL13",1,f"""void hook(){{ if(isnew==1u){{ if(shows>0.8&&float(jumped)>{JUMP_MANY}*am_w*am_h&&float(jumped)>{JUMP_SHARE}*float(stood)){{ alive={JUMP_HOLD}u; carry=0.0; good=0u; }} stood=0u; jumped=0u; }}
+    p("is it alive",["NIL7","CAM","ST"],1,1,"NIL13",1,f"""void hook(){{ if(isnew==1u){{ if(shows>0.8&&float(jumped)>{JUMP_MANY}*am_w*am_h&&float(jumped)>{JUMP_SHARE}*float(stood)){{ alive={JUMP_HOLD}u; carry=0.0; good=0u; }}
+    float now=float(stood), most={STOOD_MANY}*am_w*am_h; bool quick= length(vec2(ca.x,cb.x))>{THING_FAST}*am_w; if(age==0u){{ stoodat=0.0; gone=0u; }}
+    if(stoodat>0.0&&now<{GONE}*stoodat){{ gone+=1u; if(quick&&age<{SETTLE}u) carry=0.0; if(gone>{GONE_FRAMES}u){{ stoodat=0.0; gone=0u; }} }}
+    else if(now>most){{ if(gone>0u&&quick&&now>{RETURNS}*stoodat){{ alive={JUMP_HOLD}u; carry=0.0; good=0u; }} else if(quick&&stoodat<=0.0&&age<{SETTLE}u) carry=0.0; stoodat=now; gone=0u; }}
+    stood=0u; jumped=0u; }}
   imageStore(out_image,ivec2(0),vec4(0.0)); }}""","1 1")
     # **A soft margin round the letters** (the same picture). Holding just what was
     # found still, the picture gliding past picked up the letters' thin shadow, and

@@ -1601,6 +1601,13 @@ needs:
   and his outline went with the forest. The count that tells them apart is still
   edges that move at once (motion.JUMP_SHARE): 0.30-0.57 for him, 0.05 at most for
   titles, fading or not. The shot then plays the film's own frames.
+- **Or stands, is gone and stands again** (30 December 2026, Yozakura S02E08 20:13: a
+  small dog on twos before a 28px pan, in chips). The pan was too fast to say where it
+  jumped to, so the count of still edges is watched instead (12,950, 456, 12,897:
+  motion.STOOD_MANY, GONE), only under a pan over THING_FAST. Loose limits stopped clean
+  pans under credits, a tilt over a field and two men by a car: each was found by running
+  old against new over whole minutes and looking at every run that changed. That shot
+  now steps at 24. A smaller creature, or a slower pan, is not caught.
 - **A blurred thing in front of a pan outruns it** (28 December 2026, Yozakura
   S01E16 22:19: an arm at 1.75x the sky, an eased pan of up to 33px a frame). Only
   soft places are looked for further along the camera's way (motion.NEAR), and an
