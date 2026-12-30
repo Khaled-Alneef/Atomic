@@ -1832,6 +1832,22 @@ episodes 11 and 12, AnimeTosho's 86 release pages none, SubSource all 12.
   say whether that was his pick.
 - `subtitles.search` logs a source that raises. Two had died there in silence.
 
+## TheSubtitleDB is a source, with no key (29 December 2026)
+
+*"the damn subdl had no more credits, find me another site that has Arabic
+subtitles for the anime I am watching"*. `subtitles._thesubtitledb`
+(api.thesubtitledb.org): 500 downloads an hour per address, 0.3s an answer, Arabic
+for 13 of Yozakura's 51 episodes and for most of his library. It ranks ahead of
+SubDL so the fit pass spends SubDL last.
+
+- **Nothing but SubDL had Arabic for Yozakura S01E21-24.** Asked and empty: subf2m,
+  gestdown, AnimeTosho's Erai-raws, VARYG and ToonsHub releases (no Arabic track in
+  season 1). Podnapisi is gone; Wyzie wants a key.
+- **Its terms want its credit where a user finds it**: Settings, under the subtitle
+  keys (`TSDB_CREDIT`). It stays.
+- Its ids are not OpenSubtitles' file numbers (0 of 13), so one file can be listed
+  from both. Some rows filed Arabic are French or ruined: `_holds_arabic`.
+
 ## A release date is checked by how near it is (25 December 2026)
 
 His ask: *"check the black clover dates of ep release, and make it check for the
@@ -1885,3 +1901,82 @@ an anime's 45-75s opening to 90s back from its end, only where the file's own
 subtitle lines are quiet but for one title line. **Real short openings exist** (The
 World Is Still Beautiful, 70s; Mononoke, 80s): run any change against those.
 An episode no source has an opening for (Yozakura S02E03) still has no button.
+
+## Skip times are held against the file itself (27 December 2026)
+
+His ask: *"check the latest uploaded Black Clover ep and why the skip intro is
+miss timed, also on the anime I am watching now"*. Two causes, one each.
+
+- **A release's chapters can all be late by the same amount.** EMBER's Mission:
+  Yozakura Family marks its opening 78.0-168.0 on S01E11; by its frames it is
+  75.0-165.0. `skiptimes.chapter_shift` holds the marks against the picture's
+  keyframes in the Matroska index (`mkv_subs.video_keyframes`, no decoding): 0-1 of
+  5-6 marks on a keyframe as written, 4-5 with everything 2.96-3.04s earlier. Over
+  his cache ten files moved, all Yozakura, and correct ones (DKB E08, Anitsu E11, Black
+  Clover E12, A-Rank Party) did not. **Two databases agreed with the late chapters**
+  (78-168 on E11), so agreement does not settle this one.
+- **TheIntroDB, alone, files Black Clover S02E13's opening at 144.0-228.2**, over
+  fifteen spoken lines; it runs 0:00-1:30. `skiptimes.misfiled_opening` moves a lone
+  row only when there is talk where it is filed and the file's first 90 seconds hold
+  nothing but title cards. Tried from 47 places on every indexed file in the cache,
+  it moved nothing but that episode. A file whose tracks all subtitle the song
+  (Buzz-Subs) keeps the wrong place.
+
+"Post-Credits Scene" was read as credits and offered Next Episode over the scene
+(`player._chapter_words`). Frozen build, a copy of his data: both buttons came up over
+the song and landed on the first shot after it.
+
+## A song's own two cuts say when the buttons come (28 December 2026)
+
+*"the skip intro button appeared 3 sec early or so, the next ep is too late!"*
+Yozakura S01E13: IntroDB filed the opening at 92-182 (94.01-183.98 by its frames)
+and the file's "Credits" chapter is 1352.1 for an ending that starts at 1336.0.
+
+- **A broadcast song is 2157 frames, 89.965s, between two hard cuts**, and a cut is a
+  compressed frame several times its neighbours' size. `mkv_subs.frame_sizes` reads
+  the sizes from block headers, `skiptimes.song_at` finds the pair near any source's
+  start, `player._find_songs` keeps asking while a torrent arrives. Nothing is decoded.
+- **Only the exact length counts.** Allowing a frame or two more moved Black Clover
+  S02E13's right 1340.2 to 1339.0. The pair with the least talk between it wins, not
+  the largest: E07's largest was at 1325.3, still talking.
+- Keyframes alone do not do it: 94.01 is not one. Right on E13 and E14 (both songs),
+  E07 and E12 (endings); E11's ending is 0.35s late; no pair on the openings of E07,
+  E11 and E12, which keep the filed time.
+- Not covered: links, .mp4, a file with no text track. A jump straight to the ending
+  of a torrent still arriving keeps the old time until the song's end is on disk.
+
+The same episode had no Skip Intro at all before: "Scene 1" is a number, not a name,
+and `_on_skips` had refused the opening as inside a story chapter (`_CHAPTER_NUMBERED`).
+
+**A download is kept on disk** (the same evening). His log: Yozakura S01E24's Arabic
+came down at 18:38, Atomic was reopened at 18:47, and SubDL refused the same file until
+3:00 AM. `subtitle_files/` in the data folder holds what the site sent (30MB, oldest
+used goes first) until the episode is marked watched (`forget_files`; a pack until its last
+episode, anything unused 14 days), and `fetch` and `cached_text` read it before asking anybody. A SubDL
+row naming a run of episodes ("[1 ~ 27] Complete") carries `want` now: it had been
+opened at its largest file, and one download serves the whole season. Tested on made-up
+zips only (rule 15).
+
+**A refused SubDL row opens its page** (the same night). Nothing but SubDL had
+Yozakura S01E24. Its limit is **300 downloads a day per internet address**, not the
+key's (subdl.com/api-doc; only a paid key has its own), and its site is behind a
+Cloudflare check: never read its pages from the app. A row he clicks opens in his
+browser and `helpers/subtitle_inbox` watches Downloads for 10 minutes;
+`subtitles.adopt` files what arrives as that row's own. The address Windows keeps
+beside a download (`:Zone.Identifier`) says which row it is, and turns away other
+sites' files. An automatic pick opens it too since 30
+December 2026 (his Next Episode: "I did not press anything"), but only once no person's
+translation is loaded, loading or left to try, and once an episode
+(`player._open_owed_page`). The API's `subtitlePage` is not
+in its documentation: without it the show's season list opens, whose address needs
+some word after the id (`/sd1671873` is a 404, `/sd1671873/title` redirects).
+
+**The zip the browser saved goes to the Recycle Bin when the episode is watched** (30
+December 2026: "still did not delete it locally"). Only files `subtitle_inbox` took in,
+listed in `subtitle_downloads.json`. He had been deleting each by hand while the log said
+"kept file(s) deleted", which was only ever Atomic's own copy.
+The file mpv is handed (`%TEMP%\atomic-subs-*`) goes the moment mpv has it
+(`player._drop_sub_file`), since mpv reads a text subtitle whole; the text stays in
+memory for a reload and the sync. At every close `subtitles.drop_watched` deletes the
+kept files and zips of every episode History has ticked, by hand or long ago
+(`subtitle_episodes.json` says whose each is); an unwatched episode's stay.

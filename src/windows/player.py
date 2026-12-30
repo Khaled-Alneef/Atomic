@@ -58,6 +58,7 @@ import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from PyQt6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF,
                           QRect, QRectF, QRegularExpression, Qt, QTimer,
@@ -91,6 +92,7 @@ try:
 except ImportError:                                     # pragma: no cover
     streams_module = None
 try:
+    from helpers import subtitle_inbox
     from helpers import subtitles as subtitles_module
 except ImportError:                                     # pragma: no cover
     subtitles_module = None
@@ -252,6 +254,8 @@ DOUBLE_CLICK_PX = 24
 # One second is "he watched nothing", not "not worth going back to".
 RESUME_MIN_S = 1
 RESUME_MAX_FRACTION = 0.97
+# How long the player says that a refused subtitle's page was opened.
+SUB_PAGE_TOAST_MS = 5000
 
 # How close playback has to get to a pending seek's target before the
 # seek counts as *landed* and "Resumed From 9:23" is allowed on screen.
@@ -465,6 +469,29 @@ _CHAPTER_ENDING = ("ending", "ed", "outro", "credits", "closing")
 # skip recap while it was not a recap". The general rule this keeps
 # proving: only words that mean *previously-seen footage* belong here.
 _CHAPTER_RECAP = ("recap", "previously")
+# "Post-Credits Scene" is story, whatever word it holds: Yozakura S01E11's
+# (22:24-24:03) was offering "Next Episode" over the scene (27 December 2026).
+_CHAPTER_BESIDE = ("post", "mid", "pre", "after", "before", "scene")
+
+
+# **A numbered chapter says nothing about what is in it** (28 December 2026,
+# his "the intro skip is not good"). EMBER's Mission: Yozakura Family S01E13
+# is 'Scene 1' 0-717, 'Scene 2', 'Scene 3', 'Credits': naming its credits made
+# it a file that names its sections, so 'Scene 1' was read as story and
+# IntroDB's 92-182 was refused, with no other source to offer it. By its
+# frames the song runs 94.0-184.0. Its E11 and E12 name an 'Intro' beside the
+# same numbers, and there a number is still story.
+_CHAPTER_NUMBERED = re.compile(r"(?:(?:scene|chapter)\s*)?\d*", re.I)
+
+
+def _chapter_words(title) -> set:
+    """The words a chapter's title is judged by."""
+    words = set(re.findall(r"[a-z]+", str(title or "").lower()))
+    if "credits" in words and words & set(_CHAPTER_BESIDE):
+        words.discard("credits")
+    return words
+
+
 # A chapter marker is only believed as an opening if it starts within
 # this much of the episode - a "Part 2" chapter at 15 minutes is not an
 # opening however it is named. Measured 22 August 2026 over 18 real
@@ -2039,6 +2066,24 @@ def _smooth_cut(w, h, radius, square, solid):
     return region
 
 
+def _native_box(widget):
+    """Where a native child stands in its parent's client area, in real
+    pixels: (x, y, width, height), or None."""
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetParent.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(int(widget.winId()))
+        box = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(box)):
+            return None
+        # Two points at once: MapWindowPoints takes a RECT as a pair.
+        user32.MapWindowPoints(None, ctypes.c_void_p(user32.GetParent(hwnd)),
+                               ctypes.byref(box), 2)
+        return (box.left, box.top, box.right - box.left, box.bottom - box.top)
+    except Exception:
+        return None
+
+
 class _CornerPiece(QWidget):
     """One smooth corner: a native, per-pixel-alpha window the size of
     the square _round_overlay cut out, click-through, so a press in it
@@ -2299,8 +2344,21 @@ class _SmoothCorners(QObject):
                                       and self.pieces[name].isVisible()
                                       for name in wanted):
             return          # nothing moved: no render, no push, no raise
-        side = max(1, int(round(radius * dpr)))
         origins = _corner_origins(w, h, radius)
+        # **Each piece stands on the real pixels its hole was cut from** (29
+        # December 2026, his picture of Motion Smoothing: "why is the window as
+        # some lines"). At 125% the panel, its region and a piece were rounded
+        # to whole pixels each on its own, and a piece landed a pixel short of
+        # its hole or over the body: a light line, or a dark one, down the
+        # square's inner side. Of 64 panels at 1.25, 21 had a fault, 957 pixels
+        # short and 653 over in all; none after, nor at 1.0 and 1.5.
+        def device(value):
+            return int(value * dpr + 0.5)       # as Qt rounds the region
+
+        body = _native_box(owner) or (device(geometry.x()), device(geometry.y()),
+                                      device(w), device(h))
+        # The panel as drawn, in its own units: a whole number of real pixels.
+        real_w, real_h = body[2] / dpr, body[3] / dpr
         columns = {}
         for name in wanted:
             x, y = origins[name]
@@ -2332,35 +2390,38 @@ class _SmoothCorners(QObject):
                 columns[col_x] = column
             column = columns[col_x]
             edge = QColor.fromRgba(column.pixel(0, 0))
-            image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+            left, top = device(x), device(y)
+            wide = max(1, min(device(x + radius), body[2]) - left)
+            tall = max(1, min(device(y + radius), body[3]) - top)
+            image = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
             image.fill(0)
             image.setDevicePixelRatio(dpr)
             painter = QPainter(image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-            painter.translate(-x, -y)
+            painter.translate(-left / dpr, -top / dpr)
             # The column stretched across: every row its own ground.
-            painter.drawImage(QRectF(0, 0, w, h), column)
+            painter.drawImage(QRectF(0, 0, real_w, column.height() / dpr), column)
             # The outline's side border, along the curve.
             painter.setBrush(Qt.BrushStyle.NoBrush)
             pen = QPen(edge)
             pen.setWidthF(1.0)
             painter.setPen(pen)
-            painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1),
+            painter.drawRoundedRect(QRectF(0.5, 0.5, real_w - 1, real_h - 1),
                                     radius - 0.5, radius - 0.5)
             painter.end()
             # The curve, antialiased, at the owner's DWM alpha: a mask
             # image over the whole piece, so the pixels outside the
             # outline go to nothing too.
-            mask = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+            mask = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
             mask.fill(0)
             mask.setDevicePixelRatio(dpr)
             painter = QPainter(mask)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(0, 0, 0, self.alpha))
-            painter.translate(-x, -y)
-            painter.drawRoundedRect(QRectF(0, 0, w, h), radius, radius)
+            painter.translate(-left / dpr, -top / dpr)
+            painter.drawRoundedRect(QRectF(0, 0, real_w, real_h), radius, radius)
             painter.end()
             painter = QPainter(image)
             painter.setCompositionMode(
@@ -2379,7 +2440,10 @@ class _SmoothCorners(QObject):
                 user32.SetWindowLongW(hwnd, _GWL_EXSTYLE,
                                       style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT)
                 from helpers import player_top_bar_live_patch as live_bar
-                live_bar._push_layered(piece, image, side, side)
+                # NOZORDER | NOACTIVATE
+                user32.SetWindowPos(ctypes.c_void_p(hwnd), None, body[0] + left,
+                                    body[1] + top, wide, tall, 0x0004 | 0x0010)
+                live_bar._push_layered(piece, image, wide, tall)
             except Exception:
                 logs.exception("A smooth corner could not be drawn")
                 continue
@@ -2700,6 +2764,8 @@ class _WorkBridge(QObject):
     # file's own chapters need no thread and never come through here.
     skips_ready = Signal(object, int)       # list, run
     opening_widened = Signal(object, object, int)   # old row, new row, run
+    chapters_shifted = Signal(float, int)           # seconds, run
+    song_found = Signal(str, float, float, int)     # kind, start, end, run
     sub_file_ready = Signal(str, str, int)  # path, label, run
     logo_ready = Signal(str, int)           # local png path, run
     # Cinemeta's real episode list for this title. No run: it belongs to
@@ -2728,6 +2794,11 @@ class _WorkBridge(QObject):
     # A subtitle sync measurement: result dict, run, sync token, the
     # media file it was measured against, delay edits at its start.
     sub_synced = Signal(object, int, int, str, int)
+    # A row whose site is out of downloads and has a page to press instead
+    # (_on_sub_page), and the row whose file then arrived: row, label, run
+    # and, for the second, the wait it belongs to.
+    sub_page = Signal(object, object, int)
+    sub_arrived = Signal(object, object, int, int)
     # The fit pass over the Arabic rows (PlayerPage._sub_fit_worker):
     # {row identity: fit}, run, fit token, the media it was measured on.
     sub_fit = Signal(object, int, int, str)
@@ -4049,6 +4120,27 @@ class _KeyRelay(QObject):
         return event.isAccepted()
 
 
+_SUB_FOLDERS = set()        # this run's, for drop_subtitle_folders
+
+
+def drop_subtitle_folders():
+    """At exit: the folder of a player still open goes with it."""
+    for folder in list(_SUB_FOLDERS):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _sweep_subtitle_folders():
+    """The player's subtitle folders an earlier run left behind: one goes with
+    its page, so an app that was ended with the player open leaves it. Only
+    those a day old, since a second Atomic may be playing."""
+    try:
+        for folder in Path(tempfile.gettempdir()).glob("atomic-subs-*"):
+            if time.time() - folder.stat().st_mtime > 86400:
+                shutil.rmtree(folder, ignore_errors=True)
+    except OSError:
+        pass
+
+
 class PlayerPage(GlassPage):
     """The player, as a page covering the whole window.
 
@@ -4261,6 +4353,8 @@ class PlayerPage(GlassPage):
         self._dl_audio = "orig"
         self._dl_folder = None
         self._temp_dir = None
+        self._sub_texts = {}        # path -> text, see _drop_sub_file
+        self._sub_file_lock = threading.Lock()
         # Where the seat playback still owes is, from the moment a file
         # is loaded until the picture actually gets there. It exists
         # because "Resumed From 9:23" used to be said at *load* time,
@@ -4352,6 +4446,8 @@ class PlayerPage(GlassPage):
         self._work.subs_ready.connect(self._on_subtitles)
         self._work.skips_ready.connect(self._on_skips)
         self._work.opening_widened.connect(self._on_opening_widened)
+        self._work.chapters_shifted.connect(self._on_chapters_shifted)
+        self._work.song_found.connect(self._on_song_found)
         self._work.sub_file_ready.connect(self._on_subtitle_file)
         self._work.logo_ready.connect(self._on_logo)
         self._work.meta_ready.connect(self._on_meta)
@@ -4365,6 +4461,10 @@ class PlayerPage(GlassPage):
         # already holding rather than in a 2s box of its own that fades
         # while the translator is still working (see _pick_subtitle).
         self._work.note.connect(self._on_sub_note)
+        self._work.sub_page.connect(self._on_sub_page)
+        self._work.sub_arrived.connect(self._on_sub_arrived)
+        self._sub_page_token = 0
+        self._sub_page_owed = None      # see _open_owed_page
         self._work.sub_synced.connect(self._on_sub_synced)
         self._work.sub_fit.connect(self._on_sub_fit)
 
@@ -6413,6 +6513,8 @@ class PlayerPage(GlassPage):
         # its own search is what _auto_apply_subtitle matches against.
         self._sub_auto_done = False
         self._pending_sub_choice = None
+        self._sub_page_owed = None
+        self._sub_page_token += 1       # nor a wait for the last one's file
         # And its own search, deferred to the first frame - see
         # _ensure_subtitle_search.
         self._subs_search_started = False
@@ -6816,9 +6918,17 @@ class PlayerPage(GlassPage):
             else:
                 text = subtitles_module.fetch(
                     result, net.deadline_in(SUBTITLE_BUDGET_S))
+                if not text and subtitles_module.browser_page(result):
+                    if subtitle_inbox.already_here(result):
+                        text = subtitles_module.cached_text(result)
+                    else:
+                        self._work.sub_page.emit(result, label, run)
+                        return
             if not text:
                 _say_sub_failure(result, "nothing came back from the download")
-                self._work.failed.emit("That Subtitle Could Not Be Downloaded", run)
+                self._work.failed.emit(
+                    subtitles_module.limit_message(result)
+                    or "That Subtitle Could Not Be Downloaded", run)
                 return
             fmt = result.get("format") or "srt"
             # The same name the row carried (see _name_subtitles), so
@@ -6897,13 +7007,56 @@ class PlayerPage(GlassPage):
             self._work.failed.emit("That Subtitle Could Not Be Downloaded", run)
 
     def _write_subtitle(self, text, fmt):
-        if self._temp_dir is None:
-            self._temp_dir = tempfile.mkdtemp(prefix="atomic-subs-")
-        suffix = "ass" if str(fmt).lower() in ("ass", "ssa") else "srt"
-        path = os.path.join(self._temp_dir, f"{uuid.uuid4().hex}.{suffix}")
+        with self._sub_file_lock:
+            if self._temp_dir is None:
+                _sweep_subtitle_folders()
+                self._temp_dir = tempfile.mkdtemp(prefix="atomic-subs-")
+                _SUB_FOLDERS.add(self._temp_dir)
+            suffix = "ass" if str(fmt).lower() in ("ass", "ssa") else "srt"
+            path = os.path.join(self._temp_dir, f"{uuid.uuid4().hex}.{suffix}")
+            self._put_sub_file(path, text)
+            self._sub_texts[path] = text
+        return path
+
+    def _put_sub_file(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
-        return path
+
+    def _drop_sub_file(self, path):
+        """Delete the file mpv was handed, now that mpv has it.
+
+        **The owner, 30 December 2026**: "remove the one that the app is auto
+        reading it from in the Atomic folders, because I do not want it to
+        take space". It stayed for as long as the player was open, watched or
+        not. mpv reads a text subtitle whole when it is added: with the file
+        gone, far seeks, off and on, delay and size all still drew the right
+        line, .srt and .ass. The text is kept here, for a reload
+        (_restore_sub_file) and the sync. Only what _write_subtitle wrote: a
+        file he browsed to is his."""
+        if path not in self._sub_texts:
+            return
+        with self._sub_file_lock:
+            try:
+                os.unlink(path)
+                os.rmdir(os.path.dirname(path))
+            except OSError:
+                pass        # still open, or another beside it: goes at close
+
+    def _restore_sub_file(self, path) -> bool:
+        """Whether there is a file to hand mpv, writing it again if needed."""
+        if os.path.isfile(path):
+            return True
+        text = self._sub_texts.get(path)
+        if text is None:
+            return False
+        try:
+            with self._sub_file_lock:
+                self._put_sub_file(path, text)
+            return True
+        except OSError:
+            logs.exception("A subtitle's file could not be written again")
+            return False
 
     # ---- results back on the UI thread -------------------------------
     def _on_streams(self, found, run, looking=False):
@@ -7019,9 +7172,18 @@ class PlayerPage(GlassPage):
                                       if str(s.get("lang", "")).lower().startswith("ar")]))
         if self._panel is not None and getattr(self._panel, "kind", "") == "subs":
             self._open_subtitle_panel(rebuild=True)   # in place, with the results
+        # **Finished before its list came** (30 December 2026, "why is it not
+        # deleted after watched?"): Yozakura S01E25 opened at 93% was finished
+        # on the first tick, with no rows to forget yet, and the file the fit
+        # pass fetched two seconds later stayed.
+        if self._marked_watched:
+            subtitles_module.forget_files(self._subtitles)
+        subtitles_module.note_episode(self._subtitles, self.entry,
+                                      self.season, self.episode)
         self._auto_apply_subtitle()
         if final:
             self._maybe_start_fit()
+            self._open_owed_page()
 
     def _auto_apply_subtitle(self):
         """Load the subtitle this title was last watched with.
@@ -7277,7 +7439,7 @@ class PlayerPage(GlassPage):
         Runs at the first frame of every load. Does nothing on a fresh
         episode (nothing has been loaded yet), nothing when mpv already
         has the track (the ordinary case - this is not a reload), and
-        nothing when the temp file has gone. What is left is exactly the
+        nothing when its text has gone. What is left is exactly the
         case his report names: the same episode, re-opened, with a
         subtitle that was showing before and is not now.
 
@@ -7291,11 +7453,11 @@ class PlayerPage(GlassPage):
         if (record.get("season"), record.get("episode")) != (self.season, self.episode):
             return              # it belonged to a different episode
         path = str(record.get("path") or "")
-        if not path or not os.path.isfile(path):
-            self._loaded_sub = None
-            return
         if self._external_sub_state(path) is True:
             return              # still loaded; this was not a reload
+        if not path or not self._restore_sub_file(path):
+            self._loaded_sub = None
+            return
         logs.info(f"subtitle: re-adding {record.get('label')!r} after a reload")
         self._on_subtitle_file(path, record.get("label") or "Subtitle",
                                self._run, quiet=True)
@@ -7323,6 +7485,7 @@ class PlayerPage(GlassPage):
             state = self._external_sub_state(path)
             if state is True:
                 timer.stop()
+                self._drop_sub_file(path)
                 # **Silent when nobody asked.** `quiet` is the automatic
                 # re-add after a reload (_reapply_subtitle): the subtitle
                 # was already on screen a second ago, and finish_toast
@@ -7336,6 +7499,7 @@ class PlayerPage(GlassPage):
                     # one keeps the delay it already has.
                     self._start_sub_sync(path, run)
                 self._remember_subtitle_choice()
+                self._open_owed_page()      # a machine's took a person's place
                 if self._panel is not None                         and getattr(self._panel, "kind", "") == "subs":
                     self._open_subtitle_panel(rebuild=True)
                 return
@@ -7526,7 +7690,8 @@ class PlayerPage(GlassPage):
         silently (integrations.md: a thread must emit something)."""
         result = text = None
         try:
-            text = subtitles_module.read_file(path) if subtitles_module else None
+            text = self._sub_texts.get(path) or (
+                subtitles_module.read_file(path) if subtitles_module else None)
             # Whole lines, start and end: the sync scores how much of each
             # line's time on screen the file's own lines cover.
             cues = subtitles_module.parse(text or "")
@@ -7989,7 +8154,8 @@ class PlayerPage(GlassPage):
             logs.info("subtitle fit: nothing fits and the release does not name "
                       f"this title - {sub_sync.file_name(media)}")
             show_toast(self._toast_anchor(), self.WRONG_SHOW_TEXT)
-        self._auto_fit_pick()
+        if not self._auto_fit_pick():
+            self._open_owed_page()
 
     def _auto_fit_pick(self):
         """Load the row made for this file, when nothing of his stands in
@@ -8103,8 +8269,19 @@ class PlayerPage(GlassPage):
             if failed_url == self._fit_pick_url and self._auto_fit_pick():
                 return
             self._auto_apply_subtitle()
-            if self._sub_auto_done:
+            # By the row, not _sub_auto_done: that is set as well when there
+            # is no remembered pick at all, and "Loading Subtitle..." was
+            # then left up with nothing loading.
+            if self._sub_row is not None:
                 return      # a replacement is loading; its toast owns the box
+            if self._open_owed_page():
+                return
+            # Nothing left to try. A site out of downloads is the reason
+            # worth giving, whichever row happened to fail last.
+            message = next(filter(None, (
+                subtitles_module.limit_message(row)
+                for row in (self._subtitles or [])
+                if row.get("url") in self._sub_auto_failed)), message)
         # A subtitle pick's sticky toast is the one box the user is
         # already watching, so a failure goes *into* it rather than
         # beside it - otherwise "Loading Subtitle..." sits there for its
@@ -10505,6 +10682,7 @@ class PlayerPage(GlassPage):
                 self._skips_asked = True
                 self._skips = self._skips_from_chapters()
                 self._refresh_skip_button()
+                self._check_chapter_times()
                 self._load_skip_times()
         elif name == "demuxer-cache-time" and value is not None:
             # Kept on the page as well as drawn: it is what tells a seek
@@ -10854,6 +11032,8 @@ class PlayerPage(GlassPage):
         if _mark_watched(self.entry, self.season, self.episode):
             show_toast(self._toast_anchor(), "Marked As Watched")
         clear_resume(self.entry, self.season, self.episode)
+        # The one on screen is mpv's own copy, so this takes nothing away.
+        subtitles_module.forget_files(self._subtitles)
 
     def _watch_cadence(self):
         """Watch how the picture is actually being presented, and step
@@ -11048,9 +11228,11 @@ class PlayerPage(GlassPage):
         self._motion_bad = self._motion_bad + 1 if bad else 0
         if self._motion_bad < 2:
             return
+        wait = motion.too_slow(self._motion["size"], self._motion["display"])
+        # _save_position asks _fit_motion again every few seconds, which is
+        # what brings it back once the wait is over.
         logs.info(f"motion: {lost - before:.0f} frames lost in a second, twice "
-                  f"running - leaving it off until Atomic is opened again")
-        motion.too_slow(self._motion["size"], self._motion["display"])
+                  f"running - off for {wait:.0f}s, then tried again")
         self._fit_motion()
 
     def _picture_runs(self, limit, window, blink=None):
@@ -11810,6 +11992,7 @@ class PlayerPage(GlassPage):
         # and the switch would look like it had done nothing.
         self._sub_auto_done = True
         self._sub_hand_pick = True      # Off is his too: nothing auto loads over it
+        self._sub_page_token += 1
         self._sub_row = None
         self._pending_sub_choice = None
         try:
@@ -11929,6 +12112,7 @@ class PlayerPage(GlassPage):
         # by a translator must not become the thing every future episode
         # of this title tries first.
         self._pending_sub_choice = (result, provider, label)
+        self._sub_page_token += 1       # a wait for another row's file ends
         self._sync_token += 1
         self._sync_skip = self._keeps_own_delay(result)
         self._drop_sub_toast()
@@ -11936,6 +12120,111 @@ class PlayerPage(GlassPage):
                                      toast_text, duration_ms=None)
         self._spawn(self._fetch_subtitle_worker, result, self._run,
                     provider, label)
+
+    def _on_sub_page(self, result, label, run):
+        """The site has no downloads left for the app: open the row's page
+        and wait for the file he downloads there (helpers/subtitle_inbox).
+
+        At once for a row he pressed. An automatic pick is noted and goes on
+        to the next row first; _open_owed_page decides once they have all
+        had their turn."""
+        if self._closing or run != self._run:
+            return
+        if self._sub_auto_url:
+            if self._sub_page_owed is None:
+                self._sub_page_owed = (result, label)
+            self._on_failed(subtitles_module.limit_message(result)
+                            or "That Subtitle Could Not Be Downloaded", run)
+            return
+        if not self._sub_row or self._sub_row[0] is not result:
+            return              # another row was pressed since
+        self._open_sub_page(result, label, run)
+
+    def _open_owed_page(self):
+        """Open the page of the row the app wanted by itself and was refused.
+        True when it did.
+
+        His report, 30 December 2026: "when pressed next ep, and the SubDL
+        could not load, it did not open the site for me!" - "I did not press
+        anything". His log, Yozakura S01E25 and E26: every SubDL row refused
+        within a second of the first frame, then a machine translation on
+        one and nothing on the other, and the page only when he pressed a
+        row himself. So it opens when no person's translation is on screen,
+        on its way or left to try. Once an episode, never over a pick of his
+        own or Off, for the first row refused: the one matching what he
+        last watched with."""
+        if self._sub_page_owed is None or self._closing \
+                or self._sub_hand_pick or not self._subs_search_done \
+                or self._pending_sub_choice is not None:
+            return False
+        result, label = self._sub_page_owed
+        current, provider = self._sub_row or (None, None)
+        if provider or (current and not current.get("translated")):
+            return False
+        lang = str(result.get("lang") or "").lower()
+        if not self._fit_done and any(
+                str(s.get("lang") or "").lower() == lang
+                and not s.get("translated")
+                and str(s.get("url") or "") not in self._sub_auto_failed
+                for s in self._subtitles):
+            return False                # the fit pass has still to choose
+        if any(subtitles_module.is_arabic_code(t.get("lang"))
+               for t in self._muxed_subs()):
+            return False
+        self._sub_page_owed = None
+        if not subtitles_module.browser_page(result):
+            return False
+        self._open_sub_page(result, label, self._run)
+        return True
+
+    def _open_sub_page(self, result, label, run):
+        page = subtitles_module.browser_page(result)
+        before = subtitle_inbox.snapshot(subtitle_inbox.folder())
+        # The browser is about to cover the picture.
+        if not self._paused:
+            self.toggle_pause()
+        try:
+            import webbrowser
+            opened = webbrowser.open(page)
+        except Exception:
+            opened = False
+        if not opened:
+            self._on_failed("The Subtitle's Page Could Not Be Opened", run)
+            return
+        logs.info(f"subtitle: {result.get('source')} is out of downloads; its "
+                  f"page is open and the Downloads folder is watched")
+        # Gone after a few seconds, though the wait goes on without it: "the
+        # alert should be there for only few seconds, not all the time!!!"
+        # (30 December 2026). As a step of the job it stayed for all of it.
+        self._finish_sub_toast(f"{result.get('source')}'s Limit Is Reached. "
+                               f"Press Download on Its Page and It Loads Here",
+                               SUB_PAGE_TOAST_MS)
+        self._sub_page_token += 1
+        self._spawn(self._sub_page_worker, result, label, run,
+                    self._sub_page_token, before)
+
+    def _sub_page_worker(self, result, label, run, token, before):
+        def stopped():
+            return (self._closing or run != self._run
+                    or token != self._sub_page_token)
+        try:
+            row = subtitle_inbox.wait_for(
+                result, list(self._subtitles or []), before, stopped)
+            if stopped():
+                return
+            if row is None:
+                self._work.failed.emit("No Subtitle Was Downloaded", run)
+            else:
+                self._work.sub_arrived.emit(
+                    row, label if row is result else row.get("display_name"),
+                    run, token)
+        except Exception:
+            logs.exception("Waiting for a downloaded subtitle failed")
+
+    def _on_sub_arrived(self, row, label, run, token):
+        if self._closing or run != self._run or token != self._sub_page_token:
+            return
+        self._pick_subtitle(row, label=label)
 
     def _drop_sub_toast(self):
         """Close a subtitle toast still up from an earlier pick, so two
@@ -11948,10 +12237,10 @@ class PlayerPage(GlassPage):
         except RuntimeError:
             pass        # already gone on the C++ side
 
-    def _finish_sub_toast(self, text):
+    def _finish_sub_toast(self, text, duration_ms=2600):
         """Put `text` into the live subtitle toast and let it fade."""
         toast, self._sub_toast = getattr(self, "_sub_toast", None), None
-        finish_toast(toast, self._toast_anchor(), text)
+        finish_toast(toast, self._toast_anchor(), text, duration_ms)
 
     def _on_sub_note(self, message, run):
         """A step of the subtitle job, into the toast already up.
@@ -12309,6 +12598,7 @@ class PlayerPage(GlassPage):
         halves of what a person means by picking one."""
         self._sub_auto_done = True      # a hand pick owns this episode
         self._sub_hand_pick = True
+        self._sub_page_token += 1
         self._sub_row = None
         # **What was showing is no longer showing.** mpv's `sid` holds
         # one value, so selecting a track inside the file replaces
@@ -14705,7 +14995,7 @@ class PlayerPage(GlassPage):
         # _on_skips refuses a lone crowd interval that sits inside one.
         named = []
         for index, chapter in enumerate(chapters):
-            words = set(re.findall(r"[a-z]+", str(chapter.get("title") or "").lower()))
+            words = _chapter_words(chapter.get("title"))
             start = float(chapter.get("time") or 0.0)
             end = (float(chapters[index + 1].get("time") or 0.0)
                    if index + 1 < len(chapters) else float(self._duration or 0.0))
@@ -14714,6 +15004,13 @@ class PlayerPage(GlassPage):
         self._story_chapters = ([(start, end) for section, start, end in named
                                  if not section and end > start]
                                 if any(section for section, _s, _e in named) else [])
+        # Nor may a numbered one refuse an opening, in a file that names none.
+        opening_named = any(_chapter_words(c.get("title")) & set(_CHAPTER_OPENING)
+                            for c in chapters)
+        self._numbered_chapters = set() if opening_named else {
+            (start, end) for chapter, (_n, start, end) in zip(chapters, named)
+            if _CHAPTER_NUMBERED.fullmatch(str(chapter.get("title") or "").strip())}
+        self._chapter_starts = [start for _n, start, _e in named]
         # What an opening's end may be read off - skiptimes.snap_to_chapters.
         self._chapter_spans = [(start, end) for _n, start, end in named
                                if (start, end) not in self._story_chapters]
@@ -14721,7 +15018,7 @@ class PlayerPage(GlassPage):
             title = str(chapter.get("title") or "").strip().lower()
             if not title:
                 continue
-            words = set(re.findall(r"[a-z]+", title))
+            words = _chapter_words(title)
             if words & set(_CHAPTER_OPENING):
                 kind = skiptimes.OPENING
             elif words & set(_CHAPTER_ENDING):
@@ -14926,15 +15223,19 @@ class PlayerPage(GlassPage):
         # chapter, is that database being wrong about this episode. Two
         # sources agreeing outrank the chapter names (`sources`), and a
         # file with no section names refuses nothing.
+        filed = [dict(row) for row in found]
         refused = []
         story = list(getattr(self, "_story_chapters", None) or [])
         if self._duration:
             found = skiptimes._clean(found, self._duration, resolve=False)
         if story:
+            numbered = getattr(self, "_numbered_chapters", None) or set()
             judged = []
             for row in found:
                 start, end = float(row.get("start") or 0.0), float(row.get("end") or 0.0)
-                inside = sum(max(0.0, min(end, b) - max(start, a)) for a, b in story)
+                opening = row.get("type") == skiptimes.OPENING
+                inside = sum(max(0.0, min(end, b) - max(start, a)) for a, b in story
+                             if not (opening and (a, b) in numbered))
                 if (len(row.get("sources") or []) < 2 and end > start
                         and inside > (end - start) * 0.5):
                     refused.append(row)
@@ -14976,6 +15277,90 @@ class PlayerPage(GlassPage):
         # Intro". See skiptimes._aniskip for the raw answer.
         self._refresh_skip_button()
         self._widen_short_opening(crowd_openings)
+        self._find_songs(filed)
+
+    # How often an arriving file is asked again for the stretch a song is in.
+    SONG_POLL_S = 4.0
+    SONG_SETTLE_S = 20.0
+
+    def _find_songs(self, filed):
+        """An anime's opening and ending looked for in the file itself, near
+        every start a source gave, off the UI thread - skiptimes.song_at has
+        the why. A chapter naming the opening is left to _check_chapter_times."""
+        wanted = {}
+        for row in self._skips:
+            kind = row.get("type")
+            if kind == skiptimes.ENDING or (
+                    kind == skiptimes.OPENING and row.get("source") != "chapters"):
+                starts = {float(row["start"])}
+                for other in filed:
+                    if other.get("type") == kind:
+                        starts.update(other.get("starts") or [float(other["start"])])
+                wanted[kind] = sorted(starts)
+        media = self._local_media_path()
+        if not wanted or not media or sub_sync is None or not self._is_anime():
+            return
+        playing = str(getattr(self, "_playing_path", "") or "")
+        finished = bool(playing) and "://" not in playing
+        run = self._run
+
+        def worker():
+            try:
+                lines = {}
+                while wanted and not self._closing and run == self._run:
+                    lines = lines or sub_sync.reference_lines(media, finished=finished)
+                    for kind, starts in list(wanted.items()) if lines else ():
+                        spans = [s for start in starts
+                                 for s in skiptimes.song_spans(start)]
+                        sizes = mkv_subs.frame_sizes(media, spans)
+                        song = skiptimes.song_at(starts, {
+                            start: (sizes[2 * i], sizes[2 * i + 1])
+                            for i, start in enumerate(starts)}, lines)
+                        # Not settled on some of the stretches alone while
+                        # there is time: the right one may be still to come.
+                        due = (song[0] - self.SONG_SETTLE_S if song
+                               else max(starts) + skiptimes.SONG_MAX_S)
+                        if None in sizes and not finished and self._position < due:
+                            continue
+                        del wanted[kind]
+                        if song:
+                            self._work.song_found.emit(kind, song[0], song[1], run)
+                        else:
+                            logs.info(f"song cuts: none near the {kind} filed at "
+                                      + ", ".join(f"{s:.1f}" for s in starts))
+                    if finished:
+                        break
+                    if wanted:
+                        time.sleep(self.SONG_POLL_S)
+            except Exception:
+                logs.exception("song cuts: the check failed")
+
+        self._spawn(worker)
+
+    def _on_song_found(self, kind, start, end, run):
+        if self._closing or run != self._run:
+            return
+        rows = []
+        for row in self._skips:
+            if (row.get("type") == kind and float(row["start"]) < end
+                    and start < float(row["end"])):
+                # An ending keeps its own end: the preview after the song is
+                # still a place to offer the next episode.
+                last = max(end, float(row["end"])) if kind == skiptimes.ENDING else end
+                row = dict(row, start=start, end=last, snapped="cuts")
+            rows.append(row)
+        self._skips = skiptimes._resolve_overlaps(
+            sorted(rows, key=lambda r: float(r.get("start") or 0.0)))
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
+        self._refresh_skip_button()
+
+    def _is_anime(self) -> bool:
+        entry = self.entry or {}
+        try:
+            from helpers import anime_kind
+            return bool(anime_kind.is_anime(entry, default=entry.get("type") == "Anime"))
+        except Exception:
+            return entry.get("type") == "Anime"
 
     # How long the check below waits for an arriving file's subtitle index.
     OPENING_LINES_WAIT_S = 45.0
@@ -14983,17 +15368,14 @@ class PlayerPage(GlassPage):
     def _widen_short_opening(self, crowd):
         """An anime's short opening checked against the file's own subtitle
         lines, off the UI thread - skiptimes.whole_opening has the why."""
-        row = next((r for r in self._skips if skiptimes.short_opening(r)), None)
+        row = next((r for r in self._skips if skiptimes.short_opening(r)
+                    or (r.get("type") == skiptimes.OPENING
+                        and r.get("source") != "chapters"
+                        and len(r.get("sources") or []) < 2)), None)
         if row is None or sub_sync is None:
             return
-        entry = self.entry or {}
-        try:
-            from helpers import anime_kind
-            anime = anime_kind.is_anime(entry, default=entry.get("type") == "Anime")
-        except Exception:
-            anime = entry.get("type") == "Anime"
         media = self._sync_media()
-        if not anime or not media:
+        if not media or not self._is_anime():
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
@@ -15010,8 +15392,14 @@ class PlayerPage(GlassPage):
                     time.sleep(self.SUB_SYNC_POLL_S)
                     if self._closing or run != self._run:
                         return
-                wide = skiptimes.whole_opening(row, crowd, lines)
+                wide = skiptimes.misfiled_opening(row, lines)
                 if wide is row:
+                    wide = skiptimes.whole_opening(row, crowd, lines)
+                if wide is row and not skiptimes.short_opening(row):
+                    logs.info("opening kept where it was filed: "
+                              + skiptimes.describe([row])
+                              + ("" if lines else " (no subtitle lines to check)"))
+                elif wide is row:
                     logs.info("short opening kept: " + skiptimes.describe([row])
                               + ("" if lines else " (no subtitle lines to check)"))
                 elif not self._closing and run == self._run:
@@ -15020,6 +15408,50 @@ class PlayerPage(GlassPage):
                 logs.exception("short opening: the check failed")
 
         self._spawn(worker)
+
+    def _check_chapter_times(self):
+        """The release's marks held against its own scene cuts, off the UI
+        thread - skiptimes.chapter_shift has the why."""
+        starts = list(getattr(self, "_chapter_starts", None) or [])
+        media = self._sync_media()
+        if not self._skips or not media or sub_sync is None:
+            return
+        playing = str(getattr(self, "_playing_path", "") or "")
+        finished = bool(playing) and "://" not in playing
+        run = self._run
+
+        def worker():
+            try:
+                stop = time.monotonic() + self.OPENING_LINES_WAIT_S
+                while True:
+                    keys = sub_sync.keyframes(media)
+                    if keys or finished or sub_sync.is_remote(media) \
+                            or time.monotonic() >= stop:
+                        break
+                    time.sleep(self.SUB_SYNC_POLL_S)
+                    if self._closing or run != self._run:
+                        return
+                shift = skiptimes.chapter_shift(starts, keys)
+                logs.info(f"chapter times: {len(starts)} marks against "
+                          f"{len(keys)} keyframes, moved {shift:+.2f}s")
+                if shift and not self._closing and run == self._run:
+                    self._work.chapters_shifted.emit(shift, run)
+            except Exception:
+                logs.exception("chapter times: the check failed")
+
+        self._spawn(worker)
+
+    def _on_chapters_shifted(self, shift, run):
+        if self._closing or run != self._run:
+            return
+        self._skips = [
+            dict(row, start=max(0.0, float(row["start"]) + shift),
+                 end=float(row["end"]) + shift, shifted=shift)
+            if row.get("source") == "chapters" and not row.get("shifted")
+            and row.get("snapped") != "cuts" else row
+            for row in self._skips]
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
+        self._refresh_skip_button()
 
     def _on_opening_widened(self, row, wide, run):
         if self._closing or run != self._run or row not in self._skips:

@@ -1595,6 +1595,41 @@ needs:
   `fps=240,hwupload,libplacebo=custom_shader_path=...` on an ffv1 cut, with
   `carry` written into an 8x8 corner; check text pixels against the film's own
   two frames, never against one still reference (titles fade).
+- **A still thing that jumps is a person** (28 December 2026, Yozakura S01E16
+  3:58: a man walking before a slow pan, his outline in dashes). Drawn on threes,
+  he is still to the pixel for two frames, so half his face was held as a title is
+  and his outline went with the forest. The count that tells them apart is still
+  edges that move at once (motion.JUMP_SHARE): 0.30-0.57 for him, 0.05 at most for
+  titles, fading or not. The shot then plays the film's own frames.
+- **A blurred thing in front of a pan outruns it** (28 December 2026, Yozakura
+  S01E16 22:19: an arm at 1.75x the sky, an eased pan of up to 33px a frame). Only
+  soft places are looked for further along the camera's way (motion.NEAR), and an
+  eased pan is trusted at once only on one line (PICKS_UP): on speed alone,
+  hand-held shots were carried in bursts of 2-6 frames. Count short runs, not only
+  carried frames, after any change here.
+- **A thing the camera follows under a slower pan takes the shot to the film's own
+  frames** (29 December 2026, Yozakura S01E21 17:56, a gun barrel in dashes:
+  motion.SLOW_*). Cutting it out there left scraps, so that shot steps at 24.
+  And a still edge must change along its own place's motion too (20:55, a door
+  frame's uprights in steps), but only where that is within half the camera's:
+  asked everywhere it damaged S01E08's printed building name.
+- **A layer sliding across the camera's way is a pass of its own** (29 December
+  2026, the same door: "the smoothing was not on in the whole scene"). A fireplace
+  going down with the wall and 8-12px sideways read as 18% not reproduced, so the
+  first 0.4s and last 1.4s of a 3.2s tilt played at 24 (motion.SLIDES_*). Counted
+  inside "the camera", the same test took a right 50px pan away (Yozakura S01E14
+  1:32); after it, it can only add. Twelve one-minute pieces: 0 frames lost, 3
+  gained. D3D also refuses a `return` on a stored value before a `barrier()`.
+- **White words are joined up anywhere on the picture** (30 December 2026, Yozakura
+  S01E26 1:56, staff names over a zoom, 三 in three pieces: motion.WHITE_MOST). The ink
+  test knew only the bottom band. The dots round the names were a filter reading every
+  second pixel of a speckled mask. **A control the shader does not carry proves
+  nothing**: five of ten here were at 24 before and after; print the carried share.
+- **The bench takes his GPU.** Five unthrottled ffmpeg runs lost his player 122
+  frames in a second and switched smoothing off while he watched ("on ep 22 7:07
+  the smoothing did not work!"; the shader carried that shot). Give every run
+  `-readrate`, few at once. The player now tries again after a minute, then
+  doubling (motion.RETRY_S), where it had stayed off until Atomic was reopened.
 - **Layers of one pan at different depths are carried whole.** A part off the
   camera by up to PARALLAX (a quarter) of its motion counts as reproduced; it
   glides and snaps by its difference once a frame (4-5px on A-Rank E01's
@@ -1614,6 +1649,18 @@ needs:
   warm run then records nothing, so the player says "not compiled yet" for
   good. `py -3.13 src/main.py --motion-warm <scratch dir>` compiles under D3D11:
   a motion.json with gpu_ms (and blur_gpu_ms) is the pass, exit 1 the failure.
+- **A stroke along the camera's way is never found by its edges** (27 December
+  2026, Yozakura S01E08 3:33: a printed building name broken over a tilt). It
+  looks the same moving or still, so the shader follows the words' ink (black or
+  white, learnt from the edges it did find) along each stroke: 71.5 -> 1.1
+  damaged pixels a picture (motion.INK_*). To test a theory like it, hand the
+  shader the right answer first: with every ink pixel given, the damage was 0.
+  That number counted solid ink only and passed a build with white flecks along
+  the frame's lines (his next picture): count what is brighter or darker than
+  the film ever is there, edges included, and read the worst picture, not the mean.
+  D3D also refuses a vector written to by a loop's index; use an array.
+  Made-up test shots must move by whole pixels in gbrp: a yuv420 crop jerks 8/10.
+  A gliding dark stripe is rightly darker than either frame, which is not damage.
 - **Smooth motion is on by default, and its switch is in the player** (26
   December 2026: "make the smoothing in the app can be toggled on and off, from
   inside the player"): `player._open_motion_panel`, the button beside the speed,
@@ -1635,6 +1682,13 @@ needs:
   while the camera keeps its track.
 - The shader's clock must run on through a frame that comes a refresh early or
   late; started again at each frame it hiccuped 34 times in 231.
+- **A panel's round corners are windows of their own, placed in real pixels**
+  (29 December 2026, lines at the Motion Smoothing panel's corners). At 125% the
+  panel, its region and each corner were rounded separately: 21 of 64 panels had a
+  one-pixel gap or overlap, 0 after (`player._native_box`). Invisible at 100%.
+- **Look for his own run before a build**: he runs `app\Atomic.exe` himself, and
+  build.py ends by deleting `app\`. On 29 December 2026 a build was stopped 30s
+  into it while he was watching; it was built into another folder instead.
 - mpv's `--geometry=-1920+0` is measured from the right-hand edge: a bench window
   meant for the second monitor covered part of his. Make the window yourself at
   the monitor's own rectangle and hand mpv its `wid`.

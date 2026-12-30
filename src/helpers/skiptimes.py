@@ -364,6 +364,8 @@ def _clean(intervals, episode_length=0.0, resolve=True):
             cleaned["sources"] = list(row["sources"])
         if row.get("snapped"):
             cleaned["snapped"] = row["snapped"]
+        if row.get("starts"):
+            cleaned["starts"] = list(row["starts"])
         out.append(cleaned)
     out.sort(key=lambda row: row["start"])
     return _resolve_overlaps(out) if resolve else out
@@ -596,7 +598,8 @@ def _merge(rows, no_intro=False):
         best = min(agreed,
                    key=lambda r: abs((r["end"] - r["start"]) - want))
         sources = sorted({r.get("source") or "" for r in agreed} - {""})
-        merged.append(dict(best, sources=sources))
+        merged.append(dict(best, sources=sources, starts=sorted(
+            {float(r["start"]) for r in cluster["rows"]})))
     kept = []
     for row in sorted(merged, key=lambda r: (-len(r["sources"]), r["start"])):
         if no_intro and row["type"] == OPENING and len(row["sources"]) < 2:
@@ -752,6 +755,168 @@ def whole_opening(row, crowd, tracks):
     return dict(row, start=first, end=end, snapped="song")
 
 
+# **A release's chapters can all sit late by the same amount** (27 December
+# 2026, his "the time is also seems incorrect"). EMBER's Mission: Yozakura
+# Family: S01E11's 'Intro' says 78.0-168.0, and by its frames the song runs
+# 75.0-165.0. Its button came up 3s late and landed 3s into the story. A
+# chapter is put where a scene cuts, and an encoder puts a keyframe there, so
+# the file's own index says it: of 5-6 marks, 0-1 lie on a keyframe as written
+# and 4-5 do 2.96s (one episode 3.04s) earlier, no other shift passing 2.
+# DKB's S01E08, Anitsu's S01E11 and four A-Rank Party files have them right as
+# written, and are left alone.
+SHIFT_REACH_S = 5.0
+SHIFT_STEP_S = 0.02
+SHIFT_HIT_S = 0.06
+SHIFT_MIN_HITS = 4
+SHIFT_MIN_SHARE = 0.6
+SHIFT_LEAD = 2          # over the marks as written, and over any other shift
+
+
+def chapter_shift(starts, keyframes) -> float:
+    """Seconds to add to a file's chapter marks to put them on its scene
+    cuts; 0.0 unless the index is clear about it. A release with keyframes at
+    a fixed spacing answers for several shifts alike, so it says nothing."""
+    from bisect import bisect_left
+    marks = [float(t) for t in starts if float(t) > 1.0]
+    keys = sorted(float(k) for k in keyframes or [])
+    if len(marks) < SHIFT_MIN_HITS or not keys:
+        return 0.0
+
+    def hits(shift):
+        count = 0
+        for mark in marks:
+            at = bisect_left(keys, mark + shift - SHIFT_HIT_S)
+            count += at < len(keys) and keys[at] <= mark + shift + SHIFT_HIT_S
+        return count
+
+    steps = int(round(SHIFT_REACH_S / SHIFT_STEP_S))
+    scored = [(hits(i * SHIFT_STEP_S), i * SHIFT_STEP_S)
+              for i in range(-steps, steps + 1)]
+    best = max(count for count, _s in scored)
+    top = [shift for count, shift in scored if count == best]
+    middle = top[len(top) // 2]
+    others = max((count for count, shift in scored
+                  if abs(shift - middle) > 0.3), default=0)
+    if (best < max(SHIFT_MIN_HITS, SHIFT_MIN_SHARE * len(marks))
+            or best - max(hits(0.0), others) < SHIFT_LEAD):
+        return 0.0
+    return round(middle, 2)
+
+
+# **An opening filed over the story** (27 December 2026, his Black Clover
+# S02E13). TheIntroDB, the only source that had it, says 144.0-228.2: fifteen
+# spoken lines. The song runs 0:00-1:30, where the file's tracks hold nothing
+# but the logo and the episode's title card. Moved only when both halves are
+# there: talk where it is filed and one song's length of quiet at the start.
+# Lyrics read as talk too, and a file subtitling its song has no such quiet.
+SPOKEN_LINES = 6
+SPOKEN_SHARE = 0.25
+CARD_LINES = 3
+CARD_SHARE = 0.15
+
+
+def misfiled_opening(row, tracks):
+    """`row` moved to the file's first 90 seconds, or `row` as it is."""
+    if (row.get("type") != OPENING or row.get("source") == "chapters"
+            or len(row.get("sources") or []) >= 2 or not any(tracks.values())):
+        return row
+    start, end = float(row["start"]), float(row["end"])
+    if start < WHOLE_OPENING_S:
+        return row
+
+    def talk(a, b):
+        """(lines, share of the time) of the middle track."""
+        counts, covers = [], []
+        for lines in tracks.values():
+            inside = sorted((max(s, a), min(e, b)) for s, e in lines
+                            if s < b and e > a)
+            covered, reach = 0.0, a
+            for s, e in inside:
+                covered += max(0.0, e - max(s, reach))
+                reach = max(reach, e)
+            counts.append(len(inside))
+            covers.append(covered / (b - a))
+        middle = len(counts) // 2
+        return sorted(counts)[middle], sorted(covers)[middle]
+
+    lines, share = talk(start, end)
+    if lines < SPOKEN_LINES or share < SPOKEN_SHARE:
+        return row
+    lines, share = talk(0.0, WHOLE_OPENING_S)
+    if lines > CARD_LINES or share > CARD_SHARE:
+        return row
+    return dict(row, start=0.0, end=WHOLE_OPENING_S, snapped="quiet start")
+
+
+# **The song itself, found in the file** (28 December 2026, his "the intro
+# button appeared 3 sec early or so, the next ep is too late!"). Mission:
+# Yozakura Family S01E13: the databases put the opening at 92 and the ending
+# at 1332 and 1345, the file's "Credits" chapter is at 1352.1, and by the
+# frames they start at 94.0 and 1336.0. A broadcast song is cut to 2157
+# frames, 89.965s, and starts and ends on a hard cut. A
+# cut is a picture several times the size of those around it, so two of them
+# one song apart are the song, and sizes are read without decoding anything.
+# The strongest pair was the true start wherever the frames could be checked,
+# but for one on E07 beginning in the last of the talk (1325.28 for 1336.0),
+# which is why the quietest pair wins and size only decides between equals.
+# Only the exact length counts: a frame or two more found E12's ending at
+# 1334.33 for 1336.0, and moved Black Clover S02E13's right 1340.2 to 1339.0.
+SONG_MIN_S = 89.935
+SONG_MAX_S = 89.995
+SONG_REACH_S = 6.0
+SONG_CUT = 3.5          # times the frames around it; false pairs mostly 1.4-3.1
+
+
+def _cuts(frames):
+    """{seconds: how many times bigger than its neighbours} for the frames
+    that stand out."""
+    out = {}
+    for i, (when, size) in enumerate(frames):
+        near = sorted(s for _t, s in frames[max(0, i - 24):i] + frames[i + 1:i + 25])
+        if len(near) >= 24:
+            ratio = size / max(1.0, near[int(len(near) * 0.75)])
+            if ratio >= SONG_CUT:
+                out[when] = ratio
+    return out
+
+
+def song_spans(start):
+    """The two stretches of the file song_at needs for a song filed at `start`."""
+    pad = SONG_REACH_S + 1.1
+    middle = (SONG_MIN_S + SONG_MAX_S) / 2
+    return [(max(0.0, start - pad), start + pad),
+            (start + middle - pad, start + middle + pad)]
+
+
+def song_at(starts, frames, tracks):
+    """(start, end) of the song filed near any of `starts`, or None.
+    `frames` holds each start's two stretches, {start: (head, tail)}; `tracks`
+    is the file's subtitle lines, without which nothing says who is talking."""
+    if not any((tracks or {}).values()):
+        return None
+    found = []
+    for near in starts:
+        head, tail = frames.get(near) or (None, None)
+        if not head or not tail:
+            continue
+        ends = _cuts(tail)
+        for a, x in _cuts(head).items():
+            if abs(a - near) > SONG_REACH_S:
+                continue
+            for b, y in ends.items():
+                if not SONG_MIN_S <= b - a <= SONG_MAX_S:
+                    continue
+                said = []
+                for lines in tracks.values():
+                    inside = [min(e, b) - max(s, a) for s, e in lines
+                              if s < b - 0.2 and e > a + 0.2]
+                    said.append((sum(inside), len(inside)))
+                talk, count = sorted(said)[len(said) // 2]
+                if count <= CARD_LINES and talk <= CARD_SHARE * (b - a):
+                    found.append((round(talk), -min(x, y), a, b))
+    return min(found)[2:] if found else None
+
+
 def _opening_length(source, imdb, season, episode, timeout):
     """One source's opening length for an episode, or None. Kept for the
     session, failures excepted: the next episode asks about the same ones."""
@@ -831,7 +996,11 @@ def describe(rows) -> str:
     return ", ".join(
         f"{row['type']} {float(row['start']):.1f}-{float(row['end']):.1f}"
         f" [{','.join(row.get('sources') or [row.get('source') or '?'])}]"
+        + (f" (moved {row['shifted']:+.2f}s onto the scene cuts)"
+           if row.get("shifted") else "")
         + (" (widened to the whole song)" if row.get("snapped") == "song"
+           else " (was filed over talk)" if row.get("snapped") == "quiet start"
+           else " (start from the song's own cuts)" if row.get("snapped") == "cuts"
            else f" (end from the {row['snapped']})" if row.get("snapped") else "")
         for row in rows) or "nothing"
 
