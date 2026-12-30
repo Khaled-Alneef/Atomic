@@ -1620,6 +1620,11 @@ needs:
   inside "the camera", the same test took a right 50px pan away (Yozakura S01E14
   1:32); after it, it can only add. Twelve one-minute pieces: 0 frames lost, 3
   gained. D3D also refuses a `return` on a stored value before a `barrier()`.
+- **White words are joined up anywhere on the picture** (30 December 2026, Yozakura
+  S01E26 1:56, staff names over a zoom, 三 in three pieces: motion.WHITE_MOST). The ink
+  test knew only the bottom band. The dots round the names were a filter reading every
+  second pixel of a speckled mask. **A control the shader does not carry proves
+  nothing**: five of ten here were at 24 before and after; print the carried share.
 - **The bench takes his GPU.** Five unthrottled ffmpeg runs lost his player 122
   frames in a second and switched smoothing off while he watched ("on ep 22 7:07
   the smoothing did not work!"; the shader carried that shot). Give every run

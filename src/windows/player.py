@@ -254,6 +254,8 @@ DOUBLE_CLICK_PX = 24
 # One second is "he watched nothing", not "not worth going back to".
 RESUME_MIN_S = 1
 RESUME_MAX_FRACTION = 0.97
+# How long the player says that a refused subtitle's page was opened.
+SUB_PAGE_TOAST_MS = 5000
 
 # How close playback has to get to a pending seek's target before the
 # seek counts as *landed* and "Resumed From 9:23" is allowed on screen.
@@ -4118,6 +4120,15 @@ class _KeyRelay(QObject):
         return event.isAccepted()
 
 
+_SUB_FOLDERS = set()        # this run's, for drop_subtitle_folders
+
+
+def drop_subtitle_folders():
+    """At exit: the folder of a player still open goes with it."""
+    for folder in list(_SUB_FOLDERS):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def _sweep_subtitle_folders():
     """The player's subtitle folders an earlier run left behind: one goes with
     its page, so an app that was ended with the player open leaves it. Only
@@ -4342,6 +4353,8 @@ class PlayerPage(GlassPage):
         self._dl_audio = "orig"
         self._dl_folder = None
         self._temp_dir = None
+        self._sub_texts = {}        # path -> text, see _drop_sub_file
+        self._sub_file_lock = threading.Lock()
         # Where the seat playback still owes is, from the moment a file
         # is loaded until the picture actually gets there. It exists
         # because "Resumed From 9:23" used to be said at *load* time,
@@ -6994,14 +7007,56 @@ class PlayerPage(GlassPage):
             self._work.failed.emit("That Subtitle Could Not Be Downloaded", run)
 
     def _write_subtitle(self, text, fmt):
-        if self._temp_dir is None:
-            _sweep_subtitle_folders()
-            self._temp_dir = tempfile.mkdtemp(prefix="atomic-subs-")
-        suffix = "ass" if str(fmt).lower() in ("ass", "ssa") else "srt"
-        path = os.path.join(self._temp_dir, f"{uuid.uuid4().hex}.{suffix}")
+        with self._sub_file_lock:
+            if self._temp_dir is None:
+                _sweep_subtitle_folders()
+                self._temp_dir = tempfile.mkdtemp(prefix="atomic-subs-")
+                _SUB_FOLDERS.add(self._temp_dir)
+            suffix = "ass" if str(fmt).lower() in ("ass", "ssa") else "srt"
+            path = os.path.join(self._temp_dir, f"{uuid.uuid4().hex}.{suffix}")
+            self._put_sub_file(path, text)
+            self._sub_texts[path] = text
+        return path
+
+    def _put_sub_file(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
-        return path
+
+    def _drop_sub_file(self, path):
+        """Delete the file mpv was handed, now that mpv has it.
+
+        **The owner, 30 December 2026**: "remove the one that the app is auto
+        reading it from in the Atomic folders, because I do not want it to
+        take space". It stayed for as long as the player was open, watched or
+        not. mpv reads a text subtitle whole when it is added: with the file
+        gone, far seeks, off and on, delay and size all still drew the right
+        line, .srt and .ass. The text is kept here, for a reload
+        (_restore_sub_file) and the sync. Only what _write_subtitle wrote: a
+        file he browsed to is his."""
+        if path not in self._sub_texts:
+            return
+        with self._sub_file_lock:
+            try:
+                os.unlink(path)
+                os.rmdir(os.path.dirname(path))
+            except OSError:
+                pass        # still open, or another beside it: goes at close
+
+    def _restore_sub_file(self, path) -> bool:
+        """Whether there is a file to hand mpv, writing it again if needed."""
+        if os.path.isfile(path):
+            return True
+        text = self._sub_texts.get(path)
+        if text is None:
+            return False
+        try:
+            with self._sub_file_lock:
+                self._put_sub_file(path, text)
+            return True
+        except OSError:
+            logs.exception("A subtitle's file could not be written again")
+            return False
 
     # ---- results back on the UI thread -------------------------------
     def _on_streams(self, found, run, looking=False):
@@ -7117,6 +7172,14 @@ class PlayerPage(GlassPage):
                                       if str(s.get("lang", "")).lower().startswith("ar")]))
         if self._panel is not None and getattr(self._panel, "kind", "") == "subs":
             self._open_subtitle_panel(rebuild=True)   # in place, with the results
+        # **Finished before its list came** (30 December 2026, "why is it not
+        # deleted after watched?"): Yozakura S01E25 opened at 93% was finished
+        # on the first tick, with no rows to forget yet, and the file the fit
+        # pass fetched two seconds later stayed.
+        if self._marked_watched:
+            subtitles_module.forget_files(self._subtitles)
+        subtitles_module.note_episode(self._subtitles, self.entry,
+                                      self.season, self.episode)
         self._auto_apply_subtitle()
         if final:
             self._maybe_start_fit()
@@ -7376,7 +7439,7 @@ class PlayerPage(GlassPage):
         Runs at the first frame of every load. Does nothing on a fresh
         episode (nothing has been loaded yet), nothing when mpv already
         has the track (the ordinary case - this is not a reload), and
-        nothing when the temp file has gone. What is left is exactly the
+        nothing when its text has gone. What is left is exactly the
         case his report names: the same episode, re-opened, with a
         subtitle that was showing before and is not now.
 
@@ -7390,11 +7453,11 @@ class PlayerPage(GlassPage):
         if (record.get("season"), record.get("episode")) != (self.season, self.episode):
             return              # it belonged to a different episode
         path = str(record.get("path") or "")
-        if not path or not os.path.isfile(path):
-            self._loaded_sub = None
-            return
         if self._external_sub_state(path) is True:
             return              # still loaded; this was not a reload
+        if not path or not self._restore_sub_file(path):
+            self._loaded_sub = None
+            return
         logs.info(f"subtitle: re-adding {record.get('label')!r} after a reload")
         self._on_subtitle_file(path, record.get("label") or "Subtitle",
                                self._run, quiet=True)
@@ -7422,6 +7485,7 @@ class PlayerPage(GlassPage):
             state = self._external_sub_state(path)
             if state is True:
                 timer.stop()
+                self._drop_sub_file(path)
                 # **Silent when nobody asked.** `quiet` is the automatic
                 # re-add after a reload (_reapply_subtitle): the subtitle
                 # was already on screen a second ago, and finish_toast
@@ -7626,7 +7690,8 @@ class PlayerPage(GlassPage):
         silently (integrations.md: a thread must emit something)."""
         result = text = None
         try:
-            text = subtitles_module.read_file(path) if subtitles_module else None
+            text = self._sub_texts.get(path) or (
+                subtitles_module.read_file(path) if subtitles_module else None)
             # Whole lines, start and end: the sync scores how much of each
             # line's time on screen the file's own lines cover.
             cues = subtitles_module.parse(text or "")
@@ -12128,8 +12193,12 @@ class PlayerPage(GlassPage):
             return
         logs.info(f"subtitle: {result.get('source')} is out of downloads; its "
                   f"page is open and the Downloads folder is watched")
-        self._on_sub_note(f"{result.get('source')}'s Limit Is Reached. Press "
-                          f"Download on Its Page and It Loads Here", run)
+        # Gone after a few seconds, though the wait goes on without it: "the
+        # alert should be there for only few seconds, not all the time!!!"
+        # (30 December 2026). As a step of the job it stayed for all of it.
+        self._finish_sub_toast(f"{result.get('source')}'s Limit Is Reached. "
+                               f"Press Download on Its Page and It Loads Here",
+                               SUB_PAGE_TOAST_MS)
         self._sub_page_token += 1
         self._spawn(self._sub_page_worker, result, label, run,
                     self._sub_page_token, before)
@@ -12168,10 +12237,10 @@ class PlayerPage(GlassPage):
         except RuntimeError:
             pass        # already gone on the C++ side
 
-    def _finish_sub_toast(self, text):
+    def _finish_sub_toast(self, text, duration_ms=2600):
         """Put `text` into the live subtitle toast and let it fade."""
         toast, self._sub_toast = getattr(self, "_sub_toast", None), None
-        finish_toast(toast, self._toast_anchor(), text)
+        finish_toast(toast, self._toast_anchor(), text, duration_ms)
 
     def _on_sub_note(self, message, run):
         """A step of the subtitle job, into the toast already up.

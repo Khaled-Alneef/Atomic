@@ -50,6 +50,7 @@ import json
 import lzma
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1660,9 +1661,19 @@ def _note_refusal(url, error):
 # it does not take much size") - forget_files, from the player's watched
 # mark. A season's zip stays until the last episode it names. What nobody
 # finishes goes after SHELF_DAYS unused, or past SHELF_BYTES.
+#
+# **And at every close, those of any episode marked watched** (his word, 30
+# December 2026: "if it is marked as watched delete its subtitles saved, if
+# not watched then keep it ... even if the ep is watched long time ago") -
+# drop_watched. The mark alone missed an episode ticked by hand, and one
+# watched long ago and opened again. OWNERS_FILE says whose each file is.
 SHELF_BYTES = 30 * 1024 * 1024
 SHELF_DAYS = 14
 _FINISHED = set()       # shelf names let go of, not kept again this session
+OWNERS_FILE = "subtitle_episodes.json"  # {shelf name: [title key, mark]}
+_OWNERS = {}            # the same for every row listed this session
+_SHELF_LOCK = threading.RLock()
+_CLOSING = False        # set at exit: nothing is kept from then on
 
 
 def _shelf(url):
@@ -1688,8 +1699,12 @@ def _shelf_save(url, raw):
         path.parent.mkdir(parents=True, exist_ok=True)
         # A name of its own: the fit pass saves from several threads.
         fresh = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
-        fresh.write_bytes(raw)
-        os.replace(fresh, path)
+        with _SHELF_LOCK:
+            if _CLOSING:
+                return
+            fresh.write_bytes(raw)
+            os.replace(fresh, path)
+            _write_owners()
         total, stale = 0, time.time() - SHELF_DAYS * 86400
         for old in sorted(path.parent.glob("*.bin"),
                           key=lambda p: p.stat().st_mtime, reverse=True):
@@ -1710,10 +1725,81 @@ def _last_of_pack(name) -> int:
                 if int(a) < int(b)), default=0)
 
 
-def forget_files(rows):
+def _write_owners():
+    """Whose each kept file is, for the ones on disk."""
+    with _SHELF_LOCK:
+        stored = storage.load(OWNERS_FILE, {})
+        stored = stored if isinstance(stored, dict) else {}
+        there = {p.name for p in
+                 (storage.DATA_DIR / "subtitle_files").glob("*.bin")}
+        # A zip still in Downloads is this episode's too (subtitle_inbox).
+        from . import subtitle_inbox
+        there |= set(subtitle_inbox._taken())
+        owners = {n: _OWNERS.get(n) or stored.get(n) for n in there}
+        owners = {n: o for n, o in owners.items() if o}
+        if owners != stored:
+            storage.save(OWNERS_FILE, owners)
+
+
+def note_episode(rows, entry, season, episode):
+    """These rows are this episode's; a season's zip is its last episode's.
+    Never raises."""
+    try:
+        from . import history
+        key = history.title_key(entry)
+        for row in rows or ():
+            if not row.get("url"):
+                continue
+            mark = (history.episode_key(season, episode) if episode
+                    else history.FILM_KEY)
+            want = row.get("want")
+            name = str(row.get("release") or row.get("name") or "")
+            if episode and want and _names_a_pack(name):
+                last = _last_of_pack(name)
+                if max(int(n or 0) for n in want[1:]) < last:
+                    mark = history.episode_key(season, last)
+            _OWNERS[_shelf(row["url"]).name] = [key, mark]
+        _write_owners()
+    except Exception:
+        logs.exception("Noting whose the subtitles are failed")
+
+
+def drop_watched(closing=False):
+    """Delete every kept file whose episode is marked watched, however long
+    ago and whoever ticked it, with the zip his browser saved for it. One
+    that is not watched stays. Never raises."""
+    global _CLOSING
+    try:
+        from . import history, subtitle_inbox
+        with _SHELF_LOCK:
+            _CLOSING = _CLOSING or closing
+            _write_owners()
+            marks = {r.get("key"): set(r.get("watched") or ())
+                     for r in storage.load(history.HISTORY_FILE, [])
+                     if isinstance(r, dict)}
+            owners = storage.load(OWNERS_FILE, {})
+            names = [n for n, (key, mark) in owners.items()
+                     if mark and mark in marks.get(key, ())]
+            gone = 0
+            for name in names:
+                path = storage.DATA_DIR / "subtitle_files" / name
+                if path.exists():
+                    path.unlink()
+                    gone += 1
+            if gone:
+                logs.info(f"subtitles: {gone} kept file(s) of watched "
+                          f"episodes deleted")
+        subtitle_inbox.let_go(names, wait=True)
+        _write_owners()
+    except Exception:
+        logs.exception("Deleting the subtitles of watched episodes failed")
+
+
+def forget_files(rows, watched=True):
     """Delete what is kept for an episode that is finished: every row of its
-    list, since the fit pass downloads several. Never raises."""
-    gone = 0
+    list, since the fit pass downloads several. `watched`: the zip his browser
+    saved goes too (subtitle_inbox). Never raises."""
+    gone, names = 0, []
     for row in rows or ():
         try:
             if not row.get("url"):
@@ -1725,13 +1811,21 @@ def forget_files(rows):
                 continue        # the episodes after this one are in it
             path = _shelf(row["url"])
             _FINISHED.add(path.name)
+            names.append(path.name)
             if path.exists():
+                cached_text(row)    # the rest of this sitting reads it here
                 path.unlink()
                 gone += 1
         except Exception as error:
             logs.warning(f"subtitles: a kept file could not be deleted ({error})")
     if gone:
         logs.info(f"subtitles: episode finished, {gone} kept file(s) deleted")
+    if watched and names:
+        try:
+            from . import subtitle_inbox
+            subtitle_inbox.let_go(names)
+        except Exception:
+            logs.exception("Letting go of a downloaded subtitle failed")
 
 
 def _text_of(entry, raw) -> str:
@@ -1764,7 +1858,9 @@ def cached_text(entry) -> str:
         return kept
     raw = _shelf_load(entry["url"])
     text = _text_of(entry, raw) if raw else None
-    return _remember(entry, text) if text else None
+    # Let go of between the two looks: forget_files leaves it in memory.
+    return _remember(entry, text) if text else _FETCHED.get(
+        row_identity(entry["url"]))
 
 
 def fetch(entry: dict, deadline=None, polite=False) -> str:

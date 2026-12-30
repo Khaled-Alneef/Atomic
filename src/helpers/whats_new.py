@@ -30,21 +30,26 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.57": [
+        "Arabic subtitles from TheSubtitleDB, with no key needed. They are "
+        "tried before SubDL, so its daily downloads last longer.",
+        "When SubDL has no downloads left for the day, its page opens in your "
+        "browser. Press Download there and Atomic loads the file into the video.",
+        "A subtitle you have downloaded is kept until you watch the episode, so "
+        "opening it again does not spend another download.",
+        "Subtitles of watched episodes no longer take up space: Atomic deletes "
+        "its copies, and moves the file you downloaded from SubDL's page to the "
+        "Recycle Bin.",
+        "Skip Intro and Next Episode come up when the song starts, not before "
+        "or after it.",
+        "Motion smoothing keeps names, titles and signs whole over a moving "
+        "picture, and stays on in more scenes.",
+    ],
     "3.56": [
         "Motion smoothing can be turned on and off inside the player: press the "
         "new Motion Smoothing button next to the speed button. Your choice is "
         "kept for everything you watch.",
         "Turning it on while the video is paused keeps the picture on screen.",
-        "Arabic subtitles from TheSubtitleDB, with no key needed. They are "
-        "tried before SubDL, so its daily downloads last longer.",
-        "A subtitle you have downloaded once is kept, so watching the episode "
-        "again does not spend another download. It is deleted once you finish "
-        "the episode.",
-        "When SubDL has no downloads left for the day, clicking one of its "
-        "subtitles opens its page in your browser. Press Download there and "
-        "Atomic loads the file into the video.",
-        "That page also opens by itself when an episode starts and SubDL is the "
-        "only place left with a proper Arabic translation.",
     ],
     "3.55": [
         "A different show can no longer play in place of the one you picked "

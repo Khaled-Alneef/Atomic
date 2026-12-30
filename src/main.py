@@ -7496,7 +7496,20 @@ def main():
     # timer armed before it would tick inside its nested event loop.
     window.schedule_update_check()
     code = app.exec()
+    _drop_watched_subtitles()
     _exit_without_teardown(code)
+
+
+def _drop_watched_subtitles():
+    """No subtitle of a watched episode stays once Atomic is closed
+    (subtitles.drop_watched)."""
+    try:
+        from helpers import subtitles
+        subtitles.drop_watched(closing=True)
+        from windows import player
+        player.drop_subtitle_folders()
+    except Exception:
+        logs.exception("Deleting watched episodes' subtitles failed")
 
 
 # How long a close waits for a non-daemon thread still writing something.

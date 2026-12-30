@@ -137,7 +137,7 @@ FOLDER = "motion"
 # Bumped with any change to the shader. It is no longer the only guard: the
 # shader's own text is fingerprinted into the file name and the compile record
 # (`_digest`), so a change made without the bump still reaches the player.
-VERSION = 24
+VERSION = 25
 # The picture is carried only where the camera's motion accounts for this share
 # of its detail (from none to all of it between the two), and almost nothing in
 # it would be moved worse than the film moves it.
@@ -365,6 +365,22 @@ INK_THICK = 24
 INK_EDGES = 500
 INK_SURE = 0.75
 INK_REACH = 24
+# **White words anywhere, not only in the band** (30 December 2026, his picture of the
+# opening of Yozakura S01E26 at 1:56: "the op is showing some missed up frames!"). Staff
+# names stand over a zoom into a house, up to 19px a frame at the sides. The ink above
+# is asked only of the bottom band and only once words are known there; these stand
+# beside the door, so their level strokes (the camera goes sideways there) were carried
+# with the house: 三 broken in three, corners off 弓, brackets half gone. So a white
+# stroke is joined to the still edges beside it anywhere, along the camera's way at its
+# own place (a zoom has a different one at each), where WHITE_MOST of the still edges
+# within about 56px have white in them and there are STAY_MANY of them. The same count
+# keeps a small bracket, which had too few edges of its own close by.
+# Letters' pixels lost a picture, frames 71-87 of that shot: 116 (472 at worst) -> 12
+# (126, at the foot of 平, two frames before the shot is let go). White words laid over A-Rank E07 6:14:
+# 55.7 (150) -> 2.5 (6). The carry is the same to the frame on ten other clips, and what
+# changed in the five of them that are carried and have no such words is 106 pixels at
+# most (Silicon Valley S06E01 7:14, a shirt's edge, for the better).
+WHITE_MOST = 0.6
 # Film, anime and television. 50 and 60 a second already move.
 MAX_SOURCE_FPS = 31.0
 # A screen under this many refreshes a source frame has little to show.
@@ -791,7 +807,7 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
   vec4 old= trail==1u?vec4(0.0):imageLoad(TPL,o); float d=min(min(imageLoad(SUB,i).a,imageLoad(SUB,wrap(i+ivec2(1,0))).a),min(imageLoad(SUB,wrap(i+ivec2(0,1))).a,imageLoad(SUB,wrap(i+ivec2(1,1))).a));
   float known=clamp(old.a+d,0.0,2.0); vec3 c= d>0.0?mix(mix(half_(i),half_(i+ivec2(1,0)),f.x),mix(half_(i+ivec2(0,1)),half_(i+ivec2(1,1)),f.x),f.y):old.rgb;
   imageStore(TPL,o,vec4(c,known)); }""","1 1 8 8")
-    p("still places",["NIL12","F0","F1","M1","CAM","ST"],W,H,"SS",2,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
+    p("still places",["NIL12","F0","F1","M1","CAM","ST"],W,H,"SS",4,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); uint P=1u-cur, C=cur; vec2 S=vec2(am_w,am_h);
   vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*S)/(0.5*max(S.x,S.y))); vec2 mf=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); ivec2 m=ivec2(round(mf));
   ivec2 w=ivec2(round(mf/max(length(mf),1e-3)*STAY_ALONG_PX));
   vec2 vl=M1_tex((vec2(o)+0.5)/S).xy; ivec2 ml=ivec2(round(vl)), wl=length(vl-mf)>0.5*length(mf)?w:ivec2(round(normalize(vl)*STAY_ALONG_PX));
@@ -835,7 +851,8 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
   bool kept= like&&min(along,own_way)>STAY_ALONG*(hi-lo);
   float own=abs(fr(P,o).a-fr(C,o).a);
   bool drifts= hi-lo>STAY_EDGE&&length(vl)>0.75&&length(vl)<STAY_DRIFT_PX&&(length(vl)<0.5*length(mf)||length(vl-mf)>0.75*length(mf))&&cl>STAY_CORR&&cl>cs+STAY_BEAT;
-  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0),drifts?1.0:0.0,0.0,0.0)); }""".replace("STAY_DRIFT_PX",str(STAY_DRIFT)).replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
+  float white=0.0; if(kept) for(int j=0;j<9;j++){ ivec2 t=o+ivec2(j%3-1,j/3-1); vec3 g=min(fr(P,t).rgb,fr(C,t).rgb); if(min(g.r,min(g.g,g.b))>INK_BRIGHT) white=1.0; }
+  imageStore(out_image,o,vec4(kept?1.0:(like||own<STAY_OWN?0.5:0.0),drifts?1.0:0.0,white,0.0)); }""".replace("STAY_DRIFT_PX",str(STAY_DRIFT)).replace("STAY_EDGE",str(STAY_EDGE)).replace("STAY_SD",str(STAY_SD)).replace("STAY_CORR",str(STAY_CORR)).replace("STAY_OWN",str(STAY_OWN)).replace("STAY_BEAT",str(STAY_BEAT)).replace("STAY_LOCAL_MIN",str(STAY_LOCAL_MIN)).replace("STAY_EXACT",str(STAY_EXACT)).replace("INK_BRIGHT",str(INK_BRIGHT)).replace("STAY_ALONG_PX",str(STAY_ALONG[0])).replace("STAY_ALONG",str(STAY_ALONG[1])))
     # **A still thing is still all over** (22 December 2026, his picture of
     # Family Guy S09E07 17:17-17:21: a snowmobile full of white and black
     # specks). The camera follows it at 24px a frame and it drifts 2-4px up the
@@ -846,9 +863,9 @@ ivec2 wrap(ivec2 i){ ivec2 n=imageSize(TPL); return ((i%n)+n)%n; }
     # they match at the drift and not standing still. A title has none of those.
     # Pinned pixels on the sled, mean a refresh: 1,127 -> 4. Titles over a
     # moving camera (A-Rank E01 5:20 and its ED at 22:26): 0.0% and 0.1% lost.
-    p("how the edges around vote",["SS","ST"],(W+7)//8,(H+7)//8,"SV",2,"""void hook(){ if(isnew==0u) return; vec2 o=vec2(gl_GlobalInvocationID.xy)*8.0; vec2 n=vec2(0.0);
-  for(int j=0;j<64;j++){ vec2 s=SS_tex((o+vec2(j%8,j/8)+0.5)*SS_pt).rg; n+=vec2(s.r>0.75?1.0:0.0,s.g); }
-  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(n/64.0,0.0,0.0)); }""")
+    p("how the edges around vote",["SS","ST"],(W+7)//8,(H+7)//8,"SV",4,"""void hook(){ if(isnew==0u) return; vec2 o=vec2(gl_GlobalInvocationID.xy)*8.0; vec3 n=vec3(0.0);
+  for(int j=0;j<64;j++){ vec3 s=SS_tex((o+vec2(j%8,j/8)+0.5)*SS_pt).rgb; n+=vec3(s.r>0.75?1.0:0.0,s.gb); }
+  imageStore(out_image,ivec2(gl_GlobalInvocationID.xy),vec4(n/64.0,0.0)); }""")
     # **Still in this pair of frames and the last** (the same picture, after
     # the two tests above): a moving mesh still lines up with itself here and
     # there, by accident - at another place each frame as the ship goes. A
@@ -873,24 +890,26 @@ bool vivid(vec3 c){{ return hi_(c)>{INK_BRIGHT}&&hi_(c)-lo_(c)>{INK_VIVID}; }}
 uint ink(ivec2 q){{ vec3 a=fr(0u,q).rgb, b=fr(1u,q).rgb; if(hi_(abs(a-b))>0.1) return 0u; return hi_(max(a,b))<{INK_DARK}?1u:(lo_(min(a,b))>{INK_BRIGHT}?2u:(vivid(b)?4u:0u)); }}
 // Clearly another brightness, not the speckle of dark cloth.
 bool far_(ivec2 q, uint k){{ vec3 a=fr(0u,q).rgb, b=fr(1u,q).rgb; return k==1u?hi_(max(a,b))>{INK_DARK}+{INK_CLEAR}:(k==2u?lo_(min(a,b))<{INK_BRIGHT}-{INK_CLEAR}:!vivid(b)); }}
+bool white_(ivec2 o){{ vec3 n=vec3(0.0); for(int j=0;j<49;j++) n+=4.0*SV_tex((vec2(o)+0.5)/8.0*SV_pt+2.0*vec2(j%7-3,j/7-3)*SV_pt).rgb; return n.x*64.0>={STAY_MANY}.0&&n.z>{WHITE_MOST}*n.x&&n.y<{STAY_VOTE}*n.x; }}
 void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
   float s=SS_tex((vec2(o)+0.5)*SS_pt).r, v=0.0, near=0.0;
   if(s>0.25&&(s<0.75||was(o))) for(int y=-{STAY_REACH};y<={STAY_REACH};y++)for(int x=-{STAY_REACH};x<={STAY_REACH};x++) if(near<{STAY_SOME}.0&&SS_tex((vec2(o)+0.5+vec2(x,y))*SS_pt).r>0.75&&was(o+ivec2(x,y))) near+=1.0;
   v= near>={STAY_SOME}.0?1.0:0.0;
-  if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if(n.y>{STAY_VOTE}*n.x||n.x*64.0<{STAY_MANY}.0) v=0.0; }}
+  if(v>0.0){{ vec2 n=vec2(0.0); for(int j=0;j<49;j++) n+=SV_tex((vec2(o)+0.5)/8.0*SV_pt+vec2(j%7-3,j/7-3)*SV_pt).rg; if((n.y>{STAY_VOTE}*n.x||n.x*64.0<{STAY_MANY}.0)&&!white_(o)) v=0.0; }}
   bool band=float(o.y)>mix(float(y0)*2.0,float(y1)*2.0+2.0,1.0-{WORDS_BAND});
   if((wordy==0u||!band)&&imageLoad(STP,o).r>0.5){{ atomicAdd(stood,1u); if(SS_tex((vec2(o)+0.5)*SS_pt).g>0.5) atomicAdd(jumped,1u); }}
   if(band){{
     if(s>0.75&&v>0.0){{ float a=9.0, b=-9.0; bool vv=false; for(int j=0;j<9;j++){{ vec3 c=fr(cur,o+ivec2(j%3-1,j/3-1)).rgb; vv=vv||vivid(c); a=min(a,hi_(c)); b=max(b,lo_(c)); }} atomicAdd(edges,1u); if(a<{INK_DARK}) atomicAdd(darks,1u); if(b>{INK_BRIGHT}) atomicAdd(brights,1u); if(vv) atomicAdd(vivids,1u); }}
-    uint k= v<0.5&&wordy>0u&&inks>0u&&imageLoad(STP,o).r>-0.05?ink(o):0u;
+  }}
+  bool said=band&&wordy>0u&&inks>0u; uint k= v<0.5&&(!said||imageLoad(STP,o).r>-0.05)?ink(o):0u, may=inks; if(!said){{ if(k!=2u||!white_(o)) k=0u; may=2u; }}
     // Held before is asked of STP (a quarter there), not of STS: that is an average
     // over 9px, and the 8px side of a frame never reads whole in it.
     // (Arrays: D3D's compiler refuses a vector written to by a loop's index.)
-    if(k>0u&&(inks&k)>0u){{ if(imageLoad(STL,o).r>0.5) v=1.0; else {{
-      vec2 w=vec2(ca.x,cb.x)/max(length(vec2(ca.x,cb.x)),1e-3), n=vec2(-w.y,w.x), x=vec2(o)+0.5; float one[4], two[4], on[4], c1[4], c2[4]; for(int i=0;i<4;i++){{ one[i]=0.0; two[i]=0.0; c1[i]=0.0; c2[i]=0.0; on[i]=1.0; }}
+    if(k>0u&&(may&k)>0u){{ if(imageLoad(STL,o).r>0.5) v=1.0; else {{
+      vec2 w=vec2(ca.x,cb.x); if(!said){{ vec3 z=vec3(1.0,(vec2(o)+0.5-0.5*vec2(am_w,am_h))/(0.5*max(am_w,am_h))); w=vec2(dot(ca.xyz,z),dot(cb.xyz,z)); }} w/=max(length(w),1e-3); vec2 n=vec2(-w.y,w.x), x=vec2(o)+0.5; float one[4], two[4], on[4], c1[4], c2[4]; for(int i=0;i<4;i++){{ one[i]=0.0; two[i]=0.0; c1[i]=0.0; c2[i]=0.0; on[i]=1.0; }}
       for(int j={INK_THICK}/3;j<={INK_THICK};j+={INK_THICK}/3)for(int i=0;i<4;i++){{ vec2 h=(i==0?n:(i==1?w:(i==2?0.7071*(n+w):0.7071*(n-w))))*float(j); if(ink(ivec2(x+h))!=k) one[i]=1.0; if(ink(ivec2(x-h))!=k) two[i]=1.0; if(far_(ivec2(x+h),k)) c1[i]=1.0; if(far_(ivec2(x-h),k)) c2[i]=1.0; }}
       float clear=c1[0]*c2[0]+c1[1]*c2[1]+c1[2]*c2[2]+c1[3]*c2[3];
-      if(one[0]*two[0]+one[1]*two[1]+one[2]*two[2]+one[3]*two[3]>0.5) for(int j=1;j<={INK_REACH};j++) for(int i=0;i<4;i++) if(v<0.5&&on[i]>0.5){{ ivec2 q=ivec2(x+(i<2?w:n)*float(i%2==0?j:-j)); bool same=ink(q)==k; if(same&&clear>0.5&&imageLoad(STP,q).r>0.2) v=1.0; if(SS_tex((vec2(q)+0.5)*SS_pt).r>0.75&&was(q)) v=1.0; if(!same) on[i]=0.0; }} }} }} }}
+      if(one[0]*two[0]+one[1]*two[1]+one[2]*two[2]+one[3]*two[3]>0.5) for(int j=1;j<={INK_REACH};j++) for(int i=0;i<4;i++) if(v<0.5&&on[i]>0.5){{ ivec2 q=ivec2(x+(i<2?w:n)*float(i%2==0?j:-j)); bool same=ink(q)==k; if(same&&clear>0.5&&imageLoad(STP,q).r>0.2) v=1.0; if(SS_tex((vec2(q)+0.5)*SS_pt).r>0.75&&was(q)) v=1.0; if(!same) on[i]=0.0; }} }} }}
   imageStore(STL,o,vec4(v)); }}""","1 1 8 8")
     p("is it alive",["NIL7","CAM","ST"],1,1,"NIL13",1,f"""void hook(){{ if(isnew==1u){{ if(shows>0.8&&float(jumped)>{JUMP_MANY}*am_w*am_h&&float(jumped)>{JUMP_SHARE}*float(stood)){{ alive={JUMP_HOLD}u; carry=0.0; good=0u; }} stood=0u; jumped=0u; }}
   imageStore(out_image,ivec2(0),vec4(0.0)); }}""","1 1")
@@ -903,8 +922,12 @@ void hook(){{ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(
     # the two edges alone, 2 with both (51 at worst). A title fading in over a pan
     # (E01 5:20) was broken for 7 film frames and is rough for one faint one. Nine
     # scenes with no words over a moving camera are the same to the pixel.
+    # **Every pixel of the 9x9, not every second one** (30 December 2026, the same opening:
+    # a grid of dots round the names). STL is speckled at its rim, and 25 samples two
+    # apart see the even places or the odd ones, so neighbours disagreed and the draw
+    # held every other pixel. The other 56 are read only where the first 25 disagree.
     p("for the next frame",["SS","NIL13","F0","F1","STL","STS","STP","CAM","ST"],(W+7)//8,(H+7)//8,"NIL8",1,LOAD+"""void hook(){ if(isnew==0u) return; ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(o.x>=int(SS_size.x)||o.y>=int(SS_size.y)) return;
-  float s=0.0; ivec2 m=imageSize(STL)-1; for(int j=0;j<25;j++) s+=imageLoad(STL,clamp(o+2*ivec2(j%5-2,j/5-2),ivec2(0),m)).r; s/=25.0; float w=kept>1u?imageLoad(STS,o).r:0.0; if(w>s){ vec3 d=abs(fr(0u,o).rgb-fr(1u,o).rgb); s=max(s,w*(knew>1u?1.0:1.0-smoothstep(0.05,0.1,max(d.r,max(d.g,d.b))))); if(s<0.02) s=0.0; } imageStore(STS,o,vec4(s));
+  float s=0.0; ivec2 m=imageSize(STL)-1; for(int j=0;j<25;j++) s+=imageLoad(STL,clamp(o+2*ivec2(j%5-2,j/5-2),ivec2(0),m)).r; if(s>0.0&&s<25.0){ for(int j=0;j<56;j++){ ivec2 h= j<16?2*ivec2(j%4,j/4)-3:(j<36?ivec2(2*((j-16)%5)-4,2*((j-16)/5)-3):ivec2(2*((j-36)%4)-3,2*((j-36)/4)-4)); s+=imageLoad(STL,clamp(o+h,ivec2(0),m)).r; } s/=81.0; } else s/=25.0; float w=kept>1u?imageLoad(STS,o).r:0.0; if(w>s){ vec3 d=abs(fr(0u,o).rgb-fr(1u,o).rgb); s=max(s,w*(knew>1u?1.0:1.0-smoothstep(0.05,0.1,max(d.r,max(d.g,d.b))))); if(s<0.02) s=0.0; } imageStore(STS,o,vec4(s));
   // What changes while the words are up is none of them, for ten frames (below 0).
   vec3 ch=abs(fr(0u,o).rgb-fr(1u,o).rgb); float was_=imageLoad(STP,o).r, no= kept>1u&&max(ch.r,max(ch.g,ch.b))>0.1?-1.0:min(was_<-0.05?was_+0.1:0.0,0.0);
   imageStore(STP,o,vec4(SS_tex((vec2(o)+0.5)*SS_pt).r>0.75?1.0:(imageLoad(STL,o).r>0.5?0.25:no))); }""","1 1 8 8")

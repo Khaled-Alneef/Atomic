@@ -1970,3 +1970,13 @@ translation is loaded, loading or left to try, and once an episode
 (`player._open_owed_page`). The API's `subtitlePage` is not
 in its documentation: without it the show's season list opens, whose address needs
 some word after the id (`/sd1671873` is a 404, `/sd1671873/title` redirects).
+
+**The zip the browser saved goes to the Recycle Bin when the episode is watched** (30
+December 2026: "still did not delete it locally"). Only files `subtitle_inbox` took in,
+listed in `subtitle_downloads.json`. He had been deleting each by hand while the log said
+"kept file(s) deleted", which was only ever Atomic's own copy.
+The file mpv is handed (`%TEMP%\atomic-subs-*`) goes the moment mpv has it
+(`player._drop_sub_file`), since mpv reads a text subtitle whole; the text stays in
+memory for a reload and the sync. At every close `subtitles.drop_watched` deletes the
+kept files and zips of every episode History has ticked, by hand or long ago
+(`subtitle_episodes.json` says whose each is); an unwatched episode's stay.
