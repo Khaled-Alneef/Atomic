@@ -34,7 +34,7 @@ CACHE_MAX = 300          # titles kept
 ROW_MAX = 20
 WORKERS = 6
 POSTER = "https://image.tmdb.org/t/p/w342"
-READING_KINDS = ("manga", "manhwa", "manhua", "novel")
+READING_KINDS = ("manga", "manhwa", "manhua", "novel", "comic")
 
 _lock = threading.Lock()
 _inflight = set()
@@ -111,6 +111,27 @@ def popular_novels(entry, skip=()):
             if str(r.get("title") or "").strip().lower() not in taken]
     same = [r for r in rows if not site.get("lang") or r.get("lang") == site["lang"]]
     return (same or rows)[:ROW_MAX]
+
+
+def is_comic(entry) -> bool:
+    return _kind(entry) == "comic"
+
+
+def comics_like(entry):
+    """(like, popular) for a comic: its publisher's, then the rest of its
+    genre, then whatever else the catalogue opens on. From disk."""
+    from . import comic_sources
+    rows = comic_sources.cached_rows()
+    url = str((entry or {}).get("url") or "")
+    mine = next((r for r in rows if r.get("url") == url), None) or entry or {}
+    rows = [r for r in rows if r.get("url") != url]
+    author, genres = str(mine.get("author") or ""), set(mine.get("genres") or ())
+    like = [r for r in rows if genres & set(r.get("genres") or ())]
+    like.sort(key=lambda r: (str(r.get("author") or "") != author,
+                             -len(genres & set(r.get("genres") or ()))))
+    like = like[:ROW_MAX]
+    taken = {r.get("url") for r in like}
+    return like, [r for r in rows if r.get("url") not in taken][:ROW_MAX]
 
 
 # ---- TMDB recommendations, cached ------------------------------------

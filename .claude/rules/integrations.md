@@ -2041,3 +2041,20 @@ agreed and outvoted IntroDB's "no intro" and the file's chapters.
   over TheIntroDB's 30 requests per 10s and read as eight changes that were not there.
 - Not covered: S01E09, where IntroDB alone files 40-148 over dialogue. Named chapters
   refuse it; a file without them still shows the button.
+
+## Comics are read from two free sources (1 January 2027)
+
+His ask: *"take them from other sources and make them directly readable like the mangas"*.
+`helpers/comic_sources`, type "Comic" (own site only, like "Novel": a name lookup at
+MangaDex, AniList or TMDB answers for the manga or film of that name).
+
+- **WEBTOON's** official free chapters (72 series, Marvel's 13 first). Its pictures need its
+  Referer. **The Internet Archive**: `SERIES`, 30 hand-picked Fawcett and Ace series, out of
+  copyright. Sites of scanned new issues are left out on purpose, and no official Arabic
+  source that can be read in the app was found; the Arabic ones are links under Sites.
+- An issue keeps its own word (`plain`: "Issue 148"), never "Chapter N". Archive addresses
+  carry spaces (`_address`). The first open of an issue took 2-7s.
+- The classics' covers are fetched 3 at a time behind launch: asked for by the page they
+  held all six of its connections and left the Sites tab blank.
+- The link cards are the `comicsites` shelf (file `comics.json`); the catalogue's cache is
+  `comics_cache.json`.

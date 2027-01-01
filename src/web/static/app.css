@@ -905,6 +905,7 @@ header p.ptitle { margin: 0 0 22px; }
 .sc.square .sart { height: 160px; object-fit: contain; background: transparent; }
 .sc .sart.gone { opacity: .3; }
 .sc .sname { margin-top: 7px; font-size: 12px; line-height: 1.25; }
+.sc .snote { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
 .sc .smissing {
   color: #ff5470; font-weight: 700; font-size: 10.5px; margin-top: 2px;
 }
@@ -1388,12 +1389,6 @@ header .btabs { display: flex; gap: 8px; margin: 2px 0 10px; }
 .hero .act .gi {
   font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
   font-size: 13px; line-height: 1; margin-right: 7px;
-}
-/* Saved and hovered: the press would remove it, and the button says so
-   in the one colour this app uses for that. */
-.hero .act.danger {
-  background: var(--danger); border-color: var(--danger); color: #2a0710;
-  font-weight: 600;
 }
 
 
@@ -1971,7 +1966,7 @@ header.gridhead.withtabs { position: relative; }
 .cbar { height: 3px; margin-top: 7px; border-radius: 2px;
         background: #3a3a3a; overflow: hidden; }
 .cbar i { display: block; height: 100%; background: #ffffff; border-radius: 2px; }
-.strip.colls .cc { flex: 0 0 auto; width: 252px; }
+.strip .cc { flex: 0 0 auto; width: 252px; }
 
 /* A collection's page. The ground is the collection's backdrop, faded
    into the page the way the details page's art is. */
@@ -2000,8 +1995,6 @@ header.chero .pback { position: relative; }
 .csave .gi { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
              font-size: 13px; line-height: 1; margin-right: 8px; }
 .csave.on { color: var(--accent); border-color: var(--hi); }
-.csave.danger, .csave.danger:hover:not(:disabled) {
-  background: var(--danger); border-color: var(--danger); color: #2a0710; }
 .cfilms { padding: 8px 42px 70px; }
 .cfilm {
   display: flex; align-items: center; gap: 16px; padding: 10px 14px;
@@ -2035,6 +2028,16 @@ header.chero .pback { position: relative; }
    it, so 50% of the whole box sat the pills 5-6px below the Filter
    button (measured on the source run's screenshot). */
 .filterrow .mtabs.subtabs { top: calc(50% - 5px); transform: translate(-50%, -50%); }
+/* His own lists (the Custom tab): in the row, and wrapping, since there is
+   no telling how many he will make or what he will call them. */
+.filterrow .mtabs.subtabs.own {
+  position: static; transform: none; flex: 1 1 0; min-width: 0;
+  flex-wrap: wrap; justify-content: center;
+}
+.filterrow .subtabs.own .pill2 {
+  max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.selbtn[hidden] { display: none; }
 .homepick[hidden] { display: none; }
 .filterrow .homebtn { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .filterrow .homebtn svg { flex: none; }

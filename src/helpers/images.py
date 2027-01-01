@@ -548,8 +548,12 @@ def download(url: str, timeout: int = 8):
         # tile drew empty next to art that was there all along. Cached
         # under the URL as it was given, so this is a transport detail
         # rather than a second identity for the same image.
+        # A comic's cover answers 403 to a request that does not name its
+        # site (comic_sources.image_headers); {} for every other host.
+        from . import comic_sources
         req = urllib.request.Request(
-            net.ascii_url(url), headers={"User-Agent": "Mozilla/5.0 PC-App/1.0"}
+            net.ascii_url(url), headers=(comic_sources.image_headers(url)
+                                         or {"User-Agent": "Mozilla/5.0 PC-App/1.0"})
         )
         deadline = net.deadline_in(timeout)
         with net.urlopen(req, timeout=timeout) as resp:

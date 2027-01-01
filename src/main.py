@@ -193,6 +193,7 @@ from windows.downloads_page import DownloadsPage
 from windows.games import GamesPage
 from windows.home import HomePage
 from windows.tracker import DiscoverPage, MangaPage, SeriesPage
+from windows.comics import ComicsPage
 from windows.websites import WebsitesPage
 
 APP_DIR = Path(__file__).resolve().parent
@@ -228,7 +229,7 @@ HOME_PAGE_NAME = "home"
 # is untouched, and a machine without the runtime keeps the Qt classes:
 # a blank page would be worse than the old scrolling.
 try:
-    from windows.web_pages import (WebAppsPage, WebDiscoverPage,
+    from windows.web_pages import (WebAppsPage, WebComicsPage, WebDiscoverPage,
                                    WebDownloadsPage, WebGamesPage,
                                    WebHomePage, WebReadPage, WebSitesPage,
                                    WebWatchPage,
@@ -290,6 +291,7 @@ PAGES = {
     "games": WebGamesPage if _WEB_PAGES else GamesPage,
     "apps": WebAppsPage if _WEB_PAGES else AppsPage,
     "websites": WebSitesPage if _WEB_PAGES else WebsitesPage,
+    "comics": WebComicsPage if _WEB_PAGES else ComicsPage,
     "downloads": WebDownloadsPage if _WEB_PAGES else DownloadsPage,
 }
 
@@ -314,6 +316,7 @@ ADD_ITEMS = [
     ("Game", "games", lambda page: page._add_game()),
     ("App", "apps", lambda page: page._open_add_form()),
     ("Website", "websites", lambda page: page._open_add_form()),
+    ("Comics Site", "comics", lambda page: page._open_add_form()),
 ]
 
 # The page cross-fade (widgets.PageFade): long enough to read as the old
@@ -842,6 +845,7 @@ ICON_HOVER_MOTION = {
     "manhwa":    (0.0, -1.0,  -4.0, 0.00, 0.0),
     "manhua":    (0.0, -1.0,  -4.0, 0.00, 0.0),
     "novels":    (0.0, -1.0,  -4.0, 0.00, 0.0),
+    "comics":    (0.0,  0.0,   6.0, 0.02, 0.0),
     "games":     (0.0,  0.0,   5.0, 0.00, 0.0),
     "websites":  (0.0,  0.0,   6.0, 0.02, 0.0),
     "saved":     (0.0, -2.0,   0.0, 0.00, 0.0),
@@ -7489,6 +7493,8 @@ def main():
     try:
         from helpers import novel_sites
         novel_sites.warm_async()
+        from helpers import comic_sources
+        comic_sources.warm_async()
     except Exception:
         logs.exception("Could not warm the novels catalogue")
     # Last, and on its own delay: the one thing here nobody is waiting

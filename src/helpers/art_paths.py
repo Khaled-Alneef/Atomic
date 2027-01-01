@@ -47,6 +47,7 @@ ART_KEYS = {
     "games.json": ("cover", "icon"),
     "apps.json": ("image", "art"),
     "websites.json": ("image",),
+    "comics.json": ("image",),
     "tracker.json": ("cover_path", "hero_backdrop", "hero_logo", "icon_path"),
     "series.json": ("cover_path", "hero_backdrop", "hero_logo", "icon_path"),
 }
@@ -277,7 +278,7 @@ def heal_missing_art(entry, file=None, inline_icon=False):
             from . import game_art                # pulls images, so lazy
             return game_art.fetch_cover(name, install_path=install)
         field = "cover"
-    elif file == "websites.json":
+    elif file in ("websites.json", "comics.json"):
         if resolve_art_path(entry.get("image")):
             return ""
         site = _first_target(entry, "site")

@@ -5943,7 +5943,7 @@ def open_reader(window, entry, data_file="tracker.json", resume=True,
             index = None
             if chapter_number is not None:
                 index = _web_chapter_index(entry, chapter_number)
-            elif resume and entry.get("type") == "Novel":
+            elif resume and entry.get("type") in ("Novel", "Comic"):
                 # **A novel resumes after its furthest read chapter, or at
                 # chapter 1** - the rule the Home ring already uses
                 # (web_pages._next_chapter_index). `progress` names

@@ -53,7 +53,8 @@ from helpers import (anime_identity, app_settings, artwork, hero_art, history,
                      logs, lookup_pool, net, notifications, storage, theme,
                      window_chrome)
 from helpers.poster_grid import PosterGrid
-from helpers.widgets import (CHECK_GLYPH, PLUS_GLYPH, TRASH_GLYPH,
+from windows import save_menu
+from helpers.widgets import (CHECK_GLYPH, PLUS_GLYPH,
                              TRASH_ICON_SIZE, Card, GlassPage,
                              GlyphButton, PickCombo, confirm,
                              frameless_dialog, freeze_covered, glyph_icon,
@@ -69,7 +70,7 @@ try:
 except Exception:                                   # pragma: no cover
     chapter_source = None
 
-MANGA_TYPES = ("Manga", "Manhwa", "Manhua", "Novel")
+MANGA_TYPES = ("Manga", "Manhwa", "Manhua", "Novel", "Comic")
 
 # The right-hand list panel. Wide enough for an episode name, a date and
 # a badge on one row; the rest of the window belongs to the artwork.
@@ -638,6 +639,12 @@ def _anime_genres_worker(signals, run, title, year):
     signals.anime_genres.emit(run, names)
 
 
+def _own_sites(entry):
+    """The module a novel or a comic is read from."""
+    from helpers import comic_sources, novel_sites
+    return comic_sources if comic_sources.is_comic(entry) else novel_sites
+
+
 def _novel_meta_worker(signals, run, entry):
     """A novel's summary and genres, read off the page its chapters come
     from. Never raises - the pool's worker thread dies silently otherwise.
@@ -647,8 +654,7 @@ def _novel_meta_worker(signals, run, entry):
     also its manga's or its anime's - The Beginning After the End would
     wear the manga's tags and the anime's logo."""
     try:
-        from helpers import novel_sites
-        found = novel_sites.details(entry) or {}
+        found = _own_sites(entry).details(entry) or {}
     except Exception:
         found = {}
     try:
@@ -1977,6 +1983,9 @@ class DetailsPage(GlassPage):
         # MangaDex's genres, TMDB's logo, the catalogue covers - are not
         # asked for it: they answer for its manga or anime.
         self._is_novel = self.entry.get("type") == "Novel"
+        # The same for a comic (helpers/comic_sources): "Avengers" by name
+        # is a film, a cartoon and a manga.
+        self._own_site = self._is_novel or self.entry.get("type") == "Comic"
         # One-shot latches for the silent retry each list lookup gets
         # (see _on_meta/_on_chapters); re-armed by every fresh start.
         self._meta_retried = False
@@ -2230,10 +2239,9 @@ class DetailsPage(GlassPage):
         the url). "" when neither names a configured site."""
         if not self._is_reading:
             return ""
-        if self._is_novel:
+        if self._own_site:
             try:
-                from helpers import novel_sites
-                return novel_sites.site_name(self.entry)
+                return _own_sites(self.entry).site_name(self.entry)
             except Exception:
                 return ""
         try:
@@ -2262,10 +2270,9 @@ class DetailsPage(GlassPage):
         so a manga, manhwa or manhua with a known source reads Arabic."""
         if not self._is_reading:
             return ""
-        if self._is_novel:
+        if self._own_site:
             try:
-                from helpers import novel_sites
-                site = novel_sites.site_for(self.entry) or {}
+                site = _own_sites(self.entry).site_for(self.entry) or {}
                 return {"ar": "Arabic", "en": "English"}.get(site.get("lang"), "")
             except Exception:
                 return ""
@@ -2427,11 +2434,6 @@ class DetailsPage(GlassPage):
         self._save_btn.setFixedHeight(44)
         use_hover_cursor(self._save_btn)
         self._save_btn.clicked.connect(self._toggle_saved)
-        # The hover swap above lives on an event filter rather than on
-        # QSS, because what changes is the *icon* and its word, and
-        # neither is reachable from a stylesheet.
-        self._save_hover = False
-        self._save_btn.installEventFilter(self)
         # **Into the layout first, and only then made visible.** The
         # owner, 25 August 2026, with a screenshot: "a small window
         # (white) appears then closes in a moment". This is it - a
@@ -2565,7 +2567,7 @@ class DetailsPage(GlassPage):
             # _art_worker; anything else keeps its typed name, which is
             # what _on_art leaves up when nothing lands. Disk-cached by
             # title, so a revisit is one stat and no request.
-            if self._is_novel:
+            if self._own_site:
                 lookup_pool.submit_watched(_novel_meta_worker, self._signals,
                                            self._run, dict(self.entry))
             else:
@@ -2875,7 +2877,7 @@ class DetailsPage(GlassPage):
         Never raises: no match, no network, no ground, same as before.
         """
         title = str(self.entry.get("title") or "").strip()
-        if not title or self._is_novel:
+        if not title or self._own_site:
             # A novel's catalogue match would be its manga's art.
             return None
         for source in ("anilist", "mangadex", "mangaupdates"):
@@ -3218,14 +3220,13 @@ class DetailsPage(GlassPage):
         dialog (the owner's ask). Hosted on the central widget like this
         page is, so it covers the sidebar the same way and Back/Escape
         lands here again."""
-        if self._is_novel:
+        if self._own_site:
             url = (getattr(self, "_novel_genre_links", {}) or {}).get(str(genre))
             if not url:
                 return
             try:
-                from helpers import novel_sites
                 from windows import web_reader
-                site = (novel_sites.site_for(self.entry) or {}).get("id", "")
+                site = (_own_sites(self.entry).site_for(self.entry) or {}).get("id", "")
                 page = web_reader.open_novel_genre_browse(
                     self.window(), genre, site, url)
                 if page is not None:
@@ -3910,6 +3911,10 @@ class DetailsPage(GlassPage):
             if app_settings.get_hide_entry_names():
                 name = ""
             title = f"{head}. {name}" if name else f"Chapter {head}"
+            if chapter.get("plain"):
+                # A comic's own word, issue or episode: a number before it
+                # said it twice, and an issue of a volume's is its place.
+                title = str(chapter["label"] if name else chapter["plain"])
             if is_arabic(chapter):
                 title = f"{title}  · عربي"
             if wanted_number is not None:
@@ -5234,84 +5239,46 @@ class DetailsPage(GlassPage):
 
     # ---- saving and unsaving --------------------------------------
     def _sync_save_button(self):
-        """Put the one button into the face this entry calls for.
-
-        Saved entries get the destructive face, and it is deliberately
-        *not* #Accent: this is the largest button on the page and the
-        first thing a thumb lands on, and dressing "delete a tracked
-        title" in the same green as the page's primary action is how a
-        mis-tap loses somebody's progress. Nothing else about it moves -
-        same place, same height - so it still reads as the same control
-        having changed its mind."""
-        saved = bool(self.entry.get("id"))
-        hovering = bool(getattr(self, "_save_hover", False))
+        """Put the one button into the face this entry calls for: saved in
+        any list, his own ones included, or in none."""
+        in_main = bool(self.entry.get("id"))
+        saved = save_menu.is_listed(self.entry, in_main)
         toggle = getattr(self, "_notify_btn", None)
         if toggle is not None:
-            toggle.setVisible(saved)
+            # Only the Watch and Read lists' titles are scanned for news.
+            toggle.setVisible(in_main)
             toggle.set_on(notifications.title_enabled(self.entry))
-        # **A tick when it is saved, a plus when it is not, and the bin
-        # only under the pointer.** The owner, 4 September 2026: "in the
-        # ch/ep list pages in the save button make it shows
-        # correct-icon like the banner in the discover page if saved and
-        # + icon when not saved, and make in both ch/ep list page and
-        # the discover page banner when hover and it is saved make the
-        # correct-icon turns into bin icon".
-        #
-        # So the resting state says what *is* - saved, or not - and the
-        # destructive reading appears only when the pointer is on the
-        # thing that would do it. That also fixes a smaller wrong note:
-        # a bin sitting on the page permanently made "you have this"
-        # look like a warning.
-        self._save_btn.setText(
-            ("Remove From My List" if hovering else "Saved to My List")
-            if saved else "Save to My List")
+        # **A tick when it is saved, a plus when it is not** (the owner, 4
+        # September 2026). The tick used to turn into a red bin under the
+        # pointer, because the press removed the title. Since 1 January 2027
+        # the press opens the list menu and removes nothing by itself
+        # (windows/save_menu), so the button no longer warns that it will.
+        self._save_btn.setText("Saved to My List" if saved else "Save to My List")
         # A QIcon, not a glyph in the label: a QPushButton paints its
         # text in one font, and the app font has no U+E74D - the bin
         # would be a hollow box beside the words. widgets.glyph_icon
         # renders it in the Fluent font at the screen's own ratio.
-        if saved:
-            glyph = TRASH_GLYPH if hovering else CHECK_GLYPH
-            # The bin reads on the red ground, so it takes the same
-            # colour the words do - see the faces below.
-            self._save_btn.setIcon(glyph_icon(
-                glyph, theme.ON_DANGER if hovering else theme.TEXT_OVER_MEDIA))
-            self._save_btn.setIconSize(QSize(TRASH_ICON_SIZE, TRASH_ICON_SIZE))
-        else:
-            self._save_btn.setIcon(glyph_icon(PLUS_GLYPH, theme.ON_ACCENT))
-            self._save_btn.setIconSize(QSize(TRASH_ICON_SIZE, TRASH_ICON_SIZE))
-        # **And it goes red under the pointer.** The owner, 4 September
-        # 2026, with a picture of this button hovered: "make it goes red
-        # when hover like the discover banner". The banner has done
-        # exactly this since the day before (`.hero .act.danger`, which
-        # fills with --danger and darkens its text) while this one only
-        # swapped its words and its icon and kept the ordinary surface -
-        # so the two surfaces the same ask was made about disagreed.
-        #
-        # Only while hovered, and that is still the rule the note above
-        # states: a resting saved title says what *is*, and the
-        # destructive reading appears on the control that would do it.
-        #
+        self._save_btn.setIcon(glyph_icon(
+            CHECK_GLYPH if saved else PLUS_GLYPH,
+            theme.TEXT_OVER_MEDIA if saved else theme.ON_ACCENT))
+        self._save_btn.setIconSize(QSize(TRASH_ICON_SIZE, TRASH_ICON_SIZE))
         # **The faces are the Discover banner's, not #Accent/#Danger.**
         # The owner, 5 October 2026: "make the save to list button modern
         # like other buttons it seems old!". The redesign (1 October)
         # gave Continue and Download Netflix's Play and secondary, and
-        # the banner's Save the same three faces (app.css `.hero .act.go
-        # / .quiet / .danger`), while this button kept the old app-wide
-        # gradient ramp at RADIUS 12 - the one pre-redesign control left
-        # on the page. Unsaved is Play (white, black ink), saved is the
-        # grey secondary, and hovered-saved is the banner's flat red with
-        # its dark ink. A widget sheet rather than an objectName: it is
+        # the banner's Save the same faces (app.css `.hero .act.go /
+        # .quiet`), while this button kept the old app-wide gradient ramp
+        # at RADIUS 12. Unsaved is Play (white, black ink), saved is the
+        # grey secondary. A widget sheet rather than an objectName: it is
         # re-applied by setStyleSheet itself, no unpolish/polish needed.
-        if not saved:
-            fill, hover, ink = (theme.ACCENT_HOVER,
-                                theme.rgba(theme.ACCENT_HOVER, 200),
-                                theme.ON_ACCENT)
-        elif hovering:
-            fill, hover, ink = theme.DANGER, theme.DANGER, theme.ON_DANGER
-        else:
+        if saved:
             fill, hover, ink = (theme.SECONDARY_FILL,
                                 theme.SECONDARY_FILL_HOVER,
                                 theme.TEXT_OVER_MEDIA)
+        else:
+            fill, hover, ink = (theme.ACCENT_HOVER,
+                                theme.rgba(theme.ACCENT_HOVER, 200),
+                                theme.ON_ACCENT)
         self._save_btn.setStyleSheet(
             f"QPushButton {{ font-size: 11.5pt; font-weight: 600;"
             f" padding: 8px 24px; border: none; border-radius: 6px;"
@@ -5349,7 +5316,18 @@ class DetailsPage(GlassPage):
                 logs.exception("Could not refresh the bell")
 
     def _toggle_saved(self):
-        """The button's one handler: keep it, or stop keeping it."""
+        """The button's one handler: ask which list (windows/save_menu)."""
+        try:
+            save_menu.open_menu(self, self.entry, save_menu.at_widget(self._save_btn),
+                                bool(self.entry.get("id")), self._toggle_main_list,
+                                after=self._sync_save_button)
+        except Exception:
+            logs.exception("details page could not open the list menu")
+            show_toast(self, "Could Not Save That")
+        self._sync_save_button()
+
+    def _toggle_main_list(self):
+        """The menu's Watch List / Read List row."""
         if self.entry.get("id"):
             self._unsave_entry()
         else:
@@ -5794,15 +5772,6 @@ class DetailsPage(GlassPage):
     def eventFilter(self, obj, event):
         if obj is getattr(self, "_host", None) and event.type() == QEvent.Type.Resize:
             self.setGeometry(obj.rect())
-        # The Save/Remove button's own hover, so the tick can become a
-        # bin under the pointer - see _sync_save_button.
-        if obj is getattr(self, "_save_btn", None):
-            if event.type() == QEvent.Type.Enter:
-                self._save_hover = True
-                self._sync_save_button()
-            elif event.type() == QEvent.Type.Leave:
-                self._save_hover = False
-                self._sync_save_button()
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event):
@@ -6440,30 +6409,6 @@ def _note_change():
         pass
 
 
-def _started_in_history(entry) -> bool:
-    """Whether History says this title was played or read: a record with a
-    mark, a position or an open, for the same work - a record that names a
-    different IMDb id, or a film where this is a show (or the other way
-    round), is another work of the same name (server._find's rule, 2
-    October 2026). Never raises."""
-    try:
-        record = history.get(entry) or {}
-        if not record:
-            return False
-        mine, theirs = str(entry.get("imdb_id") or ""), str(record.get("imdb_id") or "")
-        if mine and theirs and mine != theirs:
-            return False
-        film = {"movie", "movies"}
-        a = str(entry.get("type") or "").strip().lower()
-        b = str(record.get("type") or "").strip().lower()
-        if a and b and ((a in film) != (b in film)):
-            return False
-        return bool(record.get("watched") or record.get("progress")
-                    or record.get("last_opened"))
-    except Exception:
-        return False
-
-
 def _seed_progress_from_history(entry, reading):
     """Copy History's position onto a fresh entry, when it has one and
     the entry does not. Never raises."""
@@ -6533,7 +6478,7 @@ def save_to_library(entry):
         # only when the player or a reader opens the title or an episode or
         # chapter is marked (history.touch / set_watched) - a details page
         # visit writes none.
-        started = _started_in_history(entry)
+        started = history.started(entry)
         entry["status"] = (("Reading" if reading else "Watching") if started
                            else ("Plan to Read" if reading else "Plan to Watch"))
         # **A film already watched is saved Completed** - the owner, the

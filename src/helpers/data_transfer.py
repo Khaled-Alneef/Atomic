@@ -39,7 +39,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from . import logs, storage
+from . import custom_lists, logs, storage
 
 WATCH_FILE = "series.json"
 READ_FILE = "tracker.json"
@@ -92,10 +92,14 @@ CATEGORIES = [
     Category("movies", "Movies", "Watch",
              split=(WATCH_FILE, _not("Anime", "Series"))),
     Category("manga", "Manga", "Read",
-             split=(READ_FILE, _not("Manhwa", "Manhua", "Novel"))),
+             split=(READ_FILE, _not("Manhwa", "Manhua", "Novel", "Comic"))),
     Category("manhwa", "Manhwa", "Read", split=(READ_FILE, _is("Manhwa"))),
     Category("manhua", "Manhua", "Read", split=(READ_FILE, _is("Manhua"))),
     Category("novels", "Novels", "Read", split=(READ_FILE, _is("Novel"))),
+    Category("comic", "Comics", "Read", split=(READ_FILE, _is("Comic"))),
+    Category("lists", "Custom Lists", "Library", files=("custom_lists.json",),
+             hint="The lists you made yourself on Saved's Custom tab."),
+    Category("comics", "Comics Sites", "Library", files=("comics.json",)),
     Category("games", "Games", "Library", files=("games.json",)),
     Category("apps", "Apps", "Library", files=("apps.json",)),
     Category("websites", "Websites", "Library", files=("websites.json",)),
@@ -444,7 +448,9 @@ def plan_import(export: ExportFile, keys, mode=REPLACE):
                 if current is None:
                     out[f] = export.data[f]
                     continue
-                merged = _merge_value(current, export.data[f])
+                merged = (custom_lists.merged(current, export.data[f])
+                          if f == custom_lists.FILE
+                          else _merge_value(current, export.data[f]))
                 if merged != current:
                     out[f] = merged
                 continue
@@ -466,6 +472,11 @@ def added_counts(export: ExportFile, keys):
             out[k] = len(_merge_list(current, incoming)) - len(current)
             continue
         files = export._files(cat)
+        if files == [custom_lists.FILE]:
+            # Merged title by title, so a count of lists would say "0 new"
+            # over a list that gained ten (custom_lists.merged).
+            out[k] = None
+            continue
         if len(files) == 1 and isinstance(export.data[files[0]], list):
             current = storage.load(files[0], [])
             current = current if isinstance(current, list) else []

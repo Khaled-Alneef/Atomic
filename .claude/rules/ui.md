@@ -1703,6 +1703,10 @@ needs:
   the pieces (`_corner_boxes`), and a piece is shown before it is placed, because a
   show puts it back on Qt's rounding. 0 of 48 at 1, 1.25, 1.3333, 1.5 and 1.75. Try
   any player window at 1.3333 (`QT_SCREEN_SCALE_FACTORS`).
+  **A hidden window can keep its old size in Windows until it is shown** (1 January
+  2027, the episode list ending above its own corner after full screen), so the cut is
+  made again on the shown window (`_SmoothCorners.refresh`): cut 40px of 901 at the
+  first open before, whole after, at 1, 1.25 and 1.3333.
 - **Look for his own run before a build**: he runs `app\Atomic.exe` himself, and
   build.py ends by deleting `app\`. On 29 December 2026 a build was stopped 30s
   into it while he was watching; it was built into another folder instead.
@@ -1791,3 +1795,14 @@ what cost time, so it is not paid again:
 - **A resumed torrent has no opening on disk**, only the header and the seat, so
   the pictures' mpv opens at the playhead; at 0:00 it answered "did not open" on
   the frozen build (Family Guy S09E05) where every local clip had worked.
+
+## Windows frames a popup of its own accord (1 January 2027)
+
+His picture: an alert with a rough edge. Windows 11 rounds, edges and shadows a popup itself,
+over the corners Qt painted, and **an offscreen render does not show it**.
+`theme.without_system_frame` turns it off; a translucent popup also needs
+`FramelessWindowHint`, or its corners are black.
+
+Every question that deletes, clears or removes passes `danger=True` to `widgets.confirm` and
+gets the outlined red button (his "Match them all"). `_SmoothButton` snaps its outline inward:
+to the nearest pixel, 24 of 96 positions at 125% lost a side; 0 of 96 now at 1 to 1.75.

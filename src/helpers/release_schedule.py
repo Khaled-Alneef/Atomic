@@ -136,7 +136,8 @@ def needs_refresh(entry: dict, force: bool = False) -> bool:
     # *manga* adaptation of the same name - "The Beginning After the End"
     # the novel would inherit the manga's schedule, the worst failure the
     # integrations rules name. No lookup, no line on the card.
-    if entry.get("type") == "Novel":
+    # Nor for a comic, whose name MangaDex would match to a manga of it.
+    if entry.get("type") in ("Novel", "Comic"):
         return False
     if force:
         return True

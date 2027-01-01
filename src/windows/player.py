@@ -2371,6 +2371,15 @@ class _SmoothCorners(QObject):
                 piece.hide()
             self._drawn = None
             return
+        # **Cut again now that it is on screen.** The owner, 1 January 2027:
+        # the episode list stopped short of its own bottom corner. A hidden
+        # native child can keep its old size in Windows until it is shown,
+        # and both earlier cuts (_round_overlay, _reveal_veiled) run while it
+        # is hidden - so the list was cut for the old height and its corners
+        # then placed on the new one. Measured at 100, 125 and 133%: region
+        # 40px on a 901px window at the first open, 0 wrong with this. Costs
+        # nothing when the size has not moved (cut's own key).
+        self.cut()
         dpr = float(owner.devicePixelRatioF() or 1.0)
         geometry = owner.geometry()
         key = (geometry.getRect(), radius, tuple(sorted(self.square)),

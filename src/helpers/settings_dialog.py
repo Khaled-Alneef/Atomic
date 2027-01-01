@@ -147,9 +147,11 @@ CLEAR_CATEGORIES = [
     ("Saved Series", "series.json", lambda e: e.get("type") == "Series"),
     ("Saved Movies", "series.json", lambda e: e.get("type") == "Movie"),
     ("Saved Reading", "tracker.json", None),
+    ("Saved Custom Lists", "custom_lists.json", None),
     ("Saved Games", "games.json", None),
     ("Saved Apps", "apps.json", None),
     ("Saved Websites", "websites.json", None),
+    ("Saved Comics Sites", "comics.json", None),
     # Not entries, but the three other things this app accumulates and
     # that someone clearing data plainly means to include.
     ("Watch & Read History", "history.json", None),
@@ -1861,7 +1863,8 @@ class SettingsDialog(QDialog):
             return
         names = ", ".join(name for name, _file, _predicate in checked)
         if not confirm(self, "Clear Data",
-                       f"Clear all {names} entries? This cannot be undone."):
+                       f"Clear all {names} entries? This cannot be undone.",
+                       danger=True):
             return
 
         # The three watch kinds share series.json - load/save it once for

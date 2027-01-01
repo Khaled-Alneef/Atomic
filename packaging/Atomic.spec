@@ -150,6 +150,7 @@ a = Analysis(
            (os.path.join(ICONS_DIR, "anime.svg"), 'assets/icons'),
            (os.path.join(ICONS_DIR, "apps.svg"), 'assets/icons'),
            (os.path.join(ICONS_DIR, "calendar.svg"), 'assets/icons'),
+           (os.path.join(ICONS_DIR, "comics.svg"), 'assets/icons'),
            (os.path.join(ICONS_DIR, "discover.svg"), 'assets/icons'),
            (os.path.join(ICONS_DIR, "games.svg"), 'assets/icons'),
            (os.path.join(ICONS_DIR, "history.svg"), 'assets/icons'),

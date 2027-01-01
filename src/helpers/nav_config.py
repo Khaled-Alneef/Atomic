@@ -96,6 +96,10 @@ NAV_GROUPS = [
         # named Novels". In the reading block, after the three it reads
         # beside; the page is the Read page's `novels` route.
         ("Novels", "manga:cat_novels"),
+        # The owner, 1 January 2027: "add a new page called Comics, add the
+        # page to the bar". A page of its own, not a section of Read: it
+        # holds links to comics sites (helpers/comic_sites).
+        ("Comics", "comics"),
     ],
     [
         ("Games", "games"),
