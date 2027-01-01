@@ -1795,3 +1795,14 @@ what cost time, so it is not paid again:
 - **A resumed torrent has no opening on disk**, only the header and the seat, so
   the pictures' mpv opens at the playhead; at 0:00 it answered "did not open" on
   the frozen build (Family Guy S09E05) where every local clip had worked.
+
+## Windows frames a popup of its own accord (1 January 2027)
+
+His picture: an alert with a rough edge. Windows 11 rounds, edges and shadows a popup itself,
+over the corners Qt painted, and **an offscreen render does not show it**.
+`theme.without_system_frame` turns it off; a translucent popup also needs
+`FramelessWindowHint`, or its corners are black.
+
+Every question that deletes, clears or removes passes `danger=True` to `widgets.confirm` and
+gets the outlined red button (his "Match them all"). `_SmoothButton` snaps its outline inward:
+to the nearest pixel, 24 of 96 positions at 125% lost a side; 0 of 96 now at 1 to 1.75.

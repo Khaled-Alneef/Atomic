@@ -30,6 +30,21 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.59": [
+        "A new Comics page with over 100 comics to read inside Atomic: Marvel "
+        "and DC series from WEBTOON, and 1940s-50s classics from the Internet "
+        "Archive. Its Sites tab links to more, in English and Arabic.",
+        "Your own lists: Saved has a new Custom tab where you can make as many "
+        "lists as you like and mix things to watch and read. Every Save button "
+        "asks which list to use.",
+        "A custom list can have its own row on Home. Choose what it shows with "
+        "Show on Home.",
+        "Deleting a list asks first, and every delete, clear and remove "
+        "question has the same red outlined button.",
+        "Alerts have smooth corners with no grey frame.",
+        "The player's episode list is no longer cut off above its bottom "
+        "corner after full screen.",
+    ],
     "3.58": [
         "Skip Intro no longer comes up over the story when its time belongs to "
         "another version of the episode, such as a longer Director's Cut.",

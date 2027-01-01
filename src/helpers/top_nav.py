@@ -57,6 +57,7 @@ ROUTE_ICONS = {
     "manga:cat_manhwa": theme.rail_icon("manhwa"),
     "manga:cat_manhua": theme.rail_icon("manhua"),
     "manga:cat_novels": theme.rail_icon("novels"),
+    "comics": theme.rail_icon("comics"),
     "games": theme.rail_icon("games"),
     "apps": theme.rail_icon("apps"),
     "websites": theme.rail_icon("websites"),

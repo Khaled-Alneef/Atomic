@@ -40,7 +40,7 @@ HISTORY_FILE = "history.json"
 
 # The reading types, repeated rather than imported: windows.tracker
 # imports this module, so importing it back would be a cycle.
-MANGA_TYPES = ("Manga", "Manhwa", "Manhua", "Novel")
+MANGA_TYPES = ("Manga", "Manhwa", "Manhua", "Novel", "Comic")
 
 # How many titles the file keeps. Bounded because nothing here ever gets
 # deleted by hand and a details page reads the whole file; 500 titles is
@@ -140,6 +140,30 @@ def get(entry) -> dict:
             return dict(_find(_load(), title_key(entry)) or {})
     except Exception:
         return {}
+
+
+def started(entry) -> bool:
+    """Whether History says this title was played or read: a record with a
+    mark, a position or an open, for the same work - a record that names a
+    different IMDb id, or a film where this is a show (or the other way
+    round), is another work of the same name (server._find's rule, 2
+    October 2026). Never raises."""
+    try:
+        record = get(entry) or {}
+        if not record:
+            return False
+        mine, theirs = str(entry.get("imdb_id") or ""), str(record.get("imdb_id") or "")
+        if mine and theirs and mine != theirs:
+            return False
+        film = {"movie", "movies"}
+        a = str(entry.get("type") or "").strip().lower()
+        b = str(record.get("type") or "").strip().lower()
+        if a and b and ((a in film) != (b in film)):
+            return False
+        return bool(record.get("watched") or record.get("progress")
+                    or record.get("last_opened"))
+    except Exception:
+        return False
 
 
 def touch(entry, *, progress=None) -> dict:

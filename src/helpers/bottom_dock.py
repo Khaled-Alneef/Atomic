@@ -98,6 +98,7 @@ ROUTE_PROFILES = {
     "series:cat_anime": "anime",
     "manga:cat_manga": "manga", "manga:cat_manhwa": "manhwa",
     "manga:cat_manhua": "manhua", "manga:cat_novels": "novels",
+    "comics": "comics",
     "games": "games", "apps": "apps", "websites": "websites",
 }
 SECTIONS = (("saved", "Saved"), ("schedule", "Schedule"), ("history", "History"))

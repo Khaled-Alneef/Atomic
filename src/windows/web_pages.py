@@ -941,6 +941,9 @@ class _WebPage(GlassPage):
         if body.get("action") == "list":
             self._list_action(body)
             return
+        if body.get("action") == "customlist":
+            self._custom_list_action(body)
+            return
         if body.get("action") != "open":
             return
         kind = str(body.get("kind") or "title")
@@ -961,8 +964,9 @@ class _WebPage(GlassPage):
             if entry is not None:
                 self._run(lambda: _launch_game(entry))
             return
-        if kind in ("app", "site"):
-            name = "apps.json" if kind == "app" else "websites.json"
+        if kind in ("app", "site", "comicsite"):
+            name = {"app": "apps.json", "comicsite": "comics.json"}.get(
+                kind, "websites.json")
             entry = _find_in(name, entry_id, title)
             if entry is not None:
                 self._run(lambda: _open_links(self, entry))
@@ -1002,59 +1006,136 @@ class _WebPage(GlassPage):
         overlay_opened(page)
 
     def _list_action(self, body):
-        """Save the banner's title to the library, or take it out.
+        """A page's Save button: Discover's banner, or a collection's page.
 
-        The owner, 3 September 2026: *"in the discovery page, instead of
-        the continue btn in the banner make it 'Save to My List' or
-        'Remove from My List'"*.
+        **It asks which list now** - the owner, 1 January 2027: "all save
+        buttons in the app when pressed should show 2 options". The menu and
+        his own lists are windows/save_menu, which the details page opens
+        too; what is here is this page's half, the Watch or Read list.
 
-        **The details page's own save, not a write of our own.** A saved
-        entry is not just a row: it belongs in series.json or
-        tracker.json depending on its medium, and it needs an id, a
-        status and two timestamps before anything else in the app counts
-        it as saved. All five were inside DetailsPage._save_entry, bound
-        to a page with a button to re-face; they are now
-        details.save_to_library / remove_from_library at module scope
-        and *that page calls them too*, so there is one implementation
-        rather than a copy here that would drift.
+        **Through details.save_to_library / remove_from_library, not a write
+        of our own** (3 September 2026): a saved entry is not just a row. It
+        belongs in series.json or tracker.json depending on its medium, and
+        needs an id, a status and two stamps before the rest of the app
+        counts it as saved.
 
-        The saved row carries the banner's own `cover_url`, which is
-        what the cards then draw. It does not carry a `cover_path`: the
-        details page queues a download for that off its own signals, and
-        a save with no page open has nowhere for the answer to land -
-        the tracker's own cover backfill picks it up on its next visit.
+        The button re-faces itself: every write bumps helpers.changes, the
+        page is told, and app.js asks /api/listed (refreshListButtons).
         """
+        entry = self._body_entry(body)
+        if not entry["title"]:
+            return
+        try:
+            from windows import save_menu
+            held, toggle = self._main_list(entry)
+            save_menu.open_menu(self, entry, save_menu.at_page(self, body),
+                                held, toggle)
+        except Exception:
+            logs.exception("Saving a title from a page failed")
+
+    @staticmethod
+    def _body_entry(body):
+        """What a page said about a title, as an entry with no id. Only a
+        real picture address is kept: the page's own is a token of this
+        run's server."""
+        poster = str(body.get("poster") or "")
         entry = {"title": str(body.get("title") or "").strip(),
                  "type": str(body.get("type") or "Series"),
                  "url": str(body.get("url") or ""),
                  "imdb_id": str(body.get("imdb") or ""),
-                 "cover_url": str(body.get("poster") or "")}
-        if not entry["title"]:
-            return
-        try:
-            from helpers.widgets import show_toast
-            from windows import details
-            want = bool(body.get("save"))
-            found = _find("", entry["title"], entry["type"], entry["imdb_id"])
-            if want:
-                if found is not None and found.get("id"):
-                    show_toast(self.window(), "Already In Your List")
-                    return
-                if not details.save_to_library(entry):
-                    show_toast(self.window(), "Could Not Save")
-                    return
-                show_toast(self.window(), "Saved To Your List")
+                 "cover_url": poster if poster.startswith("http") else ""}
+        if body.get("coll"):
+            entry.update(type="Collection", collection=str(body["coll"]))
+        return entry
+
+    def _main_list(self, entry):
+        """(is it in the Watch or Read list, what toggles that) for a title
+        or a collection."""
+        from helpers import custom_lists
+        from helpers import film_collections as fc
+        from helpers.widgets import show_toast
+        from windows import details
+        name = custom_lists.side(entry) == "watch" and "Watch List" or "Read List"
+        title = entry["title"]
+        cid = entry.get("collection")
+        if cid:
+            def toggle_collection():
+                if cid in fc.saved():
+                    self._unsave_collection(cid)
+                elif fc.set_saved(cid, True):
+                    show_toast(self.window(), f"'{title}' Added to {name}")
+                else:
+                    show_toast(self.window(), "Could Not Save That")
+            return cid in fc.saved(), toggle_collection
+        found = web_server._library_match(entry)
+
+        def toggle_title():
+            if found is not None:
+                self._remove_saved(found, redraw=False)
+            elif details.save_to_library(dict(entry)):
+                show_toast(self.window(), f"'{title}' Added to {name}")
             else:
-                if found is None or not found.get("id"):
-                    show_toast(self.window(), "Not In Your List")
-                    return
-                _file, _at, removed = details.remove_from_library(found)
-                if removed is None:
-                    show_toast(self.window(), "Could Not Remove")
-                    return
-                show_toast(self.window(), "Removed From Your List")
+                show_toast(self.window(), "Could Not Save That")
+        return found is not None, toggle_title
+
+    def _custom_menu(self, body):
+        """Right-click on a row of Saved's Custom tab: every list with a tick
+        by those holding it, and Remove for the list on screen."""
+        try:
+            from windows import save_menu
+            entry = self._body_entry(body)
+            held, toggle = self._main_list(entry)
+            save_menu.open_menu(self, entry, save_menu.at_page(self, body),
+                                held, toggle, remove_from=str(body.get("list") or ""))
         except Exception:
-            logs.exception("Saving a banner title to the list failed")
+            logs.exception("Could not open a custom list row's menu")
+
+    def _custom_list_action(self, body):
+        """New List, Rename and Delete on Saved's Custom tab. Deleting asks
+        first and still offers the undo - the owner, 1 January 2027: "the
+        Delete List button needs confirmation when clicked not directly
+        deletes the list!"."""
+        from helpers import custom_lists
+        from helpers.widgets import confirm, show_toast, show_undo_toast
+        from windows import save_menu
+        want, list_id = str(body.get("do") or ""), str(body.get("id") or "")
+        row = custom_lists.get(list_id)
+        try:
+            if want == "new":
+                name = save_menu.ask_name(self, "New List")
+                made = custom_lists.create(name) if name else ""
+                if made:
+                    # Ahead of the redraw the write causes, which then opens
+                    # on the new list.
+                    self.view.tell({"savedsub": made})
+            elif want == "rename" and row is not None:
+                name = save_menu.ask_name(self, "Rename List", row["name"], list_id)
+                if name:
+                    custom_lists.rename(list_id, name)
+            elif want == "delete" and row is not None:
+                held = len(row["items"])
+                inside = ("It is empty." if not held else
+                          f"The {held} title{'s' if held != 1 else ''} in it stay "
+                          "wherever else you saved them.")
+                if not confirm(self.window(), "Delete List",
+                               f"Delete the list '{row['name']}'? {inside}",
+                               yes_text="Delete", no_text="Cancel",
+                               danger=True, default_no=True):
+                    return
+                gone = custom_lists.delete(list_id)
+                if gone is None:
+                    return
+
+                def undo(place=gone[0], record=gone[1]):
+                    if custom_lists.restore(place, record):
+                        return f"Restored '{record['name']}'"
+                    return "Could Not Restore That"
+
+                show_undo_toast(self, f"Deleted the List '{row['name']}' - Click to Undo",
+                                undo)
+        except Exception:
+            logs.exception(f"custom lists: {want} failed")
+            show_toast(self.window(), "Could Not Change That List")
 
     def _history_action(self, body):
         """Clear History, or forget one title, asked from the page.
@@ -1105,7 +1186,9 @@ class _WebPage(GlassPage):
         """
         want = str(body.get("do") or "")
         if want == "menu":
-            if body.get("coll"):
+            if body.get("list"):
+                self._custom_menu(body)
+            elif body.get("coll"):
                 self._collection_menu(body)
             else:
                 self._saved_menu(body)
@@ -1114,6 +1197,9 @@ class _WebPage(GlassPage):
             return
         ids = {str(i) for i in (body.get("ids") or []) if i}
         if not ids:
+            return
+        if str(body.get("tab") or "") == "custom":
+            self._custom_take_out(str(body.get("sub") or ""), ids)
             return
         name = ("tracker.json" if str(body.get("tab") or "") == "read"
                 else "series.json")
@@ -1148,6 +1234,22 @@ class _WebPage(GlassPage):
             self.reload()
         except Exception:
             logs.exception("Could not remove the picked saved entries")
+
+    def _custom_take_out(self, list_id, ids):
+        """Select mode on the Custom tab. No question, unlike the library's:
+        no progress goes with these rows, and the undo puts them all back."""
+        from helpers import custom_lists
+        from windows import save_menu
+        try:
+            gone = custom_lists.remove_items(list_id, ids)
+            if gone:
+                what = (f"'{gone[0][1].get('title')}'" if len(gone) == 1
+                        else f"{len(gone)} Titles")
+                name = (custom_lists.get(list_id) or {}).get("name") or "the List"
+                save_menu.offer_back(self, list_id, gone, f"Removed {what} From {name}")
+            self.reload()
+        except Exception:
+            logs.exception("Could not take titles out of a custom list")
 
     def _saved_menu(self, body):
         """Right-click on a saved card: move it to another status.
@@ -1248,7 +1350,7 @@ class _WebPage(GlassPage):
             from PyQt6.QtCore import QPoint
             from PyQt6.QtWidgets import QMenu, QWidgetAction
             from helpers import film_collections as fc
-            from helpers.widgets import show_toast, show_undo_toast
+            from helpers.widgets import show_toast
             if cid not in fc.saved():
                 return
             row = fc.get(cid) or {}
@@ -1282,23 +1384,29 @@ class _WebPage(GlassPage):
                     show_toast(self.window(), f"Moved to {picked}")
                     self.reload()
                 return
-            place = fc.unsave(cid)
-            if place is None:
-                show_toast(self.window(), "Could Not Remove That")
-                return
-            name = fc.short_name((fc.get(cid) or {}).get("name")) or "that"
-
-            def undo(where=place, key=cid, title=name):
-                if not fc.resave(key, *where):
-                    return "Could Not Restore That"
-                return f"Restored '{title}'"
-
-            show_undo_toast(self, f"Removed '{name}' From Saved - Click to Undo", undo)
+            self._unsave_collection(cid)
             self.reload()
         except Exception:
             logs.exception("Could not remove a saved collection from its menu")
 
-    def _remove_saved(self, found):
+    def _unsave_collection(self, cid):
+        """A collection off his list, with the undo offer a title gets."""
+        from helpers import film_collections as fc
+        from helpers.widgets import show_toast, show_undo_toast
+        place = fc.unsave(cid)
+        if place is None:
+            show_toast(self.window(), "Could Not Remove That")
+            return
+        name = fc.short_name((fc.get(cid) or {}).get("name")) or "that"
+
+        def undo():
+            if not fc.resave(cid, *place):
+                return "Could Not Restore That"
+            return f"Restored '{name}'"
+
+        show_undo_toast(self, f"Removed '{name}' From Saved - Click to Undo", undo)
+
+    def _remove_saved(self, found, redraw=True):
         """The menu's Remove: one saved title out of the library, with the
         details page's own undo offer rather than a question - one row, put
         back where it was by a click on the toast."""
@@ -1327,7 +1435,10 @@ class _WebPage(GlassPage):
                 return f"Restored '{record.get('title') or 'that'}'"
 
             show_undo_toast(self, f"Removed '{title}' From Saved - Click to Undo", undo)
-            self.reload()
+            # Not under a Save button: a catalogue or a banner keeps its
+            # place, and changes.bump moves its marks.
+            if redraw:
+                self.reload()
         except Exception:
             logs.exception("Could not remove a saved entry from its menu")
 
@@ -1562,7 +1673,7 @@ def _covered(page) -> bool:
                 return True
     return False
 
-READING_MEDIA = ("manga", "manhwa", "manhua", "other", "novel")
+READING_MEDIA = ("manga", "manhwa", "manhua", "other", "novel", "comic")
 
 
 def _place_index(backend, entry_id, items):
@@ -1962,9 +2073,10 @@ class _WebShelfPage(_WebPage):
         # base, not the three pages.
         from windows.apps import AppsPage
         from windows.games import GamesPage
+        from windows.comics import ComicsPage
         from windows.websites import WebsitesPage
         builders = {"games": GamesPage, "apps": AppsPage,
-                    "websites": WebsitesPage}
+                    "websites": WebsitesPage, "comicsites": ComicsPage}
         builder = builders.get(self.SHELF)
         if builder is None:
             return None
@@ -2108,7 +2220,7 @@ class _WebShelfPage(_WebPage):
 
 
 _SHELF_FILES = {"games": "games.json", "apps": "apps.json",
-                "websites": "websites.json"}
+                "websites": "websites.json", "comicsites": "comics.json"}
 
 
 def _rows_for(shelf):
@@ -2140,6 +2252,16 @@ class WebSitesPage(_WebShelfPage):
     SHELF = "websites"
     _WATCHED_FILES = ("websites.json",)
     _WATCH_DATA_ROUTES = ("websites",)
+
+
+class WebComicsPage(_WebShelfPage):
+    """The comics to read (helpers/comic_sources), and on its second tab the
+    shelf of links to comics sites (helpers/comic_sites)."""
+
+    ROUTE = "comics"
+    SHELF = "comicsites"
+    _WATCHED_FILES = ("comics.json",)
+    _WATCH_DATA_ROUTES = ("comicsites",)
 
 
 class WebDownloadsPage(_WebPage):
@@ -2177,7 +2299,7 @@ class WebDownloadsPage(_WebPage):
                 from helpers.widgets import confirm
                 if confirm(self.window(), "Cancel All Downloads",
                            "Stop every download that is queued, running or "
-                           "paused? Finished ones are kept."):
+                           "paused? Finished ones are kept.", danger=True):
                     queue.cancel_all()
             elif what == "clear":
                 queue.clear_finished()

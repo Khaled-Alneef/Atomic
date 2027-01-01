@@ -604,7 +604,7 @@ class GamesPage(GridSelection, GlassPage):
 
     def _remove(self, game):
         if not confirm(self, "Remove Game",
-                       f"Remove '{game['name']}' from the list?"):
+                       f"Remove '{game['name']}' from the list?", danger=True):
             return
 
         # Copied whole before the removal - _mutate re-reads the file into

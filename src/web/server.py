@@ -69,6 +69,8 @@ DISCOVER_SECTIONS = (
     # Novels!". Not a discover_cache.json section: _discover lays the
     # Novels page's own cache (novel_sites.CACHE_FILE) in under this key.
     ("novels", "Novels"),
+    # The Comics page's own cache, the same way (comic_sources.CACHE_FILE).
+    ("comics", "Comics"),
 )
 
 # How many titles a Discover row holds - Netflix's Top 10 (see _discover).
@@ -654,7 +656,8 @@ def _row(entry, kind="title", resume=False):
         # A cover the site named small - the card asks for a better one
         # rather than this page waiting on it. See _thin_cover.
         "thin": _thin_cover(entry),
-        "cover": backend.cover_url(entry),
+        "cover": backend.cover_url(
+            entry, "comics.json" if kind == "comicsite" else None),
         # **The picture's real address, beside the proxied one.** The
         # owner, 3 September 2026: "when I press on a card on the genre
         # and cast pages, it shows me the ep list correctly but the bg
@@ -1093,7 +1096,7 @@ def _card_cover(title, page_url, thin=False, imdb_id="", kind=""):
     # adaptation's cover - a different work's picture on the card. A
     # novel's cover is its own site's; when that fails the card stays
     # blank, which is the honest answer.
-    if kind == "novel":
+    if kind in ("novel", "comic"):
         _CARD_COVERS[key] = ""
         return {"cover": ""}
     if kind and kind not in READING_KINDS:
@@ -1486,6 +1489,13 @@ def _saved_titles(side=""):
             title = str(entry.get("title") or "").strip().lower()
             if title:
                 found.add(title)
+    # His own lists count as saved too (helpers/custom_lists).
+    try:
+        from helpers import custom_lists
+        for one_side in ([side] if side in ("watch", "read") else ("watch", "read")):
+            found |= custom_lists.titles(one_side)
+    except Exception:
+        logs.exception("the custom lists could not be read for the saved marks")
     return found
 
 
@@ -1601,6 +1611,9 @@ def _site_label(entry) -> str:
         if str(entry.get("type") or "") == "Novel":
             from helpers import novel_sites
             return novel_sites.site_name(entry)
+        if str(entry.get("type") or "") == "Comic":
+            from helpers import comic_sources
+            return comic_sources.site_name(entry)
         from helpers import manga_sites
         site = manga_sites.get_site(str(entry.get("site_id") or ""))
         if site is None:
@@ -1900,6 +1913,7 @@ def _home():
          "rows": [_row(e, resume=True) for e in watching]},
         {"title": "Reading",
          "rows": [_row(e, resume=True) for e in reading]},
+        *_custom_home_sections(hidden),
         {"title": "Games", "key": "games",
          "rows": [_row(e, "game") for e in _recent_first("games.json",
                                                          "last_played")]},
@@ -1921,7 +1935,7 @@ def _home():
 _HOME_KEYS = {"movie": "series:cat_movies", "series": "series:cat_series",
               "anime": "series:cat_anime", "manga": "manga:cat_manga",
               "manhwa": "manga:cat_manhwa", "manhua": "manga:cat_manhua",
-              "novel": "manga:cat_novels"}
+              "novel": "manga:cat_novels", "comic": "comics"}
 
 
 def _home_key(entry) -> str:
@@ -1937,7 +1951,7 @@ _DISCOVER_KEYS = {"anime": "series:cat_anime", "series": "series:cat_series",
                   "medium:Manga": "manga:cat_manga",
                   "medium:Manhwa": "manga:cat_manhwa",
                   "medium:Manhua": "manga:cat_manhua",
-                  "novels": "manga:cat_novels"}
+                  "novels": "manga:cat_novels", "comics": "comics"}
 
 
 def _hidden_on_discover() -> set:
@@ -2145,7 +2159,7 @@ def _refresh_reading_genres(entries):
             continue
         title = str(entry.get("title") or "").strip()
         if (not title or title in _GENRES_ASKED or entry.get("genres")
-                or str(entry.get("type") or "").strip().lower() == "novel"):
+                or str(entry.get("type") or "").strip().lower() in ("novel", "comic")):
             continue
         _GENRES_ASKED.add(title)
         if discover.cached_genres(title):
@@ -2343,6 +2357,13 @@ def _discover():
             cached = dict(cached, novels=block)
     except Exception:
         pass
+    try:
+        from helpers import comic_sources
+        block = storage.load(comic_sources.CACHE_FILE, {})
+        if isinstance(block, dict) and block.get("rows"):
+            cached = dict(cached, comics=block)
+    except Exception:
+        pass
 
     sections, total, newest, banner = [], 0, 0.0, None
     pools = {}
@@ -2435,6 +2456,9 @@ def _discover():
                       # own size as the cover. A discover row has no
                       # separate wide art to use.
                       "backdrop": picture, "cover": picture,
+                      # The picture's own address, for a save: `cover` is
+                      # this server's token and means nothing on disk.
+                      "art": _remote_art(first),
                       "logo": "",
                       # **The same four lines Home's banner draws.** The
                       # owner, 2 September 2026: "make the discover page
@@ -2460,9 +2484,7 @@ def _discover():
                       # re-read from the file rather than remembered,
                       # so a title saved from the details page shows as
                       # saved the next time the banner draws it.
-                      "list": str(first.get("title") or "").strip().lower()
-                              in _saved_titles(
-                                  _row_side(first.get("type"))),
+                      "list": _listed(first),
                       "id": ""}
 
     # **No cast row.** The owner, 10 October 2026: "remove the cast row
@@ -2698,6 +2720,13 @@ def _search(text, more=False):
         except Exception:
             return []
 
+    def comics():
+        try:
+            from helpers import comic_sources
+            return comic_sources.search_all(text) or []
+        except Exception:
+            return []
+
     # **Cast is asked with the rest, not after them.** One more worker
     # rather than a fifth round trip: people.search is a single TMDB
     # call (0.2-0.4s measured) and running it after the others would add
@@ -2732,7 +2761,7 @@ def _search(text, more=False):
     # The pool is not waited on: a straggler finishes into a result
     # nobody reads, on a daemon-less worker that ends with it. Shutting
     # down with wait=True here would put the whole 18s back.
-    job = _search_job(text, video, reading, faces, novels)
+    job = _search_job(text, video, reading, faces, novels, comics)
     # **The first answer waits SEARCH_FIRST_WAIT_S, not for the slowest
     # source.** Measured 7 September 2026 on "kingdom": every source but
     # three had answered inside 1.1s, and the route took 5.9s because it
@@ -2816,7 +2845,7 @@ def _search(text, more=False):
             continue
         total += len(rows)
         shaped = [_row(e) for e in rows]
-        if name == "Novels" or name in SEARCH_MEDIA:
+        if name in ("Novels", "Comics") or name in SEARCH_MEDIA:
             # The site under each title, never the chapter - _site_card.
             shaped = [_site_card(row, e) for row, e in zip(shaped, rows)]
         sections.append({"title": f"{name}  ({len(rows)})",
@@ -2860,7 +2889,7 @@ SEARCH_MEDIA = ("Manga", "Manhwa", "Manhua", "Other Readings")
 # Series, Anime, Manga, Manhwa, Manhua, Novels). Other Readings has no
 # Discover row and stays after Novels; Cast is appended after all of these.
 SEARCH_SECTIONS = ("Collections", "Movies", "Series", "Anime", "Manga", "Manhwa",
-                   "Manhua", "Novels", "Other Readings")
+                   "Manhua", "Novels", "Comics", "Other Readings")
 # All sites' answers before they are split, and one row's worth after.
 SEARCH_READING_ROWS = 60
 SEARCH_MEDIUM_ROWS = 30
@@ -2907,7 +2936,7 @@ def _with_medium(rows):
     return rows
 
 
-def _search_job(text, video, reading, faces, novels):
+def _search_job(text, video, reading, faces, novels, comics):
     from concurrent.futures import ThreadPoolExecutor
     now = time.monotonic()
     with _SEARCH_LOCK:
@@ -2917,13 +2946,14 @@ def _search_job(text, video, reading, faces, novels):
         job = _SEARCH_JOBS.get(text)
         if job is not None:
             return job
-        pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="search")
+        pool = ThreadPoolExecutor(max_workers=7, thread_name_prefix="search")
         job = {"at": now,
                "jobs": {"Anime": pool.submit(video, "anime"),
                         "Series": pool.submit(video, "series"),
                         "Movies": pool.submit(video, "movie"),
                         "Reading": pool.submit(reading),
                         "Novels": pool.submit(novels),
+                        "Comics": pool.submit(comics),
                         "Cast": pool.submit(faces)}}
         pool.shutdown(wait=False)
         _SEARCH_JOBS[text] = job
@@ -2942,6 +2972,7 @@ SECTIONS = {
     "manhwa": ("tracker.json", ("Manhwa",)),
     "manhua": ("tracker.json", ("Manhua",)),
     "novels": ("tracker.json", ("Novel",)),
+    "comics": ("tracker.json", ("Comic",)),
 }
 
 # Which discover-cache section holds each medium's catalogue. The cache
@@ -2983,7 +3014,7 @@ def _kind_fit(rows, key):
 
 MEDIUM_TITLE = {"movies": "Movies", "series": "Series", "anime": "Anime",
                 "manga": "Manga", "manhwa": "Manhwa", "manhua": "Manhua",
-                "novels": "Novels"}
+                "novels": "Novels", "comics": "Comics"}
 
 
 def _category_note(route):
@@ -3052,6 +3083,8 @@ def _medium(route):
     """
     if route == "novels":
         return _novels_page()
+    if route == "comics":
+        return _comics_page()
     rows = _cached_browse(BROWSE_CACHE.get(route, ""))
     saved = _saved_sides()
     side = _row_side(MEDIUM_TITLE.get(route, route))
@@ -3238,7 +3271,7 @@ def _collection_page(cid):
     poster, _real = _tmdb_art(row.get("poster"))
     ground, _real = _tmdb_art(row.get("backdrop"), fc.BACKDROP)
     return {"kind": "collection", "id": str(row["id"]),
-            "saved": str(row["id"]) in fc.saved(),
+            "saved": _listed({"collection": str(row["id"])}),
             "title": str(row.get("name") or ""), "poster": poster,
             "backdrop": ground, "meta": "  ·  ".join(b for b in bits if b),
             "cta": cta, "next": nxt, "films": films}
@@ -3308,6 +3341,12 @@ def _more_like(title, kind, imdb, url, entry_id=""):
             tabs = [{"key": "like", "label": "More Like This",
                      "rows": [_novel_row(e, saved) for e in like]},
                     {"key": "also", "label": "Popular Novels",
+                     "rows": [_novel_row(e, saved) for e in popular]}]
+        elif related.is_comic(entry):
+            like, popular = related.comics_like(entry)
+            tabs = [{"key": "like", "label": "More Like This",
+                     "rows": [_novel_row(e, saved) for e in like]},
+                    {"key": "also", "label": "Popular Comics",
                      "rows": [_novel_row(e, saved) for e in popular]}]
         elif related.is_reading(entry):
             like = related.similar_reading(entry)
@@ -3397,6 +3436,12 @@ def _novel_genre(site, url, name):
     10 October 2026: "make the genres clickable like other watch and
     read!"). The genre is the site's own word, so the page is that site's
     list; `browse` carries site and address so scrolling pages it."""
+    from helpers import comic_sources
+    if site in comic_sources._BY_ID:
+        rows, saved = comic_sources.in_genre(name), _saved_sides()
+        return {"kind": "grid", "hero": None, "title": str(name or ""),
+                "note": f"{len(rows)} comics", "browse": "comics", "skip": 1,
+                "back": True, "rows": [_novel_row(e, saved) for e in rows]}
     try:
         from helpers import novel_sites
         rows = novel_sites.genre_page(site, url, 1)
@@ -3420,6 +3465,40 @@ def _novels_live(page):
     return [_novel_row(e, saved) for e in rows], ""
 
 
+# ---- the Comics page -----------------------------------------------------
+#
+# The owner, 1 January 2027: "the comics, take them from other sources and
+# make them directly readable like the mangas and manhwas". The Novels page's
+# shape over helpers/comic_sources, whose catalogue is one page. The links the
+# page was first made of are its second tab: a subscription's comics can only
+# be opened on the site that sells them.
+COMIC_TABS = [{"key": "comics", "label": "Comics"},
+              {"key": "comicsites", "label": "Sites"}]
+
+
+def _comics_page():
+    try:
+        from helpers import comic_sources
+        rows = comic_sources.cached_rows()
+    except Exception:
+        logs.exception("comics: the catalogue could not be read")
+        rows = []
+    saved = _saved_sides()
+    return {"kind": "grid", "hero": None, "browse": "comics",
+            "movietabs": COMIC_TABS, "movietab": "comics",
+            # None, as on the Novels page: the filter's ticks come off the
+            # rows, and the whole catalogue is on the page.
+            "genrechoices": None, "genrereading": 1, "genrekind": "all",
+            "title": "Comics", "note": "", "skip": 1,
+            "rows": [_novel_row(e, saved) for e in rows]}
+
+
+def _comics_live():
+    from helpers import comic_sources
+    saved = _saved_sides()
+    return [_novel_row(e, saved) for e in comic_sources.browse()]
+
+
 def _browse(route):
     """A live catalogue for one medium - a site sweep, so its own route.
 
@@ -3437,6 +3516,8 @@ def _browse(route):
     if route == "novels":
         rows, error = _novels_live(1)
         return {"rows": rows, "error": error} if error else {"rows": rows}
+    if route == "comics":
+        return {"rows": _comics_live()}
     kind = BROWSE_CACHE.get(route, "")
     if not kind:
         return {"rows": []}
@@ -3479,6 +3560,13 @@ SHELVES = {
                  "sorts": ["Custom Order", "Name (A-Z)",
                            "Date Added (Newest)", "Last Used"],
                  "stamp": "last_used"},
+    # Links to comics sites, in a file of their own (helpers/comic_sites).
+    "comicsites": {"file": "comics.json", "title": "Comics",
+                   "kind": "comicsite", "shape": "square",
+                   "noun": ("site", "sites"),
+                   "sorts": ["Custom Order", "Name (A-Z)",
+                             "Date Added (Newest)", "Last Used"],
+                   "stamp": "last_used"},
 }
 
 
@@ -3506,8 +3594,9 @@ def _shelf_row(entry, shelf):
     row["name"] = str(entry.get("name") or entry.get("title") or "").strip()
     row["title"] = row["name"]
     row["shape"] = shelf["shape"]
-    row["cover"] = backend.cover_url(entry)
-    row["meta"] = ""
+    row["cover"] = backend.cover_url(entry, shelf["file"])
+    # Comics: the site's language and whether it is free (comic_sites).
+    row["meta"] = str(entry.get("note") or "")
 
     targets = [t for t in (entry.get("targets") or [])
                if isinstance(t, dict) and t.get("target")]
@@ -3528,6 +3617,12 @@ def _shelf_row(entry, shelf):
 
 def _shelf(route):
     shelf = SHELVES[route]
+    if route == "comicsites":
+        try:
+            from helpers import comic_sites
+            comic_sites.ensure()
+        except Exception:
+            logs.exception("comics: could not write the built-in sites")
     entries = _rows(shelf["file"])
     # The sort he last picked here (app_settings.get_shelf_sort), so the
     # page opens in it rather than in Custom Order every visit.
@@ -3541,6 +3636,8 @@ def _shelf(route):
     return {"kind": "shelf", "shelf": route, "hero": None,
             "title": shelf["title"], "sorts": shelf["sorts"], "sort": sort,
             "noun": list(shelf["noun"]),
+            "movietabs": COMIC_TABS if route == "comicsites" else None,
+            "movietab": route,
             "rows": [_shelf_row(e, shelf) for e in entries],
             "note": ""}
 
@@ -3643,10 +3740,14 @@ def _download_folder():
 # default - the owner's "the history/saved/schedule pages take me to the
 # series page when I click on them".
 VIDEO_KINDS = ("anime", "series", "movie")
-READING_KINDS = ("manga", "manhwa", "manhua", "other", "novel")
+READING_KINDS = ("manga", "manhwa", "manhua", "other", "novel", "comic")
 
 # The two pills every one of these three pages opens with.
 TABS = [{"key": "watch", "label": "Watch"}, {"key": "read", "label": "Read"}]
+
+# Saved alone has a third (the owner, 1 January 2027: "add on the saved page,
+# add next to Read and Watch tabs a new tab called Custom").
+SAVED_TABS = TABS + [{"key": "custom", "label": "Custom"}]
 
 # A week, matching tracker._SCHEDULE_DISK_TTL_S: the calendar covers
 # seven days, so even a day-old copy still names most of what is coming
@@ -3706,6 +3807,7 @@ SAVED_SUBTABS = {
              ("manhwa", "Manhwa", ("manhwa",)),
              ("manhua", "Manhua", ("manhua",)),
              ("novels", "Novels", ("novel", "novels")),
+             ("comics", "Comics", ("comic",)),
              ("other", "Other", ("other", ""))),
 }
 
@@ -3739,6 +3841,8 @@ def _saved(side="watch", sub=""):
     than Watching / Reading like on hold and so on in the saved!" - the
     filter offers every status of the side, used or not (`statuses`).
     """
+    if side == "custom":
+        return _saved_custom(sub)
     side = side if side in ("watch", "read") else "watch"
     tabs = SAVED_SUBTABS[side]
     if side == "watch":
@@ -3777,13 +3881,167 @@ def _saved(side="watch", sub=""):
     label = dict(shown)[sub]
     n = len(rows)
     return {"kind": "saved", "hero": None, "title": "Saved",
-            "tabs": TABS, "tab": side, "cardstyle": "status",
+            "tabs": SAVED_TABS, "tab": side, "cardstyle": "status",
             "subtabs": [{"key": k, "label": lab, "count": counts.get(k, 0)}
                         for k, lab in shown],
             "sub": sub, "statuses": statuses,
             "homestatuses": _home_statuses_for(sub, statuses),
             "rows": rows,
             "note": (f"{n} saved in {label}" if n else f"nothing saved in {label} yet")}
+
+
+def _library_match(entry):
+    """The Watch or Read list's own entry for this title, or None, by
+    custom_lists.same - which never crosses a film and a series, or an anime
+    and a manga, of one name."""
+    from helpers import custom_lists
+    name = "series.json" if custom_lists.side(entry) == "watch" else "tracker.json"
+    return next((r for r in _rows(name) if custom_lists.same(r, entry)), None)
+
+
+def _listed(entry) -> bool:
+    """Whether a title is saved in any list - what a Save button wears."""
+    from helpers import custom_lists
+    if custom_lists.holding(entry):
+        return True
+    if entry.get("collection"):
+        from helpers import film_collections as fc
+        return str(entry["collection"]) in fc.saved()
+    return _library_match(entry) is not None
+
+
+def _custom_rows(items):
+    """One custom list's rows, both sides together, in his own order.
+
+    A title that is also in the Watch or Read list is drawn from that entry,
+    so its status and number are the ones every other page shows; any other
+    is drawn from the list's own record, with History's number under it and
+    the status a save would give it now (`_unsaved_status`).
+    `key` is the row's place in this list, `id` only ever the library's."""
+    from helpers import film_collections as fc
+    watched, opened = fc.marks()
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("collection"):
+            card = _saved_collection_row(str(item["collection"]), watched, opened)
+            if card is None:
+                continue
+            card["word"] = "Collection"
+        else:
+            entry = _library_match(item)
+            shown = dict(item)
+            if entry is None:
+                shown.pop("id", None)
+            card = _status_card(shown if entry is None else entry)
+            card["word"] = card["type"]
+            if not card["status"]:
+                card["status"] = _unsaved_status(item) if entry is None else ""
+        card["key"] = str(item.get("id") or "")
+        out.append(card)
+    return out
+
+
+# The Custom tab's groups: the two sides' statuses paired, because one list
+# holds both. The owner, 1 January 2027: "add on the custom saved page a
+# separators like the other pages make their names: Watching / Reading, Plan
+# to Watch / Read and so on".
+CUSTOM_GROUPS = (("Watching / Reading", ("Watching", "Reading")),
+                 ("Plan to Watch / Read", ("Plan to Watch", "Plan to Read")),
+                 ("On Hold", ("On Hold",)),
+                 ("Dropped", ("Dropped",)),
+                 ("Completed", ("Completed",)))
+
+
+def _unsaved_status(entry) -> str:
+    """What a title that is only in his own lists stands at, by the rule
+    details.save_to_library gives a new save: started once History holds it,
+    a watched film Completed, otherwise Plan to."""
+    from helpers import custom_lists, history
+    reading = custom_lists.side(entry) == "read"
+    if not history.started(entry):
+        return "Plan to Read" if reading else "Plan to Watch"
+    if (str(entry.get("type") or "").strip().lower() in ("movie", "movies")
+            and history.FILM_KEY in (history.get(entry).get("watched") or ())):
+        return "Completed"
+    return "Reading" if reading else "Watching"
+
+
+def _saved_custom(sub=""):
+    """Saved's Custom tab: an inner tab per list he made
+    (helpers/custom_lists), grouped by CUSTOM_GROUPS. His dragged order holds
+    inside each group, as on the other two tabs."""
+    from helpers import custom_lists
+    lists = custom_lists.all_lists()
+    chosen = next((r for r in lists if str(r["id"]) == sub),
+                  lists[0] if lists else None)
+    rows = _custom_grouped(chosen["items"]) if chosen else []
+    names = [label for label, _words in CUSTOM_GROUPS]
+    for i, row in enumerate(rows):
+        row["no"] = f"{i + 1:02d}"
+    used = {str(r.get("status") or "") for r in rows}
+    statuses = [s for _label, words in CUSTOM_GROUPS for s in words if s in used]
+    n = len(rows)
+    note = ("Make a list, then add anything you watch or read to it"
+            if chosen is None else
+            f"{n} saved in {chosen['name']}" if n else
+            f"nothing saved in {chosen['name']} yet")
+    return {"kind": "saved", "hero": None, "title": "Saved",
+            "tabs": SAVED_TABS, "tab": "custom", "cardstyle": "status",
+            "subtabs": [{"key": str(r["id"]), "label": str(r.get("name") or ""),
+                         "count": len(r["items"])} for r in lists],
+            "sub": str(chosen["id"]) if chosen else "",
+            "statuses": statuses, "homechoices": names,
+            "homestatuses": (_custom_home_groups(chosen["id"]) if chosen else []),
+            "rows": rows, "note": note}
+
+
+def _custom_grouped(items) -> list:
+    """A custom list's rows by CUSTOM_GROUPS, his own order inside each."""
+    rows = _custom_rows(items)
+    group_of = {word.lower(): label for label, words in CUSTOM_GROUPS for word in words}
+    for row in rows:
+        row["group"] = group_of.get(str(row.get("status") or "").lower(),
+                                    str(row.get("status") or ""))
+    names = [label for label, _words in CUSTOM_GROUPS]
+    rows.sort(key=lambda r: _status_rank(r["group"], names))
+    return rows
+
+
+def _custom_home_groups(list_id) -> list:
+    """Which groups of one custom list Home shows - none until he ticks some.
+
+    The other tabs start with everything ticked because Home already showed
+    the Watch and Read lists. A custom list was never on Home, and putting
+    every one there unasked would fill it with rows he did not ask for."""
+    try:
+        from helpers import app_settings
+        mine = app_settings.get_home_statuses().get(str(list_id)) or []
+    except Exception:
+        mine = []
+    return [label for label, _words in CUSTOM_GROUPS if label in mine]
+
+
+def _custom_home_sections(hidden=()) -> list:
+    """Home's row for each custom list with something ticked under Show on
+    Home - the owner, 1 January 2027: "add the show on home button also on
+    the custom lists!"."""
+    out = []
+    try:
+        from helpers import custom_lists
+        for row in custom_lists.all_lists():
+            ticked = _custom_home_groups(row["id"])
+            if not ticked:
+                continue
+            cards = [c for c in _custom_grouped(row["items"]) if c["group"] in ticked
+                     and (_home_key({"type": "Movie"}) if c.get("kind") == "collection"
+                          else _home_key(c)) not in (hidden or ())]
+            out.append({"title": str(row.get("name") or ""),
+                        "key": f"list:{row['id']}", "rows": cards})
+    except Exception:
+        logs.exception("Home: the custom lists could not be drawn")
+    return out
 
 
 # What a saved collection's status can be: read off its films until he sets
@@ -3865,7 +4123,9 @@ def _home_statuses_set(sub, statuses):
     from helpers import app_settings
     keys = {k for side in SAVED_SUBTABS.values() for k, _l, _kinds in side}
     if sub not in keys:
-        return {"ok": False}
+        from helpers import custom_lists
+        if custom_lists.get(sub) is None:
+            return {"ok": False}
     app_settings.set_home_statuses(sub, statuses)
     try:
         from helpers import changes
@@ -3885,18 +4145,25 @@ def _saved_collection_rows():
             return out
         watched, opened = fc.marks()
         for cid in keep:
-            row = fc.get(cid)
-            if row is None:
-                continue
-            st = fc.state(row, watched, opened)
-            card = _collection_card(row, st, progress=bool(st["watched"]))
-            card["status"] = fc.saved_status(st, cid)
-            card["kind"] = "collection"
-            card["cover"] = (card.get("posters") or [""])[0]
-            out.append(card)
+            card = _saved_collection_row(cid, watched, opened)
+            if card is not None:
+                out.append(card)
     except Exception:
         logs.exception("Saved collections could not be drawn")
     return out
+
+
+def _saved_collection_row(cid, watched, opened):
+    from helpers import film_collections as fc
+    row = fc.get(cid)
+    if row is None:
+        return None
+    st = fc.state(row, watched, opened)
+    card = _collection_card(row, st, progress=bool(st["watched"]))
+    card["status"] = fc.saved_status(st, cid)
+    card["kind"] = "collection"
+    card["cover"] = (card.get("posters") or [""])[0]
+    return card
 
 
 def _saved_move(side, sub, moved, target):
@@ -3907,7 +4174,10 @@ def _saved_move(side, sub, moved, target):
     moved, target = str(moved or ""), str(target or "")
     if not moved or not target or moved == target:
         return {"ok": False}
-    if side == "watch" and sub == "collections":
+    if side == "custom":
+        from helpers import custom_lists
+        ok = custom_lists.move(sub, moved, target)
+    elif side == "watch" and sub == "collections":
         from helpers import film_collections as fc
         ok = fc.move_saved(moved, target)
     else:
@@ -4330,6 +4600,8 @@ def _more(route, have, skip):
         if error:
             answer["error"] = error
         return answer
+    if route == "comics":
+        return {"rows": [], "skip": skip, "pending": 0}
     if route.startswith("novelgenre:"):
         _kind, site, url = route.split(":", 2)
         try:
@@ -5014,9 +5286,10 @@ def answer(route, query=None):
                           one("id"))
     if route == "collection":
         return _collection_page(one("id"))
-    if route == "collection_save":
-        from helpers import film_collections as fc
-        return {"ok": fc.set_saved(one("id"), one("on", "1") == "1")}
+    if route == "listed":
+        # A Save button asking what it should say, after anything changed.
+        return {"on": _listed({"title": one("title"), "type": one("type"),
+                               "imdb_id": one("imdb"), "collection": one("coll")})}
     if route == "collection_mark":
         return _collection_mark(one("imdb"), one("title"), one("on", "1") == "1")
     if route == "genre":

@@ -581,7 +581,10 @@ function hostMessage(ev) {
                                              function () {});
     return;
   }
-  if (m.marks) progressInto();
+  /* A list was just made on the Custom tab: the redraw its write causes
+     opens on it (web_pages._custom_list_action). */
+  if (m.savedsub) { sideTab = 'custom'; savedSub.custom = m.savedsub; }
+  if (m.marks) { progressInto(); refreshListButtons(); }
 }
 try {
   if (window.chrome && window.chrome.webview) {
@@ -1046,7 +1049,7 @@ function markProgress(card, row) {
 
    Only a reading row, and only one with a page to ask about: a video
    row with no poster has nothing this route could look up. */
-const READING_KINDS = ['manga', 'manhwa', 'manhua', 'other'];
+const READING_KINDS = ['manga', 'manhwa', 'manhua', 'other', 'comic'];
 
 /* `width` is what the picture is drawn at, so the replacement is asked
    for at the size it will occupy rather than at a card's 160. */
@@ -1429,47 +1432,11 @@ function heroFor(hero) {
        slow one. */
     let go;
     if (typeof hero.list === 'boolean') {
-      let saved = hero.list;
+      const saved = hero.list;
       go = el('button', 'act go', '');
-      /* **The tick says what is; the bin says what the press would
-         do.** The owner, 4 September 2026: "make in both ch/ep list
-         page and the discover page banner when hover and it is saved
-         make the correct-icon turns into bin icon". So a saved title
-         rests on a tick and only reads as destructive under the
-         pointer - the same swap details._sync_save_button makes, from
-         the same three Fluent codepoints (Accept, Add, Delete). */
-      let over = false;
-      /* The codepoint in its own span, because one element cannot carry
-         two font families - see `.hero .act .gi` for the tofu box that
-         taught us so. */
-      const icon = el('span', 'gi');
-      const words = el('span');
-      go.appendChild(icon); go.appendChild(words);
-      const label = function () {
-        if (!saved) {
-          icon.textContent = ''; words.textContent = 'Save to My List';
-        } else {
-          icon.textContent = over ? '' : '';
-          words.textContent = over ? 'Remove from My List'
-                                   : 'Saved to My List';
-        }
-        go.classList.toggle('danger', saved && over);
-        go.classList.toggle('quiet', saved && !over);
-        go.classList.toggle('go', !saved);
-      };
-      go.addEventListener('mouseenter', function () { over = true; label(); });
-      go.addEventListener('mouseleave', function () { over = false; label(); });
-      label();
-      go.addEventListener('click', function (e) {
-        e.stopPropagation();
-        const want = !saved;
-        saved = want;
-        label();
-        tellHost({ action: 'list', save: want ? 1 : 0,
-                   title: hero.title || '', type: hero.type || '',
-                   url: hero.url || '', poster: hero.cover || '',
-                   imdb: hero.imdb || '' });
-      });
+      saveButtonFace(go, saved, {
+        title: hero.title || '', type: hero.type || '', url: hero.url || '',
+        poster: hero.art || '', imdb: hero.imdb || '' });
     } else {
       go = el('button', 'act go', '\u25B6  Continue');
       go.addEventListener('click', function (e) {
@@ -1483,7 +1450,7 @@ function heroFor(hero) {
     }
     acts.appendChild(go);
 
-    const reading = ['manga', 'manhwa', 'manhua'];
+    const reading = ['manga', 'manhwa', 'manhua', 'comic'];
     const kind = (hero.type || '').toLowerCase();
     const label = reading.indexOf(kind) >= 0 ? 'View Chapters'
       : (kind.indexOf('movie') === 0 ? 'View Details' : 'View Episodes');
@@ -1722,7 +1689,8 @@ function sectionsInto(parent, sections) {
         : (parent.dataset.cardstyle === 'status'
            && section.style !== 'person') ? statusCard : cardFor;
       section.rows.forEach(function (row, i) {
-        const card = make(row);
+        // A custom list on Home holds film collections beside titles.
+        const card = row.kind === 'collection' ? collectionCard(row, true) : make(row);
         // Netflix's rank, an outlined numeral behind the poster's edge.
         if (section.style === 'top10') {
           card.insertBefore(el('span', 'rankn', String(i + 1)), card.firstChild);
@@ -2457,7 +2425,7 @@ async function openChapter(id, index) {
      divided by devicePixelRatio - sizePage stopped dividing on 2
      September 2026 (below), and a box a fifth narrower than the page
      that replaces it is exactly the jump this estimate exists to stop. */
-  const WIDTHS = { manga: 1100, manhwa: 762, manhua: 762 };
+  const WIDTHS = { manga: 1100, manhwa: 762, manhua: 762, comic: data.paged ? 1024 : 800 };
   strip.style.setProperty('--pagew', (WIDTHS[data.medium] || 1100) + 'px');
   // The strip's own gutter, .reader's horizontal padding in app.css -
   // 30px a side, the site's own `.container{padding:0 30px}`.
@@ -2483,7 +2451,8 @@ async function openChapter(id, index) {
   // join between two of them is invisible without it; a manhwa or
   // manhua strip is one continuous image cut into pieces, and a gap
   // there would draw a line through the artwork.
-  if (data.medium === 'manga') strip.classList.add('paged');
+  // A scanned comic is pages too; WEBTOON's are one picture cut into slices.
+  if (data.medium === 'manga' || data.paged) strip.classList.add('paged');
   // **And only manga fills a spread to the column** - see sizePage.
   const fillSpreads = data.medium === 'manga';
   /* **A manga single page at 85% of the site's size.** The owner, 6
@@ -3659,7 +3628,7 @@ async function go(route, opts) {
   // go() - the shelf sort and Select were undone before shelfInto drew
   // them - and the Downloads poll and the Movies wheel below never ran
   // at all. Found by review, 3 September 2026.
-  if (route !== currentRoute() && ['games', 'apps', 'websites'].indexOf(route) >= 0) {
+  if (route !== currentRoute() && ['games', 'apps', 'websites', 'comicsites'].indexOf(route) >= 0) {
     // A shelf remembers its sort and its picks only while it is the page
     // being looked at - the Qt pages rebuild from scratch on every visit
     // and keep no state either (.claude/rules/ui.md).
@@ -4935,38 +4904,57 @@ function collectionsInto(parent, data) {
    the moment it is pressed rather than after the redraw. The list itself
    is film_collections.saved, and Saved's Watch tab groups the collections
    on it by how far he is. */
-function collectionSaveButton(data) {
-  let saved = !!data.saved;
-  let over = false;
-  const btn = el('button', 'rbtn csave');
+/* **Every Save button on a page, in one place** (1 January 2027). The
+   owner: "all save buttons in the app when pressed should show 2 options" -
+   Watch List or Read List, and the lists he made himself. The press asks the
+   window for that menu (web_pages._list_action, windows/save_menu) under the
+   button, and the menu does the writing. So the button says only what is: a
+   plus, or a tick once the title is in any list. It no longer turns into a
+   red bin under the pointer, because the press removes nothing by itself.
+
+   The face follows the files, not the press: after any change anywhere
+   (hostMessage `marks`) each button on screen asks /api/listed again, so an
+   undo, or a save made on the details page over it, is shown too. */
+const listButtons = new Set();
+
+function saveButtonFace(btn, saved, what) {
   const icon = el('span', 'gi');
   const words = el('span');
   btn.appendChild(icon); btn.appendChild(words);
-  const label = function () {
-    if (!saved) {
-      icon.textContent = ''; words.textContent = 'Save to My List';
-    } else {
-      icon.textContent = over ? '' : '';
-      words.textContent = over ? 'Remove from My List' : 'Saved to My List';
-    }
-    btn.classList.toggle('danger', saved && over);
-    btn.classList.toggle('on', saved && !over);
+  const label = function (on) {
+    icon.textContent = on ? '' : '';
+    words.textContent = on ? 'Saved to My List' : 'Save to My List';
+    btn.classList.toggle(btn.classList.contains('csave') ? 'on' : 'quiet', on);
+    if (btn.classList.contains('act')) btn.classList.toggle('go', !on);
   };
-  btn.addEventListener('mouseenter', function () { over = true; label(); });
-  btn.addEventListener('mouseleave', function () { over = false; label(); });
+  label(saved);
+  btn._listed = function () {
+    fetch('/api/listed?title=' + encodeURIComponent(what.title || '') +
+          '&type=' + encodeURIComponent(what.type || '') +
+          '&imdb=' + encodeURIComponent(what.imdb || '') +
+          '&coll=' + encodeURIComponent(what.coll || ''))
+      .then(function (r) { return r.json(); })
+      .then(function (answer) { label(!!answer.on); })
+      .catch(function () { /* the next change asks again */ });
+  };
+  listButtons.add(btn);
   btn.addEventListener('click', function (e) {
     e.stopPropagation();
-    saved = !saved;
-    label();
-    fetch('/api/collection_save?id=' + encodeURIComponent(data.id || '') +
-          '&on=' + (saved ? '1' : '0'))
-      .then(function (r) { return r.json(); })
-      .then(function (answer) {
-        if (!answer.ok) { saved = !saved; label(); }
-      })
-      .catch(function () { saved = !saved; label(); });
+    const box = btn.getBoundingClientRect();
+    tellHost(Object.assign({ action: 'list', x: Math.round(box.left),
+                             y: Math.round(box.bottom + 4) }, what));
   });
-  label();
+}
+
+function refreshListButtons() {
+  listButtons.forEach(function (btn) {
+    if (btn.isConnected) btn._listed(); else listButtons.delete(btn);
+  });
+}
+
+function collectionSaveButton(data) {
+  const btn = el('button', 'rbtn csave');
+  saveButtonFace(btn, !!data.saved, { coll: data.id || '', title: data.title || '' });
   return btn;
 }
 
@@ -5349,7 +5337,7 @@ let savedState = { selecting: false, picked: new Set() };
    redrawn, so the list does not jump. The Filter's status ticks and Select
    work on these rows as they did on the cards (data-pid, data-ptitle,
    data-pstatus, .spick). */
-let savedSub = { watch: '', read: '' };
+let savedSub = { watch: '', read: '', custom: '' };
 let savedHomeOpen = false;
 const HOME_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none"' +
   ' stroke="currentColor" stroke-width="1.9" stroke-linecap="round"' +
@@ -5366,15 +5354,18 @@ const HOME_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none"' +
 function savedHomePanel(data) {
   const panel = el('div', 'homepick');
   panel.appendChild(el('span', 'hlabel', 'Show on Home:'));
-  const on = new Set(data.homestatuses || data.statuses || []);
-  (data.statuses || []).forEach(function (status) {
+  // A custom list ticks its groups ("Watching / Reading"), not one side's
+  // words (server.CUSTOM_GROUPS).
+  const choices = data.homechoices || data.statuses || [];
+  const on = new Set(data.homestatuses || choices);
+  choices.forEach(function (status) {
     const label = el('label', 'htick');
     const box = el('input');
     box.type = 'checkbox';
     box.checked = on.has(status);
     box.addEventListener('change', function () {
       if (box.checked) on.add(status); else on.delete(status);
-      const keep = (data.statuses || []).filter(function (x) { return on.has(x); });
+      const keep = choices.filter(function (x) { return on.has(x); });
       fetch('/api/home_statuses?sub=' + encodeURIComponent(data.sub) +
             '&statuses=' + encodeURIComponent(keep.join('|')));
     });
@@ -5386,7 +5377,8 @@ function savedHomePanel(data) {
 }
 
 function savedSubTabs(data) {
-  const bar = el('div', 'mtabs subtabs');
+  const own = data.tab === 'custom';
+  const bar = el('div', 'mtabs subtabs' + (own ? ' own' : ''));
   (data.subtabs || []).forEach(function (t) {
     const pill = el('button', 'pill2' + (t.key === data.sub ? ' on' : ''), t.label);
     pill.addEventListener('click', function () {
@@ -5396,7 +5388,41 @@ function savedSubTabs(data) {
     });
     bar.appendChild(pill);
   });
+  if (own) {
+    bar.appendChild(customListButton('+  New List', 'new', ''));
+  }
   return bar;
+}
+
+/* The Custom tab's own three (1 January 2027): the window asks for the name
+   and writes it (web_pages._custom_list_action). */
+function customListButton(words, what, id) {
+  const pill = el('button', 'pill2', words);
+  pill.addEventListener('click', function () {
+    tellHost({ action: 'customlist', do: what, id: id });
+  });
+  return pill;
+}
+
+/* Show on Home's button and the ticks it opens, put in the filter row just
+   before `before`. */
+function savedHomeButton(bar, data, before) {
+  const homeBtn = el('button', 'pill2 homebtn' + (savedHomeOpen ? ' on' : ''));
+  // The sidebar's own Home house (rail_anim "home"), not the ⌂ glyph -
+  // the owner, 10 December 2026: "change the home icon on the Show on
+  // Home button!".
+  homeBtn.innerHTML = HOME_SVG;
+  homeBtn.appendChild(el('span', null, 'Show on Home'));
+  homeBtn.title = "Which of this tab's statuses Home shows";
+  const panel = savedHomePanel(data);
+  panel.hidden = !savedHomeOpen;
+  homeBtn.addEventListener('click', function () {
+    savedHomeOpen = !savedHomeOpen;
+    homeBtn.classList.toggle('on', savedHomeOpen);
+    panel.hidden = !savedHomeOpen;
+  });
+  bar.insertBefore(homeBtn, before || null);
+  bar.parentNode.insertBefore(panel, bar.nextSibling);
 }
 
 function savedListInto(parent, data) {
@@ -5404,31 +5430,29 @@ function savedListInto(parent, data) {
   /* The inner tabs sit on the Filter button's line - the owner, 10
      December 2026: "make the tabs lower (on the filter button level)". */
   const bar = parent.querySelector('.filterrow');
-  if (bar && (data.subtabs || []).length) {
+  const own = data.tab === 'custom';
+  if (bar && own) {
+    // In the row's flow rather than centred over it: he makes as many of
+    // these as he likes, and they wrap instead of running under Select.
+    const pick = bar.querySelector('.selbtn');
+    bar.insertBefore(savedSubTabs(data), pick || null);
+    if (data.sub) {
+      bar.insertBefore(customListButton('Rename', 'rename', data.sub), pick || null);
+      bar.insertBefore(customListButton('Delete List', 'delete', data.sub), pick || null);
+      savedHomeButton(bar, data, pick);
+    } else if (pick) {
+      pick.hidden = true;
+    }
+  } else if (bar && (data.subtabs || []).length) {
     bar.classList.add('withsub');
     bar.appendChild(savedSubTabs(data));
-    const pick = bar.querySelector('.selbtn');
-    const homeBtn = el('button', 'pill2 homebtn' + (savedHomeOpen ? ' on' : ''));
-    // The sidebar's own Home house (rail_anim "home"), not the ⌂ glyph -
-    // the owner, 10 December 2026: "change the home icon on the Show on
-    // Home button!".
-    homeBtn.innerHTML = HOME_SVG;
-    homeBtn.appendChild(el('span', null, 'Show on Home'));
-    homeBtn.title = "Which of this tab's statuses Home shows";
-    const panel = savedHomePanel(data);
-    panel.hidden = !savedHomeOpen;
-    homeBtn.addEventListener('click', function () {
-      savedHomeOpen = !savedHomeOpen;
-      homeBtn.classList.toggle('on', savedHomeOpen);
-      panel.hidden = !savedHomeOpen;
-    });
-    bar.insertBefore(homeBtn, pick || null);
-    bar.parentNode.insertBefore(panel, bar.nextSibling);
+    savedHomeButton(bar, data, bar.querySelector('.selbtn'));
   }
   const list = el('div', 'cfilms slist');
   const rows = data.rows || [];
   if (!rows.length) {
-    parent.appendChild(el('div', 'empty', 'Nothing saved here yet.'));
+    parent.appendChild(el('div', 'empty', own && !data.sub
+      ? 'No lists yet.' : 'Nothing saved here yet.'));
     return;
   }
   /* **A bold line, named, before every status** - the owner, 11 December
@@ -5438,7 +5462,9 @@ function savedListInto(parent, data) {
      status in the order he gave (server._saved, SAVED_STATUSES), so a line
      goes wherever the status changes. savedRenumber counts .srow only, so
      the numbers run on through them. */
-  const statusOf = function (row) { return String(row.status || '').trim(); };
+  // `group` is the Custom tab's: one line for both sides' word for a status
+  // (server.CUSTOM_GROUPS).
+  const statusOf = function (row) { return String(row.group || row.status || '').trim(); };
   rows.forEach(function (row, i) {
     if (i === 0 || statusOf(row).toLowerCase() !== statusOf(rows[i - 1]).toLowerCase()) {
       const line = el('div', 'sgroup');
@@ -5490,11 +5516,16 @@ function savedRenumber(list) {
 
 function savedRow(row, data, list) {
   const coll = row.kind === 'collection';
+  const own = data.tab === 'custom';
+  // What picks, drags and removes this row. On the Custom tab that is its
+  // place in the list; `row.id` there is only ever the library's.
+  const key = (own ? row.key : row.id) || '';
   const item = reveal(el('div', 'cfilm srow'), 'arrive');
-  item.dataset.pid = row.id || '';
+  item.dataset.pid = key;
   item.dataset.ptitle = (row.title || '').trim().toLowerCase();
   item.dataset.psite = '1';
   if (row.status) item.dataset.pstatus = row.status;
+  item.dataset.pgroup = (row.group || row.status || '').toLowerCase();
   /* **Left of the number is the handle, and a click there opens nothing**
      - the owner, 10 December 2026: "increase the hitbox of the drag button
      and any click left of the number should not enter the ep/ch list at
@@ -5530,6 +5561,8 @@ function savedRow(row, data, list) {
     sub = (row.meta && row.progress && row.meta.indexOf(row.progress) >= 0)
       ? row.meta : [row.progress, row.meta].filter(Boolean).join('  ·  ');
   }
+  // One list holds films beside chapters, so each row says which it is.
+  if (own) sub = [row.word, sub].filter(Boolean).join('  ·  ');
   words.appendChild(el('div', 'fs', sub));
   item.appendChild(words);
   const right = el('div', 'fr');
@@ -5542,14 +5575,15 @@ function savedRow(row, data, list) {
       if (coll) playFilm(row.next);
       else tellHost({ action: 'open', mode: 'continue', kind: row.kind || 'title',
                       id: row.id || '', title: row.title || '',
-                      type: row.type || '', url: row.url || '' });
+                      type: row.type || '', url: row.url || '',
+                      poster: row.art || '', imdb: row.imdb || '' });
     });
     right.appendChild(go2);
   }
   item.appendChild(right);
 
   if (savedState.selecting) {
-    const picked = savedState.picked.has(row.id);
+    const picked = savedState.picked.has(key);
     item.classList.add('picking');
     if (picked) item.classList.add('picked');
     const mark = el('div', 'spick' + (picked ? ' on' : ''));
@@ -5557,9 +5591,9 @@ function savedRow(row, data, list) {
     grip.remove();
     left.title = '';
     item.addEventListener('click', function () {
-      const on = savedState.picked.has(row.id);
-      if (on) savedState.picked.delete(row.id);
-      else savedState.picked.add(row.id);
+      const on = savedState.picked.has(key);
+      if (on) savedState.picked.delete(key);
+      else savedState.picked.add(key);
       item.classList.toggle('picked', !on);
       mark.classList.toggle('on', !on);
       if (page && page._savedSync) page._savedSync();
@@ -5581,8 +5615,11 @@ function savedRow(row, data, list) {
      _collection_menu); `coll` tells the host which file the id is in. */
   item.addEventListener('contextmenu', function (e) {
     e.preventDefault();
-    tellHost({ action: 'saved', do: 'menu', id: row.id || '', coll: coll ? 1 : 0,
+    tellHost({ action: 'saved', do: 'menu', id: row.id || '',
+               coll: coll ? (own ? row.id : 1) : 0, list: own ? data.sub : '',
                title: row.title || '', status: row.status || '',
+               type: row.type || '', url: row.url || '',
+               poster: row.art || '', imdb: row.imdb || '',
                x: Math.round(e.clientX), y: Math.round(e.clientY) });
   });
 
@@ -5592,7 +5629,7 @@ function savedRow(row, data, list) {
      drag, which move_in_list turns back into exactly this position. */
   item.draggable = true;
   item.addEventListener('dragstart', function (e) {
-    e.dataTransfer.setData('text/plain', row.id || '');
+    e.dataTransfer.setData('text/plain', key);
     e.dataTransfer.effectAllowed = 'move';
     list._dragFrom = Array.prototype.map.call(list.querySelectorAll('.srow'),
                                               function (r) { return r.dataset.pid; });
@@ -5605,8 +5642,7 @@ function savedRow(row, data, list) {
     // Within its own status group only: the list is sorted by status
     // (server._saved), so a row dropped among another status's rows would
     // jump back on the next draw.
-    if ((item.dataset.pstatus || '').toLowerCase() !==
-        (moving.dataset.pstatus || '').toLowerCase()) return;
+    if (item.dataset.pgroup !== moving.dataset.pgroup) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     const box = item.getBoundingClientRect();
@@ -5628,13 +5664,13 @@ function savedRow(row, data, list) {
     list._dragFrom = null;
     const now = Array.prototype.map.call(list.querySelectorAll('.srow'),
                                          function (r) { return r.dataset.pid; });
-    const at = now.indexOf(row.id);
-    const from = before.indexOf(row.id);
+    const at = now.indexOf(key);
+    const from = before.indexOf(key);
     if (at < 0 || from < 0 || at === from) return;
     savedRenumber(list);
     fetch('/api/saved_move?tab=' + encodeURIComponent(data.tab) +
           '&sub=' + encodeURIComponent(data.sub) +
-          '&moved=' + encodeURIComponent(row.id) +
+          '&moved=' + encodeURIComponent(key) +
           '&target=' + encodeURIComponent(before[at]))
       .then(function (r) { return r.json(); })
       .then(function (answer) {
@@ -5678,6 +5714,8 @@ function shelfCard(row, shelf) {
   if (row.missing) art.classList.add('gone');
   card.appendChild(art);
   card.appendChild(el('div', 'sname', row.name || ''));
+  // Comics only: "Arabic · Free" (server _shelf_row).
+  if (row.meta) card.appendChild(el('div', 'snote', row.meta));
   if (row.missing) card.appendChild(el('div', 'smissing', row.missing));
 
   if (shelfState.selecting) {
@@ -5779,6 +5817,8 @@ function shelfInto(parent, data) {
   if (!shelfState.sort) shelfState.sort = data.sort || 'Custom Order';
   const head = el('div', 'shelfhead');
   head.appendChild(el('h1', 'paneltitle', data.title || ''));
+  // Comics | Sites, where the catalogue has it.
+  if ((data.movietabs || []).length) head.appendChild(movieTabs(data));
   parent.appendChild(head);
 
   const sortRow = el('div', 'sortrow');
@@ -6448,7 +6488,7 @@ function savedSelectInto(parent, data) {
      list. Collections too since 12 December 2026 ("there is no change status
      on select mode on the saved page on collections"): a status set by hand
      is stored beside the saved collection (film_collections.set_status). */
-  if (data.kind === 'saved') {
+  if (data.kind === 'saved' && data.tab !== 'custom') {
     const change = el('select', 'statusbox');
     change.appendChild(el('option', null, 'Change Status'));
     change.options[0].value = '';
@@ -6477,7 +6517,7 @@ function savedSelectInto(parent, data) {
   bin.addEventListener('click', function () {
     // Qt owns the question and the write - it is several entries out of
     // a file, which is storage's rules, not the page's.
-    tellHost({ action: 'saved', do: 'delete', tab: data.tab || 'watch',
+    tellHost({ action: 'saved', do: 'delete', tab: data.tab || 'watch', sub: data.sub || '',
                ids: Array.from(savedState.picked) });
     /* **And selection ends here, not when the answer comes back.**
        The host asks its question and then redraws this page; measured on

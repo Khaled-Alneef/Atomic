@@ -49,8 +49,9 @@ from helpers.widgets import (
     hero_split, inform, scroll_area, set_hero_logo, show_toast,
     SmoothTween,
     show_undo_toast, trash_button, use_hover_cursor, DriftButton,
-    TRASH_GLYPH, TRASH_ICON_SIZE, glyph_icon,
+    CHECK_GLYPH, TRASH_ICON_SIZE, glyph_icon,
 )
+from windows import save_menu
 
 # Soft, for the same reason reader.py soft-imports chapter_source: a
 # build (or a working tree) without it must lose the Discover tab's
@@ -75,7 +76,7 @@ SORT_OPTIONS = ["Custom Order", "Name (A-Z)", "Date Added (Newest)", "Last Updat
 # **Novel** (10 October 2026, the owner's Novels section) reads like
 # the other three - chapters, "Reading" statuses, the Read side of
 # Saved/History - and is text rather than pages: helpers/novel_sites.
-MANGA_TYPES = ("Manga", "Manhwa", "Manhua", "Novel")
+MANGA_TYPES = ("Manga", "Manhwa", "Manhua", "Novel", "Comic")
 
 # Types that are watched rather than read. Stremio, the Video Website
 # list and the progress sync all apply to exactly these - written once
@@ -3821,7 +3822,7 @@ class TrackerPage(GlassPage):
         if not removed:
             return
         if not confirm(self, "Delete Entries",
-                       f"Delete {self._entry_count(len(removed))}?"):
+                       f"Delete {self._entry_count(len(removed))}?", danger=True):
             return
         gone = {entry.get("id") for _index, entry in removed}
         # In place, not a rebind: the schedule and cover lookups already
@@ -5010,7 +5011,8 @@ class TrackerPage(GlassPage):
         defer_grid_rebuild(self._refresh_grid)
 
     def _delete_entry(self, entry):
-        if not confirm(self, "Delete Entry", f"Delete '{entry['title']}'?"):
+        if not confirm(self, "Delete Entry", f"Delete '{entry['title']}'?",
+                       danger=True):
             return
         # By id, not list.remove(): two entries compare equal to Python
         # the moment their fields match, and the index is wanted anyway so
@@ -7259,16 +7261,27 @@ class TrackerPage(GlassPage):
             f"QPushButton:disabled {{ color: {theme.TEXT_MUTED};"
             f" border: 1px solid {theme.BORDER}; }}")
         use_hover_cursor(save_btn)
-        self._face_featured_save(save_btn, saved)
+        self._face_featured_save(save_btn, save_menu.is_listed(
+            self._discover_entry(item, entry_type), saved))
 
         def toggle_featured(_checked=False, it=item, et=entry_type, btn=save_btn):
             title = (it.get("title") or "").strip()
-            if self._find_saved(title):
-                if self._unsave_discover_item(title):
-                    self._face_featured_save(btn, False)
-                return
-            if self._save_discover_item(it, et):
-                self._face_featured_save(btn, True)
+            entry = self._discover_entry(it, et)
+
+            def toggle_main():
+                if self._find_saved(title):
+                    self._unsave_discover_item(title)
+                else:
+                    self._save_discover_item(it, et)
+
+            def face():
+                self._face_featured_save(
+                    btn, save_menu.is_listed(entry, self._find_saved(title)))
+
+            save_menu.open_menu(self, entry, save_menu.at_widget(btn),
+                                self._find_saved(title) is not None,
+                                toggle_main, after=face)
+            face()
 
         save_btn.clicked.connect(toggle_featured)
         buttons.addWidget(save_btn)
@@ -7280,6 +7293,7 @@ class TrackerPage(GlassPage):
         self._featured_banner = banner
         self._featured_save_btn = save_btn
         self._featured_title = title_text
+        self._featured_entry = self._discover_entry(item, entry_type)
         # Its own thread, like the details page's art worker and for the
         # same reason: the shared pool is busy with this very tab's rows
         # and posters, and the hero's ground should not queue behind
@@ -7467,7 +7481,8 @@ class TrackerPage(GlassPage):
         title = getattr(self, "_featured_title", "")
         if button is not None and title:
             try:
-                self._face_featured_save(button, title.lower() in saved)
+                self._face_featured_save(button, save_menu.is_listed(
+                    self._featured_entry, title.lower() in saved))
             except RuntimeError:
                 pass    # the tab rebuilt under it
 
@@ -7477,16 +7492,14 @@ class TrackerPage(GlassPage):
         three (the build, the click, and _sync_discover_saved) and the
         two of them that used to do it by hand had already drifted into
         also disabling it."""
-        button.setText("Remove from Saved" if saved else "+  Add to Saved")
-        # The bin to the left of the words, the same drawn asset the
-        # details page's Remove and every bulk delete carry (the owner's
-        # ask, 28 August 2026). An icon rather than a glyph in the label:
-        # a QPushButton paints its text in one font and the app font has
-        # no U+E74D, so the bin would be a hollow box beside the words.
-        # White here rather than ON_ACCENT - this button is an outlined
-        # pill on artwork, not an accent fill.
+        button.setText("In Saved" if saved else "+  Add to Saved")
+        # A tick, not the bin it wore while its press removed the title: it
+        # opens the list menu now (windows/save_menu). An icon rather than a
+        # glyph in the label: a QPushButton paints its text in one font and
+        # the app font has none of these. White rather than ON_ACCENT - this
+        # button is an outlined pill on artwork, not an accent fill.
         if saved:
-            button.setIcon(glyph_icon(TRASH_GLYPH, theme.TEXT))
+            button.setIcon(glyph_icon(CHECK_GLYPH, theme.TEXT))
             button.setIconSize(QSize(TRASH_ICON_SIZE, TRASH_ICON_SIZE))
         else:
             button.setIcon(QIcon())

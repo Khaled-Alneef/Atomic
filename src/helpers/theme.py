@@ -411,6 +411,7 @@ NAV_ICONS = {
     "games": rail_icon("games"),
     "apps": rail_icon("apps"),
     "websites": rail_icon("websites"),
+    "comics": rail_icon("comics"),
 }
 SETTINGS_ICON = ""   # Setting (gear) - a button, not a rail row
 
@@ -1535,6 +1536,29 @@ def apply_dark_titlebar(widget):
             )
             if result == 0:
                 break
+    except Exception:
+        pass
+
+
+def without_system_frame(widget):
+    """Stop Windows rounding, edging and shadowing a window that draws its own
+    shape. Call after show(): that is when it is given them.
+
+    On Windows 11 a popup gets a system corner, a grey 1px line and a shadow
+    over whatever it painted. On an alert (1 January 2027, photographed) the
+    line lay over the alert's own, all but a few white pixels of each corner,
+    where the two curves differ.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        hwnd = ctypes.c_void_p(int(widget.winId()))
+        # 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 1 = do not round
+        # 34 = DWMWA_BORDER_COLOR, 0xFFFFFFFE = none
+        for attribute, wanted in ((33, 1), (34, 0xFFFFFFFE)):
+            value = ctypes.c_uint(wanted)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
     except Exception:
         pass
 

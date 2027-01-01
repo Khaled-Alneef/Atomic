@@ -235,10 +235,12 @@ _SOURCES = (
     ("games.json", "games", "name"),
     ("apps.json", "apps", "name"),
     ("websites.json", "websites", "name"),
+    ("comics.json", "comics", "name"),
 )
 _PAGE_LABELS = {
     "manga": "Read", "series": "Watch",
     "games": "Games", "apps": "Apps", "websites": "Websites",
+    "comics": "Comics",
 }
 
 

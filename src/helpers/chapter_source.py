@@ -34,7 +34,8 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import logs, manga_sites, mangadex, net, novel_sites, storage, title_match
+from . import (comic_sources, logs, manga_sites, mangadex, net, novel_sites, storage,
+               title_match)
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/125.0 Safari/537.36")
@@ -1026,6 +1027,12 @@ def list_chapters(entry, *, deadline=None, refresh=False,
         if chapters and key:
             _store(key, chapters)
         return chapters
+    # A comic by its own source alone, for the same reason.
+    if comic_sources.is_comic(entry):
+        chapters = comic_sources.chapters(entry, deadline)
+        if chapters and key:
+            _store(key, chapters)
+        return chapters
     chapters = []
     fallback = None
     # A title saved from a site the app no longer asks (TeamX, see
@@ -1279,6 +1286,11 @@ def chapter_pages(chapter, deadline=None) -> dict:
         return {"pages": [], "headers": {}, "direction": answer.get("dir"),
                 "text": answer.get("text") or [],
                 "reason": answer.get("reason") or ""}
+
+    if chapter.get("source") == "comic":
+        pages, reason = comic_sources.pages(chapter, deadline)
+        return {"pages": pages, "direction": direction, "reason": reason,
+                "headers": comic_sources.image_headers(pages[0]) if pages else {}}
 
     if chapter.get("source") == "MangaDex":
         pages = _mangadex_pages(chapter, deadline)

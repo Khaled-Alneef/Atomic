@@ -165,6 +165,13 @@ LAYERS = {
                      '<path d="M9 6.5h6"/><path d="M9 10h4"/>'),
         "mark": _filled('<path d="M8 16h3.2v7.2l-1.6-1.4-1.6 1.4Z"/>'),
     },
+    # A comic's sound burst, and the "!" it shouts.
+    "comics": {
+        "burst": _svg('<path d="M12 2.5l2.4 3.7 4.3-1.4-.3 4.5 3.6 2.7-3.6 2.7'
+                      '.3 4.5-4.3-1.4L12 21.5l-2.4-3.7-4.3 1.4.3-4.5L2 12l3.6'
+                      '-2.7-.3-4.5 4.3 1.4z"/>'),
+        "mark": _svg('<path d="M12 8.5v4"/><path d="M12 15.6v.1"/>'),
+    },
     # The compass, split at the one seam that matters: a ring that stays
     # put and a needle that can point somewhere.
     "discover": {
@@ -733,6 +740,14 @@ def _novels(p, box, t, layer):
     _draw(p, layer("mark"), box, dy=-3.0 * (1.0 - t), degrees=tilt, opacity=t)
 
 
+def _comics(p, box, t, layer):
+    """The burst turns a little and the "!" jumps out of it. The burst
+    does not grow: it already reaches the edge of its box, and a larger
+    one would be cut there."""
+    _draw(p, layer("burst"), box, degrees=18.0 * t)
+    _draw(p, layer("mark"), box, scale=1.0 + 0.22 * t, degrees=-8.0 * t)
+
+
 def _manhwa(p, box, t, layer):
     """A strip scrolls: the frame holds, the content travels up inside
     it and is clipped by the frame's own opening."""
@@ -829,6 +844,7 @@ PROFILES = {
     "manhwa": _manhwa,
     "manhua": _manhua,
     "novels": _novels,
+    "comics": _comics,
     "websites": _websites,
     "settings": _settings,
     "downloads": _downloads,

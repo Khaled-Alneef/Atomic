@@ -135,7 +135,8 @@ def _stamp_used(entry):
         from helpers import game_launch
         game_launch.stamp_later(
             entry, "last_used",
-            (kind, "apps.json" if kind != "apps.json" else "websites.json"))
+            (kind, "apps.json" if kind != "apps.json" else "websites.json",
+             "comics.json"))
     except Exception:
         pass                # a launch must never fail on bookkeeping
 
@@ -705,7 +706,7 @@ class LinkGridPage(GridSelection, GlassPage):
             self._refresh_grid()
 
     def _remove_entry(self, entry):
-        if not confirm(self, "Remove", f"Remove '{entry['name']}'?"):
+        if not confirm(self, "Remove", f"Remove '{entry['name']}'?", danger=True):
             return
 
         # The whole record, copied before it is dropped: the cards holding

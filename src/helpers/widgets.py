@@ -802,7 +802,11 @@ class Toast(QLabel):
         window = _toast_anchor_window(anchor)
         super().__init__(text, window)
         self._anchor_window = window
-        self.setWindowFlags(Qt.WindowType.ToolTip)
+        # Frameless said outright: without it Windows gives the window no
+        # alpha and the corners come out black (photographed).
+        self.setWindowFlags(Qt.WindowType.ToolTip
+                            | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.NoDropShadowWindowHint)
         if not clickable:
             # Transparent to the mouse so a message sitting in the corner
             # can never swallow a click meant for the page underneath.
@@ -814,10 +818,17 @@ class Toast(QLabel):
             # leaves the real window still transparent to input.
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # **The box is drawn here, on a see-through window** (the owner, 1
+        # January 2027, with a picture of one: "the alerts boarders are not
+        # smooth and looks bad!"). The window was an opaque rectangle with a
+        # rounded border painted on it, so what lay outside the curve was
+        # square ground, and Windows drew a frame of its own over that
+        # (theme.without_system_frame, after show() below). Per-pixel alpha
+        # gives the curve an edge; it is set before the window is made.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet(
-            f"background: {theme.SURFACE}; color: {theme.TEXT}; "
-            f"border: 1px solid {theme.ACCENT}; border-radius: {theme.RADIUS_SM}px; "
-            f"padding: 10px 18px; font-weight: 700;")
+            f"background: transparent; color: {theme.TEXT}; border: none; "
+            f"padding: 11px 19px; font-weight: 700;")
         # A timer owned by this toast, rather than QTimer.singleShot: the
         # message can be replaced while it's up (see set_text), and the
         # dismissal that was scheduled for the old message has to be
@@ -835,8 +846,30 @@ class Toast(QLabel):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.move(-20000, -20000)
         self.show()
+        theme.without_system_frame(self)
         self._move_to_corner(window)
         self._dismiss_timer.start(duration_ms if duration_ms else STICKY_TOAST_MAX_MS)
+
+    def paintEvent(self, event):
+        """The box, then the words over it.
+
+        The line is a whole number of the screen's own pixels and sits on
+        them: at his 1.3333 a 1px line asked for in Qt's units is one and a
+        third, and comes out grey on one side and bright on the other."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dpr = self.devicePixelRatioF() or 1.0
+        line = max(1, round(dpr)) / dpr
+        # Floored: a window whose width is not whole in real pixels has no
+        # last column to draw the right-hand line in.
+        wide, high = int(self.width() * dpr) / dpr, int(self.height() * dpr) / dpr
+        painter.setPen(QPen(QColor(theme.ACCENT), line))
+        painter.setBrush(QColor(theme.SURFACE))
+        painter.drawRoundedRect(
+            QRectF(line / 2, line / 2, wide - line, high - line),
+            theme.RADIUS_SM, theme.RADIUS_SM)
+        painter.end()
+        super().paintEvent(event)
 
     def set_text(self, text, duration_ms=2000):
         """Swap the message in place and restart the countdown to closing.
@@ -1304,7 +1337,7 @@ class GridSelection:
         if not ids:
             return
         if not confirm(self, f"Delete {self.SELECTION_NOUN[1].capitalize()}",
-                       f"Delete {self._selection_count(len(ids))}?"):
+                       f"Delete {self._selection_count(len(ids))}?", danger=True):
             return
         removed = []   # (index, record) as they were on disk, for undo
 
@@ -6040,12 +6073,15 @@ class _SmoothButton(QObject):
         stroke = max(1.0, round(ratio)) / ratio
         origin = button.mapTo(button.window(), QPoint(0, 0))
 
-        def snap(value, offset):
-            return round((value + offset) * ratio) / ratio - offset
+        # Inward, never to the nearest: rounded out, the line lay outside the
+        # button and was cut off (1 January 2027, the left of a "No").
+        def snap(value, offset, whole):
+            return whole(round((value + offset) * ratio, 3)) / ratio - offset
 
-        outer = QRectF(QPointF(snap(0, origin.x()), snap(0, origin.y())),
-                       QPointF(snap(button.width(), origin.x()),
-                               snap(button.height(), origin.y())))
+        outer = QRectF(QPointF(snap(0, origin.x(), math.ceil),
+                               snap(0, origin.y(), math.ceil)),
+                       QPointF(snap(button.width(), origin.x(), math.floor),
+                               snap(button.height(), origin.y(), math.floor)))
         radius = theme.RADIUS_SM
         shape = QPainterPath()
         shape.addRoundedRect(outer, radius, radius)
@@ -6148,8 +6184,10 @@ def _message_dialog(parent, title, text, accept_text, reject_text=None,
     dialog.setMinimumWidth(400)
     frameless_dialog(dialog, title=title)
     # A question asked from Settings inherits Settings' sheet, so it wears
-    # Settings' drawn buttons too.
-    if getattr(parent, "SMOOTH_BUTTONS", False):
+    # Settings' drawn buttons too. So does every red question, wherever it is
+    # asked: the owner, 1 January 2027, with a picture of Settings' outlined
+    # Yes, "like this!", then "Match them all".
+    if danger or getattr(parent, "SMOOTH_BUTTONS", False):
         smooth_buttons(dialog)
     return dialog
 
@@ -6168,6 +6206,46 @@ def inform(parent, title, text, ok_text="OK"):
     """A themed notice with one OK. For what a toast is too quiet for;
     Enter and Esc both dismiss it."""
     _message_dialog(parent, title, text, ok_text).exec()
+
+
+def ask_text(parent, title, value="", placeholder="", accept_text="Save",
+             limit=60, problem=None) -> str:
+    """A themed one-line question. The text, or "" when it is closed.
+
+    `problem(text)` names what is wrong with an answer, or "": it is said
+    under the field and the dialog stays up, rather than closing on a name
+    that could not be used."""
+    dialog = _message_dialog(parent, title, "", accept_text, "Cancel")
+    body = dialog.layout()
+    # The dialog's own message line, moved under the field to say what is
+    # wrong. Index 0 is the heading frameless_dialog put in.
+    note = body.itemAt(1).widget()
+    note.setStyleSheet(f"color: {theme.DANGER}; background: transparent;")
+    note.hide()
+    field = QLineEdit(value)
+    field.setMaxLength(limit)
+    field.setPlaceholderText(placeholder)
+    field.selectAll()
+    body.insertWidget(1, field)
+    accept = next(b for b in dialog.findChildren(QPushButton)
+                  if b.text() == accept_text)
+    accept.clicked.disconnect()
+
+    def done():
+        wrong = problem(field.text()) if problem is not None else ""
+        if wrong:
+            note.setText(wrong)
+            note.show()
+            field.setFocus()
+            return
+        dialog.accept()
+
+    accept.clicked.connect(done)
+    field.textEdited.connect(lambda _text: note.hide())
+    field.setFocus()
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return ""
+    return field.text().strip()
 
 
 class _CoveredFreeze(QObject):

@@ -73,7 +73,7 @@ try:
 except Exception:
     net = None
 
-READING = ("manga", "manhwa", "manhua", "novel")
+READING = ("manga", "manhwa", "manhua", "novel", "comic")
 COVERS = DATA_DIR / "image_cache"
 
 # token -> (where it came from, headers it needs). Remote pictures and
@@ -123,14 +123,23 @@ def remote_url(url, headers=None):
     url = str(url or "").strip()
     if not url:
         return ""
+    if not headers:
+        # A comic's cover reaches here from pages that know only its address.
+        try:
+            from helpers import comic_sources
+            headers = comic_sources.image_headers(url)
+        except Exception:
+            pass
     token = _token(url)
     with _lock:
         _sources[token] = (url, dict(headers or {}))
     return "/img/" + token
 
 
-def cover_url(entry):
-    """This entry's picture, wherever it keeps it.
+def cover_url(entry, file=None):
+    """This entry's picture, wherever it keeps it. `file` is the shelf
+    file it came from, for one art_paths.shelf_file cannot tell by shape:
+    a comics site is the same record as a website.
 
     The order matters: a cached file beats a remote URL because it is
     already on disk, and `poster`/`cover`/`icon` are here because
@@ -187,7 +196,7 @@ def cover_url(entry):
             # heal_missing_art is a no-op for anything whose own field
             # is already on disk and runs once per entry per process.
             if key in ("icon", "image"):
-                art_paths.heal_missing_art(entry)
+                art_paths.heal_missing_art(entry, file)
             return found
     for key in ("art", "cover_url", "poster", "cover", "image"):
         value = str(entry.get(key) or "")
@@ -206,7 +215,7 @@ def cover_url(entry):
     # once and not asked again - 1.3ms warm, 24ms cold, once per entry
     # per process (the blank Stremio tile the owner photographed). A
     # game's cover or a site's favicon is a network fetch, queued.
-    return local_url(art_paths.heal_missing_art(entry, inline_icon=True))
+    return local_url(art_paths.heal_missing_art(entry, file, inline_icon=True))
 
 
 def hero_for(entry):
@@ -262,7 +271,8 @@ def hero_for(entry):
     if not logo:
         try:
             from helpers import artwork
-            logo = local_url(artwork.cached_logo(entry))
+            if str(entry.get("type") or "") != "Comic":     # see hero_logo
+                logo = local_url(artwork.cached_logo(entry))
         except Exception:
             logo = ""
     return {
@@ -322,7 +332,7 @@ def _thin_banner_cover(entry):
         return False
 
 
-READING_KINDS = ("manga", "manhwa", "manhua", "novel", "other")
+READING_KINDS = ("manga", "manhwa", "manhua", "novel", "comic", "other")
 
 
 def _latest_line(entry):
@@ -345,7 +355,7 @@ def _reading_genres(entry):
     genres = entry.get("genres")
     if isinstance(genres, list) and genres:
         return genres
-    if str(entry.get("type") or "").strip().lower() == "novel":
+    if str(entry.get("type") or "").strip().lower() in ("novel", "comic"):
         return []
     try:
         from helpers import discover
@@ -992,6 +1002,13 @@ def pages(entry_id, index):
                 "label": row["label"], "key": row["key"], "index": index,
                 "total": len(found), "medium": "novel",
                 "title": str(entry.get("title") or ""), "reason": reason}
+    comic = chapter.get("source") == "comic"
+    if comic and index > 0:
+        try:
+            from helpers import comic_sources
+            comic_sources.prefetch(found[index - 1])
+        except Exception:
+            pass
     reason = ""
     if not urls:
         # Found by the aggressive reader pass of 6 September 2026: two
@@ -1015,6 +1032,8 @@ def pages(entry_id, index):
     return {"pages": urls, "count": len(urls), "label": row["label"],
             "key": row["key"], "index": index, "total": len(found),
             "medium": medium if medium in READING else "manga",
+            # A scanned comic is separate pages; WEBTOON's are one strip.
+            "paged": bool(comic and chapter.get("site_id") == "archive"),
             "title": str(entry.get("title") or ""), "reason": reason}
 
 
@@ -1348,7 +1367,8 @@ def hero_logo(entry_id):
     and artwork's marker keeps it from being asked for again for 6h.
     """
     entry = entry_by_id(entry_id)
-    if entry is None:
+    # By name, "Avengers" the comic would wear a film's or a cartoon's logo.
+    if entry is None or str(entry.get("type") or "") == "Comic":
         return {"logo": ""}
     try:
         from helpers import artwork
@@ -1382,7 +1402,7 @@ def featured_art(title, imdb="", kind=""):
     below simply holds whichever got furthest.
     """
     title = str(title or "").strip()
-    if not title:
+    if not title or str(kind or "").strip().lower() == "comic":   # see hero_logo
         return {"backdrop": "", "logo": ""}
     probe = {"title": title, "imdb_id": str(imdb or ""),
              "type": str(kind or "")}
