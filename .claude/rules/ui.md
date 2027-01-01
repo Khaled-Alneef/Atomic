@@ -1601,6 +1601,13 @@ needs:
   and his outline went with the forest. The count that tells them apart is still
   edges that move at once (motion.JUMP_SHARE): 0.30-0.57 for him, 0.05 at most for
   titles, fading or not. The shot then plays the film's own frames.
+- **Or stands, is gone and stands again** (30 December 2026, Yozakura S02E08 20:13: a
+  small dog on twos before a 28px pan, in chips). The pan was too fast to say where it
+  jumped to, so the count of still edges is watched instead (12,950, 456, 12,897:
+  motion.STOOD_MANY, GONE), only under a pan over THING_FAST. Loose limits stopped clean
+  pans under credits, a tilt over a field and two men by a car: each was found by running
+  old against new over whole minutes and looking at every run that changed. That shot
+  now steps at 24. A smaller creature, or a slower pan, is not caught.
 - **A blurred thing in front of a pan outruns it** (28 December 2026, Yozakura
   S01E16 22:19: an arm at 1.75x the sky, an eased pan of up to 33px a frame). Only
   soft places are looked for further along the camera's way (motion.NEAR), and an
@@ -1625,6 +1632,10 @@ needs:
   test knew only the bottom band. The dots round the names were a filter reading every
   second pixel of a speckled mask. **A control the shader does not carry proves
   nothing**: five of ten here were at 24 before and after; print the carried share.
+- **So are black words, by a stricter black** (the same day, Yozakura S02E03 11:05, "the
+  next day" over a tilt with its brackets stepped: motion.BLACK). Printed black reads 0,
+  dark things in a film 7-18 of 255; by INK_DARK a suitcase's handle was held as a letter.
+  194 -> 2.8 damaged pixels a picture.
 - **The bench takes his GPU.** Five unthrottled ffmpeg runs lost his player 122
   frames in a second and switched smoothing off while he watched ("on ep 22 7:07
   the smoothing did not work!"; the shader carried that shot). Give every run
@@ -1686,6 +1697,12 @@ needs:
   (29 December 2026, lines at the Motion Smoothing panel's corners). At 125% the
   panel, its region and each corner were rounded separately: 21 of 64 panels had a
   one-pixel gap or overlap, 0 after (`player._native_box`). Invisible at 100%.
+  **His 2K panel is drawn at 1.3333, not 125%** (screen_scale: 2560/1920), and that
+  fix was tried at 1, 1.25 and 1.5 only: he saw the lines again the next day, 12 of
+  48 panels at 1.3333. The hole is cut with SetWindowRgn now, from the same squares as
+  the pieces (`_corner_boxes`), and a piece is shown before it is placed, because a
+  show puts it back on Qt's rounding. 0 of 48 at 1, 1.25, 1.3333, 1.5 and 1.75. Try
+  any player window at 1.3333 (`QT_SCREEN_SCALE_FACTORS`).
 - **Look for his own run before a build**: he runs `app\Atomic.exe` himself, and
   build.py ends by deleting `app\`. On 29 December 2026 a build was stopped 30s
   into it while he was watching; it was built into another folder instead.

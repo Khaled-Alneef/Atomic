@@ -1980,3 +1980,64 @@ The file mpv is handed (`%TEMP%\atomic-subs-*`) goes the moment mpv has it
 memory for a reload and the sync. At every close `subtitles.drop_watched` deletes the
 kept files and zips of every episode History has ticked, by hand or long ago
 (`subtitle_episodes.json` says whose each is); an unwatched episode's stay.
+
+## A season's songs are known by their sound (30 December 2026)
+
+*"why is the skip intro did not work?"* Mission: Yozakura Family S02E03, a day old: AniSkip,
+TheIntroDB and IntroDB had 0 rows and its chapters are "Scene 1/2/3", so `song_at` had no
+start to look near. `helpers/song_match` finds the songs of another episode of the season in
+it: opening 24.95-114.95, ending 1215.03-1304.97, both right by the frames. A database's
+time always wins; this only fills a kind that has none (`player._listen_for_songs`,
+source "sound").
+
+- One bit a sample, the sign of the sound at 500Hz, compared by XOR. The same song reads
+  0.87-0.98 across releases, anything else 0.66 at most, over five Family Guy files too.
+- The prints are kept (`song_prints.json`), learnt from the episode playing once a
+  source has timed it. Before that, an earlier episode still in the cache is read. **With
+  neither, there is no button**: the first episode of a season nobody has timed.
+- A new ending song in the middle of a season is not heard (S01E01's reads 0.59).
+- **`speech_sync._decode` read its file before mpv had closed it**: 114 of 180 runs came
+  back short or empty. It ends mpv first now, which the subtitles' voice check gains by too.
+- **mpv's own http reader cannot seek a link** here; it read on from the front and called an
+  ending 2.4s early. `player_seekable_stream_patch._open_direct` is handed to it. A test
+  server on 127.0.0.1 is taken for the torrent engine, not a link (`remote_file._LOOPBACK`),
+  which hid that for an hour. Not run on a real debrid link.
+
+## "S02 Part 2 - E08" is S02E20 (30 December 2026)
+
+*"the op is not detected on the ep I am watching!!!"* His Mission: Yozakura Family S02E08
+opened on "[Onalrie] ... S02 Part 2 - E08", which is "Mission 47", the eighth episode of the
+second half. `_strip_noise` takes "Part 2" out before any number is read, so it matched.
+
+- `indexers.other_part` refuses a part this episode is not in. The parts are the breaks over
+  45 days in Cinemeta's own air dates (S2: 1-12, 13-24); no dates, no verdict. Only "Part"
+  straight after a stated season counts: "S02E08 The Trial Part 2" is a name. It refused
+  Onalrie and Erai-raws rows for E08 and E09. **Not covered**: E20 is still not offered the
+  Onalrie file, and a wrong number inside the right half is not caught.
+- **Skip times belong to the file, not the episode.** He changed to the right release, whose
+  "Intro" is 161-251, and its chapters were never read. `player._forget_skips` runs on every
+  new path, and the workers answer to `_skip_run`, so a late one of the last file is dropped.
+- A database row refused as story no longer cancels the file's own "Opening" chapter, except
+  one at 0:00 (Studio Apartment's "Intro" is talk).
+- **The build carries `_internal/rd_token.txt`**, so a test copy with no key in Settings still
+  reaches his Real-Debrid account. Hold that file aside for the run, and give the run its own
+  TEMP: the video cache is in it and his Atomic may be playing from it.
+
+## Skip times can belong to another version of the episode (1 January 2027)
+
+*"why is there skip intro appearing in the ep I am watching?"* Re:Zero S01E03, which has
+no opening: the button covered 162.6-252.8, thirty-three spoken lines. AniSkip's row was
+measured on a 2950s file and TheIntroDB puts that episode's credits at 2734s; his file
+runs 1507s. Both had timed the Director's Cut, which reuses the episode numbers, so they
+agreed and outvoted IntroDB's "no intro" and the file's chapters.
+
+- `skiptimes._other_version` drops a row whose `episodeLength` is over 1.25 times longer or
+  shorter than the file (releases of one version: 10% at most over 14 shows; another
+  version: about double), and a source's whole answer when it starts the credits that far
+  past the end. TheIntroDB and IntroDB give no length, so a shorter version is not told.
+- The length is part of `fetch`'s cache key, and `song_match` passes it
+  (`mkv_subs.runtime`, off the header): asked without one, an answer was kept unfiltered.
+- **Record the answers once and replay them for a before/after**: a second live pass went
+  over TheIntroDB's 30 requests per 10s and read as eight changes that were not there.
+- Not covered: S01E09, where IntroDB alone files 40-148 over dialogue. Named chapters
+  refuse it; a file without them still shows the button.

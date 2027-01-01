@@ -2023,14 +2023,25 @@ def _round_overlay(widget, radius=BAR_RADIUS, square=(), smooth=True):
     widget.setMask(region)
 
 
-def _corner_origins(w, h, radius):
-    """Each corner's r x r square, by name, in the widget's coordinates."""
-    return {"tl": (0, 0), "tr": (w - radius, 0),
-            "bl": (0, h - radius), "br": (w - radius, h - radius)}
+def _corner_boxes(body, radius, dpr):
+    """Each corner's square in the overlay's own real pixels, by name:
+    (left, top, side). The hole (_smooth_cut) and the piece that fills it
+    (_SmoothCorners.refresh) both come from here, so they cannot differ."""
+    wide, tall = body[2], body[3]
+    side = max(1, min(int(radius * dpr + 0.5), wide // 2, tall // 2))
+    return {"tl": (0, 0, side), "tr": (wide - side, 0, side),
+            "bl": (0, tall - side, side), "br": (wide - side, tall - side, side)}
 
 
-def _smooth_cut(w, h, radius, square, solid):
-    """The window region under a set of smooth corners (_SmoothCorners).
+def _smooth_cut(hwnd, body, radius, square, solid, dpr):
+    """Give a window its region under a set of smooth corners
+    (_SmoothCorners), in real pixels.
+
+    **SetWindowRgn, not setMask** (30 December 2026, his picture of Motion
+    Smoothing cut at three corners). Qt scales a mask's rectangles one by one,
+    position and size rounded apart. Atomic draws the 2K panel at 1.3333
+    (screen_scale), a scale the fix of the day before was not tried at: 12 of
+    48 panels had a gap or an overlap there, and 1 at 1.25.
 
     Translucent, each rounded corner's r x r square is cut out whole and
     the corner piece is all there is of it - a piece over the window's
@@ -2048,22 +2059,36 @@ def _smooth_cut(w, h, radius, square, solid):
     hard-edged corner of the right colour instead, and the piece then
     only adds the anti-aliased rim: at alpha 255 a piece over the body is
     the body, so nothing changes where they overlap."""
-    rect_kind = QRegion.RegionType.Rectangle
-    region = QRegion(0, 0, w, h, rect_kind)
-    centres = {"tl": (radius, radius), "tr": (w - radius, radius),
-               "bl": (radius, h - radius), "br": (w - radius, h - radius)}
-    inner = radius - 1
-    for name, (x, y) in _corner_origins(w, h, radius).items():
+    gdi32 = ctypes.WinDLL("gdi32")
+    handle = ctypes.c_void_p
+    for make in (gdi32.CreateRectRgn, gdi32.CreateEllipticRgn):
+        make.restype = handle
+    gdi32.CombineRgn.argtypes = [handle, handle, handle, ctypes.c_int]
+    gdi32.DeleteObject.argtypes = [handle]
+    both, either, without = 1, 2, 4         # RGN_AND, RGN_OR, RGN_DIFF
+    region = gdi32.CreateRectRgn(0, 0, body[2], body[3])
+    for name, (x, y, side) in _corner_boxes(body, radius, dpr).items():
         if name in square:
             continue
-        box = QRegion(x, y, radius, radius, rect_kind)
-        region = region.subtracted(box)
+        box = gdi32.CreateRectRgn(x, y, x + side, y + side)
+        gdi32.CombineRgn(region, region, box, without)
+        inner = side - max(1, int(dpr + 0.5))
         if solid and inner > 0:
-            cx, cy = centres[name]
-            disc = QRegion(cx - inner, cy - inner, 2 * inner, 2 * inner,
-                           QRegion.RegionType.Ellipse)
-            region = region.united(disc.intersected(box))
-    return region
+            cx = side if name in ("tl", "bl") else body[2] - side
+            cy = side if name in ("tl", "tr") else body[3] - side
+            disc = gdi32.CreateEllipticRgn(cx - inner, cy - inner,
+                                           cx + inner + 1, cy + inner + 1)
+            gdi32.CombineRgn(disc, disc, box, both)
+            gdi32.CombineRgn(region, region, disc, either)
+            gdi32.DeleteObject(disc)
+        gdi32.DeleteObject(box)
+    user32 = ctypes.WinDLL("user32")
+    user32.SetWindowRgn.argtypes = [handle, handle, wintypes.BOOL]
+    # Windows owns the region from here, unless the call failed.
+    if not user32.SetWindowRgn(hwnd, region, True):
+        gdi32.DeleteObject(region)
+        return False
+    return True
 
 
 def _native_box(widget):
@@ -2197,6 +2222,7 @@ class _SmoothCorners(QObject):
         self.pieces = {}
         self.released = False       # release(): the owner is being retired
         self._drawn = None          # what the pieces were last pushed for
+        self._cut = None            # what the window was last cut for
         owner.installEventFilter(self)
         owner.destroyed.connect(self._drop)
 
@@ -2285,12 +2311,21 @@ class _SmoothCorners(QObject):
         radius = max(0, min(self.radius, w // 2, h // 2))
         if radius == 0:
             return
-        region = _smooth_cut(w, h, radius, self.square, self.alpha >= 255)
         try:
-            if owner.mask() != region:
-                owner.setMask(region)
+            hwnd = int(owner.winId())
+            dpr = float(owner.devicePixelRatioF() or 1.0)
+            body = _native_box(owner)
+            if body is None:
+                return
+            solid = self.alpha >= 255
+            key = (hwnd, body[2:], radius, tuple(sorted(self.square)), solid, dpr)
+            if key != self._cut and _smooth_cut(hwnd, body, radius, self.square,
+                                                solid, dpr):
+                self._cut = key
         except RuntimeError:
             pass
+        except Exception:
+            logs.exception("An overlay's corners could not be cut")
 
     def piece_hwnds(self):
         found = set()
@@ -2344,29 +2379,22 @@ class _SmoothCorners(QObject):
                                       and self.pieces[name].isVisible()
                                       for name in wanted):
             return          # nothing moved: no render, no push, no raise
-        origins = _corner_origins(w, h, radius)
-        # **Each piece stands on the real pixels its hole was cut from** (29
-        # December 2026, his picture of Motion Smoothing: "why is the window as
-        # some lines"). At 125% the panel, its region and a piece were rounded
-        # to whole pixels each on its own, and a piece landed a pixel short of
-        # its hole or over the body: a light line, or a dark one, down the
-        # square's inner side. Of 64 panels at 1.25, 21 had a fault, 957 pixels
-        # short and 653 over in all; none after, nor at 1.0 and 1.5.
-        def device(value):
-            return int(value * dpr + 0.5)       # as Qt rounds the region
-
-        body = _native_box(owner) or (device(geometry.x()), device(geometry.y()),
-                                      device(w), device(h))
+        # Each piece stands on the real pixels its hole was cut from: a pixel
+        # short is a light line over the video, a pixel over is a dark one.
+        body = _native_box(owner)
+        if body is None:
+            return
+        boxes = _corner_boxes(body, radius, dpr)
         # The panel as drawn, in its own units: a whole number of real pixels.
         real_w, real_h = body[2] / dpr, body[3] / dpr
         columns = {}
         for name in wanted:
-            x, y = origins[name]
+            left, top, side = boxes[name]
             # The ground beside the square, inside the mask (see above).
             col_x = radius if name in ("tl", "bl") else w - radius - 1
             if col_x not in columns:
                 column = QImage(max(1, int(round(dpr))),
-                                max(1, int(round(h * dpr))),
+                                max(1, body[3]),
                                 QImage.Format.Format_ARGB32_Premultiplied)
                 column.fill(0)
                 column.setDevicePixelRatio(dpr)
@@ -2390,10 +2418,7 @@ class _SmoothCorners(QObject):
                 columns[col_x] = column
             column = columns[col_x]
             edge = QColor.fromRgba(column.pixel(0, 0))
-            left, top = device(x), device(y)
-            wide = max(1, min(device(x + radius), body[2]) - left)
-            tall = max(1, min(device(y + radius), body[3]) - top)
-            image = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
+            image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
             image.fill(0)
             image.setDevicePixelRatio(dpr)
             painter = QPainter(image)
@@ -2413,7 +2438,7 @@ class _SmoothCorners(QObject):
             # The curve, antialiased, at the owner's DWM alpha: a mask
             # image over the whole piece, so the pixels outside the
             # outline go to nothing too.
-            mask = QImage(wide, tall, QImage.Format.Format_ARGB32_Premultiplied)
+            mask = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
             mask.fill(0)
             mask.setDevicePixelRatio(dpr)
             painter = QPainter(mask)
@@ -2432,7 +2457,8 @@ class _SmoothCorners(QObject):
             if piece is None:
                 piece = _CornerPiece(parent)
                 self.pieces[name] = piece
-            piece.setGeometry(geometry.x() + x, geometry.y() + y, radius, radius)
+            piece.setGeometry(geometry.x() + int(left / dpr),
+                              geometry.y() + int(top / dpr), radius, radius)
             try:
                 hwnd = int(piece.winId())
                 user32 = ctypes.windll.user32
@@ -2440,15 +2466,18 @@ class _SmoothCorners(QObject):
                 user32.SetWindowLongW(hwnd, _GWL_EXSTYLE,
                                       style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT)
                 from helpers import player_top_bar_live_patch as live_bar
+                # Shown before it is placed: a show puts the piece back on
+                # Qt's own rounding (at 1.3333, a pixel off in 12 of 48).
+                # Nothing is seen of it until the push below.
+                if not piece.isVisible():
+                    piece.show()
                 # NOZORDER | NOACTIVATE
                 user32.SetWindowPos(ctypes.c_void_p(hwnd), None, body[0] + left,
-                                    body[1] + top, wide, tall, 0x0004 | 0x0010)
-                live_bar._push_layered(piece, image, wide, tall)
+                                    body[1] + top, side, side, 0x0004 | 0x0010)
+                live_bar._push_layered(piece, image, side, side)
             except Exception:
                 logs.exception("A smooth corner could not be drawn")
                 continue
-            if not piece.isVisible():
-                piece.show()
             _raise_native(piece)
         self._drawn = key
 
@@ -2766,6 +2795,7 @@ class _WorkBridge(QObject):
     opening_widened = Signal(object, object, int)   # old row, new row, run
     chapters_shifted = Signal(float, int)           # seconds, run
     song_found = Signal(str, float, float, int)     # kind, start, end, run
+    song_heard = Signal(str, float, float, int)     # the same, by its sound
     sub_file_ready = Signal(str, str, int)  # path, label, run
     logo_ready = Signal(str, int)           # local png path, run
     # Cinemeta's real episode list for this title. No run: it belongs to
@@ -4448,6 +4478,7 @@ class PlayerPage(GlassPage):
         self._work.opening_widened.connect(self._on_opening_widened)
         self._work.chapters_shifted.connect(self._on_chapters_shifted)
         self._work.song_found.connect(self._on_song_found)
+        self._work.song_heard.connect(self._on_song_heard)
         self._work.sub_file_ready.connect(self._on_subtitle_file)
         self._work.logo_ready.connect(self._on_logo)
         self._work.meta_ready.connect(self._on_meta)
@@ -4515,6 +4546,9 @@ class PlayerPage(GlassPage):
         self._skips = []
         self._story_chapters = []
         self._chapter_spans = []
+        # Which file the skip checks belong to; a worker of the last one's
+        # answers to a number that has moved. See _forget_skips.
+        self._skip_run = 0
         # A resolution the user pinned by hand (see _switch_stream). It
         # holds for the whole episode now, not just until the pick loads.
         self._requested_quality = None
@@ -6555,13 +6589,7 @@ class PlayerPage(GlassPage):
         # A new episode has its own opening, its own chapters and its own
         # AniSkip row - keeping the last one's would offer to skip into
         # the middle of this one.
-        self._skips = []
-        self._story_chapters = []
-        self._chapter_spans = []
-        self._skips_asked = False
-        # Whether the crowd lookup has reported for this episode - see
-        # _current_skip, which holds a 0:00 chapter opening until it has.
-        self._skips_answered = False
+        self._forget_skips()
         # A resolution the user pinned by hand. Cleared *here*, at an
         # episode boundary, and nowhere else on the success path - see
         # _on_stream_prepared for the report that made that the rule.
@@ -10630,6 +10658,9 @@ class PlayerPage(GlassPage):
             self.seek_bar.set_position(self._position)
             self._update_time_label()
             self._check_watched()
+            # Two files of one length: no new duration ever arrives.
+            if self._file_ready and self._duration:
+                self._ask_skips()
             self._refresh_skip_button()
             self._maybe_prewarm_next()
             if self._resume_target is not None and self._position >= \
@@ -10663,6 +10694,12 @@ class PlayerPage(GlassPage):
             # Kept for helpers/mkv_subs: an embedded track can only
             # be read out of the file mpv is actually playing, and
             # only when that is a local one - _embedded_feedstock.
+            # And another file has its own chapters and its own cut. They
+            # were read once an episode, so after a change of source the last
+            # file's stood: his S02E08 (30 December 2026) had "Intro" at 161s
+            # and no button, because the file before it had none to offer.
+            if value and str(value) != self._playing_path:
+                self._forget_skips()
             self._playing_path = str(value or "")
             # Another source is another cut, maybe: its rows are
             # measured again (a no-op while the search is running, or
@@ -10676,14 +10713,9 @@ class PlayerPage(GlassPage):
             # The file is loaded by the time a duration exists, so its
             # chapters are readable now - and AniSkip wants the length,
             # which is what lets it reject an interval belonging to a
-            # different cut of the episode. Once per run, not once per
+            # different cut of the episode. Once per file, not once per
             # duration update.
-            if not self._skips_asked:
-                self._skips_asked = True
-                self._skips = self._skips_from_chapters()
-                self._refresh_skip_button()
-                self._check_chapter_times()
-                self._load_skip_times()
+            self._ask_skips()
         elif name == "demuxer-cache-time" and value is not None:
             # Kept on the page as well as drawn: it is what tells a seek
             # whether its target is data mpv already holds or data the
@@ -14958,6 +14990,30 @@ class PlayerPage(GlassPage):
         self.toggle_pause()
 
     # ---- skipping the opening / ending -------------------------------
+    def _forget_skips(self):
+        """Another file, or another episode: nothing known of the last one's
+        openings and endings applies, nor anything still being worked out."""
+        self._skip_run += 1
+        self._skips = []
+        self._story_chapters = []
+        self._chapter_spans = []
+        self._chapter_starts = []
+        self._numbered_chapters = set()
+        self._skips_asked = False
+        # Whether the crowd lookup has reported for this file - see
+        # _current_skip, which holds a 0:00 chapter opening until it has.
+        self._skips_answered = False
+
+    def _ask_skips(self):
+        """This file's chapters, and the databases, once."""
+        if self._skips_asked:
+            return
+        self._skips_asked = True
+        self._skips = self._skips_from_chapters()
+        self._refresh_skip_button()
+        self._check_chapter_times()
+        self._load_skip_times()
+
     def _skips_from_chapters(self):
         """Skip intervals taken from the file's own chapter markers.
 
@@ -15103,7 +15159,7 @@ class PlayerPage(GlassPage):
         if skiptimes is None or not self.episode:
             return
         title = (self.entry or {}).get("title") or ""
-        season, episode, run = self.season, self.episode, self._run
+        season, episode, run = self.season, self.episode, self._skip_run
         spans = list(getattr(self, "_chapter_spans", None) or [])
         try:
             from windows import tracker
@@ -15144,7 +15200,7 @@ class PlayerPage(GlassPage):
             # An empty list is a real answer: it means the crowd has
             # nothing, so the file's own chapters are all there is and
             # they should be trusted.
-            if not self._closing and run == self._run:
+            if not self._closing and run == self._skip_run:
                 self._work.skips_ready.emit(list(found or []), run)
 
         self._spawn(worker)
@@ -15165,7 +15221,7 @@ class PlayerPage(GlassPage):
             return False
 
     def _on_skips(self, found, run):
-        if self._closing or run != self._run:
+        if self._closing or run != self._skip_run:
             return
         # The crowd has now spoken, whatever it said - see _current_skip
         # for what was being held back until it did.
@@ -15211,7 +15267,6 @@ class PlayerPage(GlassPage):
         # Live action is untouched: AniSkip is keyed by MyAnimeList id
         # and answers nothing at all there, so `crowd` is empty and
         # every chapter marker stands exactly as before.
-        crowd_kinds = {row.get("type") for row in found}
         # **The release's chapters can refuse a lone crowd interval**
         # (19 December 2026). His Studio Apartment S01E01, EMBER, chapters
         # Intro 0-126 / Main EP 126-1325 / ED / PV: AniSkip's one
@@ -15242,16 +15297,23 @@ class PlayerPage(GlassPage):
                     continue
                 judged.append(row)
             found = judged
+        # Counted here, not before: a row just refused as story has no say in
+        # whether the file's own "Opening" chapter stands. It had one until
+        # 30 December 2026 - chapter 6-96 right, database 161-251 refused,
+        # and no button at all. A chapter at 0:00 still loses to either:
+        # Studio Apartment's "Intro" is two spoken minutes.
+        crowd_kinds = {row.get("type") for row in found}
+        filed_kinds = {row.get("type") for row in filed}
         crowd_openings = [row for row in found
                           if row.get("type") == skiptimes.OPENING]
         kept = []
         for row in self._skips:
             if (row.get("source") == "chapters"
                     and row.get("type") == skiptimes.OPENING
-                    and skiptimes.OPENING in crowd_kinds):
+                    and skiptimes.OPENING in filed_kinds):
                 if float(row.get("start") or 0.0) < CHAPTER_OPENING_MIN_START_S:
                     continue
-                if not any(self._overlaps(row, other) for other in crowd_openings):
+                if skiptimes.OPENING in crowd_kinds and not any(self._overlaps(row, other) for other in crowd_openings):
                     continue
             kept.append(row)
         have = {row.get("type") for row in kept
@@ -15278,6 +15340,7 @@ class PlayerPage(GlassPage):
         self._refresh_skip_button()
         self._widen_short_opening(crowd_openings)
         self._find_songs(filed)
+        self._listen_for_songs()
 
     # How often an arriving file is asked again for the stretch a song is in.
     SONG_POLL_S = 4.0
@@ -15302,12 +15365,12 @@ class PlayerPage(GlassPage):
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
-        run = self._run
+        run = self._skip_run
 
         def worker():
             try:
                 lines = {}
-                while wanted and not self._closing and run == self._run:
+                while wanted and not self._closing and run == self._skip_run:
                     lines = lines or sub_sync.reference_lines(media, finished=finished)
                     for kind, starts in list(wanted.items()) if lines else ():
                         spans = [s for start in starts
@@ -15338,7 +15401,7 @@ class PlayerPage(GlassPage):
         self._spawn(worker)
 
     def _on_song_found(self, kind, start, end, run):
-        if self._closing or run != self._run:
+        if self._closing or run != self._skip_run:
             return
         rows = []
         for row in self._skips:
@@ -15351,6 +15414,51 @@ class PlayerPage(GlassPage):
             rows.append(row)
         self._skips = skiptimes._resolve_overlaps(
             sorted(rows, key=lambda r: float(r.get("start") or 0.0)))
+        logs.info("skip offer: " + skiptimes.describe(self._skips))
+        self._refresh_skip_button()
+
+    def _listen_for_songs(self):
+        """The songs no source has a time for, found by their sound from
+        another episode of the season, and the ones with a time kept for the
+        next - helpers/song_match has the why. Off the UI thread, for as long
+        as this episode's file is still arriving."""
+        if sub_sync is None or not self.episode:
+            return
+        run = self._skip_run
+        entry, season, episode = dict(self.entry or {}), self.season, self.episode
+        try:
+            from windows import tracker
+            imdb = tracker._entry_imdb_id(self.entry) or _imdb_of(self.entry)
+        except Exception:
+            imdb = _imdb_of(self.entry)
+
+        def worker():
+            try:
+                from helpers import song_match
+                session = song_match.Session(entry, imdb, season, episode)
+                while not self._closing and run == self._skip_run and not session.done:
+                    media = self._sync_media()
+                    remote = sub_sync.is_remote(media)
+                    playing = str(getattr(self, "_playing_path", "") or "")
+                    for kind, start, end in session.step(
+                            media, remote, bool(playing) and "://" not in playing,
+                            float(self._duration or 0.0),
+                            float(self._position or 0.0), list(self._skips)):
+                        self._work.song_heard.emit(kind, start, end, run)
+                    time.sleep(self.SONG_POLL_S)
+            except Exception:
+                logs.exception("song print: the check failed")
+
+        self._spawn(worker)
+
+    def _on_song_heard(self, kind, start, end, run):
+        if self._closing or run != self._skip_run \
+                or any(row.get("type") == kind for row in self._skips):
+            return
+        self._skips = skiptimes._resolve_overlaps(sorted(
+            self._skips + [{"type": kind, "start": start, "end": end,
+                            "source": "sound", "sources": ["sound"]}],
+            key=lambda row: float(row.get("start") or 0.0)))
         logs.info("skip offer: " + skiptimes.describe(self._skips))
         self._refresh_skip_button()
 
@@ -15379,7 +15487,7 @@ class PlayerPage(GlassPage):
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
-        run, crowd = self._run, [dict(c) for c in crowd]
+        run, crowd = self._skip_run, [dict(c) for c in crowd]
 
         def worker():
             try:
@@ -15390,7 +15498,7 @@ class PlayerPage(GlassPage):
                             or time.monotonic() >= stop:
                         break
                     time.sleep(self.SUB_SYNC_POLL_S)
-                    if self._closing or run != self._run:
+                    if self._closing or run != self._skip_run:
                         return
                 wide = skiptimes.misfiled_opening(row, lines)
                 if wide is row:
@@ -15402,7 +15510,7 @@ class PlayerPage(GlassPage):
                 elif wide is row:
                     logs.info("short opening kept: " + skiptimes.describe([row])
                               + ("" if lines else " (no subtitle lines to check)"))
-                elif not self._closing and run == self._run:
+                elif not self._closing and run == self._skip_run:
                     self._work.opening_widened.emit(row, wide, run)
             except Exception:
                 logs.exception("short opening: the check failed")
@@ -15418,7 +15526,7 @@ class PlayerPage(GlassPage):
             return
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
-        run = self._run
+        run = self._skip_run
 
         def worker():
             try:
@@ -15429,12 +15537,12 @@ class PlayerPage(GlassPage):
                             or time.monotonic() >= stop:
                         break
                     time.sleep(self.SUB_SYNC_POLL_S)
-                    if self._closing or run != self._run:
+                    if self._closing or run != self._skip_run:
                         return
                 shift = skiptimes.chapter_shift(starts, keys)
                 logs.info(f"chapter times: {len(starts)} marks against "
                           f"{len(keys)} keyframes, moved {shift:+.2f}s")
-                if shift and not self._closing and run == self._run:
+                if shift and not self._closing and run == self._skip_run:
                     self._work.chapters_shifted.emit(shift, run)
             except Exception:
                 logs.exception("chapter times: the check failed")
@@ -15442,7 +15550,7 @@ class PlayerPage(GlassPage):
         self._spawn(worker)
 
     def _on_chapters_shifted(self, shift, run):
-        if self._closing or run != self._run:
+        if self._closing or run != self._skip_run:
             return
         self._skips = [
             dict(row, start=max(0.0, float(row["start"]) + shift),
@@ -15454,7 +15562,7 @@ class PlayerPage(GlassPage):
         self._refresh_skip_button()
 
     def _on_opening_widened(self, row, wide, run):
-        if self._closing or run != self._run or row not in self._skips:
+        if self._closing or run != self._skip_run or row not in self._skips:
             return
         self._skips = skiptimes._resolve_overlaps(sorted(
             [wide if r == row else r for r in self._skips],

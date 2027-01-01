@@ -2102,6 +2102,16 @@ def _contiguous_seasons(all_stated) -> int:
 NEAR_SEASON_MARGIN = 1
 
 
+def _season_parts(entry, season) -> list:
+    """The parts `season` aired in, off the episode list on disk."""
+    try:
+        from . import stremio
+        meta = stremio.cached_meta((entry or {}).get("imdb_id"))
+        return indexers.season_parts((meta or {}).get("videos"), season)
+    except Exception:
+        return []
+
+
 def _drop_wrong_season(rows, season, episode, entry=None, arc_map=None) -> list:
     """One source's whole answer, with the rows that contradict the
     request taken out.
@@ -2215,8 +2225,14 @@ def _drop_wrong_season(rows, season, episode, entry=None, arc_map=None) -> list:
         every = set().union(*stated, *arced) if stated else set()
         bound = max(_max_known_season(entry), _contiguous_seasons(every),
                     season)
+        parts = _season_parts(entry, season)
         kept = []
         for name, seasons, arc_seasons, row in zip(names, stated, arced, rows):
+            # Its other half, numbered from 1 again - indexers.other_part.
+            if indexers.other_part(name, season, episode, parts):
+                logs.info(f"streams: not S{season:02d}E{int(episode):02d}, "
+                          f"another part of the season: {name[:90]}")
+                continue
             # A re-cut of the show is no episode of it - indexers.is_recut.
             if indexers.is_recut(name):
                 continue

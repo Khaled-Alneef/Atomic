@@ -30,6 +30,19 @@ update_did_not_install = False
 # version -> what changed, in the user's terms. Newest first is not
 # required; they get sorted by version when shown.
 NOTES = {
+    "3.58": [
+        "Skip Intro no longer comes up over the story when its time belongs to "
+        "another version of the episode, such as a longer Director's Cut.",
+        "Skip Intro and Next Episode can appear on new episodes nobody has "
+        "timed yet: Atomic recognises the songs from another episode of the "
+        "season.",
+        "Changing the source while watching gives you the skip times of the "
+        "new video.",
+        "A season in two parts no longer plays an episode from the wrong part.",
+        "Motion smoothing keeps black captions whole, and small characters no "
+        "longer break up when the camera moves fast.",
+        "The player's windows have clean round corners on more screens.",
+    ],
     "3.57": [
         "Arabic subtitles from TheSubtitleDB, with no key needed. They are "
         "tried before SubDL, so its daily downloads last longer.",
