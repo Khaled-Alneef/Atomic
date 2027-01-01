@@ -2022,3 +2022,22 @@ second half. `_strip_noise` takes "Part 2" out before any number is read, so it 
 - **The build carries `_internal/rd_token.txt`**, so a test copy with no key in Settings still
   reaches his Real-Debrid account. Hold that file aside for the run, and give the run its own
   TEMP: the video cache is in it and his Atomic may be playing from it.
+
+## Skip times can belong to another version of the episode (1 January 2027)
+
+*"why is there skip intro appearing in the ep I am watching?"* Re:Zero S01E03, which has
+no opening: the button covered 162.6-252.8, thirty-three spoken lines. AniSkip's row was
+measured on a 2950s file and TheIntroDB puts that episode's credits at 2734s; his file
+runs 1507s. Both had timed the Director's Cut, which reuses the episode numbers, so they
+agreed and outvoted IntroDB's "no intro" and the file's chapters.
+
+- `skiptimes._other_version` drops a row whose `episodeLength` is over 1.25 times longer or
+  shorter than the file (releases of one version: 10% at most over 14 shows; another
+  version: about double), and a source's whole answer when it starts the credits that far
+  past the end. TheIntroDB and IntroDB give no length, so a shorter version is not told.
+- The length is part of `fetch`'s cache key, and `song_match` passes it
+  (`mkv_subs.runtime`, off the header): asked without one, an answer was kept unfiltered.
+- **Record the answers once and replay them for a before/after**: a second live pass went
+  over TheIntroDB's 30 requests per 10s and read as eight changes that were not there.
+- Not covered: S01E09, where IntroDB alone files 40-148 over dialogue. Named chapters
+  refuse it; a file without them still shows the button.

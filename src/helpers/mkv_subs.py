@@ -25,12 +25,14 @@ makes an unknown element harmless.
 
 import io
 import os
+import struct
 import time
 
 # Only the elements this needs. Everything else is skipped by its size.
 _SEGMENT = 0x18538067
 _INFO = 0x1549A966
 _TIMESTAMP_SCALE = 0x2AD7B1
+_DURATION = 0x4489
 _TRACKS = 0x1654AE6B
 _TRACK_ENTRY = 0xAE
 _TRACK_NUMBER = 0xD7
@@ -383,6 +385,35 @@ def cue_lines(path, numbers=None, budget_s=4.0, clusters=None):
         return {}
     finally:
         _close(stream, path)
+
+
+def runtime(path, budget_s=1.0) -> float:
+    """How long the file runs, in seconds, as its header says it. 0 when it
+    does not. Only the head is read, so a file still arriving answers too."""
+    stream = None
+    try:
+        stream, start, end = _open(path)
+        if stream is None:
+            return 0.0
+        deadline = time.monotonic() + float(budget_s)
+        for element, size, offset in _walk(stream, end, deadline):
+            if element == _CLUSTER:
+                break
+            if element != _INFO:
+                continue
+            scale, ticks = 1000000, 0.0
+            for child, child_size, _at in _walk(stream, offset + size, deadline):
+                if child == _TIMESTAMP_SCALE:
+                    scale = _read_uint(stream.read(child_size)) or scale
+                elif child == _DURATION and child_size in (4, 8):
+                    ticks = struct.unpack(">f" if child_size == 4 else ">d",
+                                          stream.read(child_size))[0]
+            return ticks * scale / 1e9
+    except Exception:
+        pass
+    finally:
+        _close(stream, path)
+    return 0.0
 
 
 def video_keyframes(path, budget_s=4.0):

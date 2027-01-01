@@ -285,7 +285,8 @@ def learn_from_cache(entry, imdb, season, episode, wanted):
         if not on_disk(path, 0.0, 1.0):
             continue            # a name with nothing behind it
         tried += 1
-        rows = [r for r in skiptimes.fetch(title, season, other, imdb=imdb)
+        rows = [r for r in skiptimes.fetch(title, season, other, imdb=imdb,
+                                           episode_length=mkv_subs.runtime(path))
                 if r["type"] in wanted]
         lines = sub_sync.reference_lines(path) if rows else {}
         for row in rows:

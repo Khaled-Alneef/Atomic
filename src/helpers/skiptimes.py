@@ -466,7 +466,8 @@ def _aniskip(mal, episode, episode_length, timeout):
             continue
         rows.append({"type": kind, "source": "aniskip",
                      "start": interval.get("startTime"),
-                     "end": interval.get("endTime")})
+                     "end": interval.get("endTime"),
+                     "measured_on": result.get("episodeLength")})
     return rows
 
 
@@ -527,6 +528,46 @@ def _introdb(imdb, season, episode, timeout):
             _stamps[(imdb, int(season or 1), int(episode))] = (
                 str(item.get("updated_at") or ""), item.get("submission_count"))
     return rows, bool(body.get("no_intro"))
+
+
+# **Times measured on another version of the episode** (1 January 2027, his
+# "why is there skip intro appearing in the ep I am watching?"). Re:Zero S01E03
+# has no opening; the button was up over 162.6-252.8, thirty-three spoken
+# lines. AniSkip's 165.4 was measured on a 2950s file and TheIntroDB puts that
+# episode's credits at 2734s, where his file runs 1507s: both had timed the
+# Director's Cut, which reuses the episode numbers at twice the length. They
+# agreed with each other, so they outvoted IntroDB's "no intro" and the
+# file's own chapters.
+#
+# Over 14 shows and 91 episodes on AniSkip, releases of one version differ by
+# 10% at most (Frieren S01E02, 1561-1567 against 1470) and another version is
+# about double (Kingdom S01E01 3004, Re:Zero 2950-3470).
+OTHER_VERSION = 1.25
+
+
+def _other_version(source, rows, length) -> list:
+    """The rows of one source's answer that were measured on a file of about
+    this length. AniSkip says the length for each row. The other two give
+    none, so theirs is read off the credits: an ending that starts far past
+    the end of this file says the whole answer is about a longer one."""
+    length = float(length or 0.0)
+    if not length:
+        return rows
+
+    def number(value):
+        try:
+            return float(value or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    if source == "aniskip":
+        return [row for row in rows if not number(row.get("measured_on"))
+                or 1 / OTHER_VERSION <= number(row["measured_on"]) / length
+                <= OTHER_VERSION]
+    if any(row["type"] == ENDING
+           and number(row.get("start")) > length * OTHER_VERSION for row in rows):
+        return []
+    return rows
 
 
 # How near two sources' starts have to be to be the same measurement.
@@ -658,8 +699,14 @@ def _ask_all(title, imdb, season, episode, episode_length, timeout):
                 continue
             if name == "introdb":
                 answer, no_intro = answer
-            rows.extend(answer)
+            fitting = _other_version(name, answer, episode_length)
             words = f"{len(answer)} row(s)"
+            if len(fitting) < len(answer):
+                words += (f" ({len(answer) - len(fitting)} timed on another "
+                          "version of the episode)")
+                if name == "introdb":
+                    no_intro = False
+            rows.extend(fitting)
             if note:
                 words += f", {note}"
             if name == "introdb" and no_intro:
@@ -1017,7 +1064,10 @@ def fetch(title: str, season=None, episode=None, episode_length: float = 0.0,
     if not episode:
         return []
     imdb = str(imdb or "").strip().lower()
-    key = ((title or "").lower(), imdb, int(season or 0), int(episode))
+    # The length is part of the question: the same episode from a file of
+    # another version has other answers (_other_version).
+    key = ((title or "").lower(), imdb, int(season or 0), int(episode),
+           round(float(episode_length or 0.0)))
     now = time.monotonic()
     with _lock:
         row = _skip_cache.get(key)
