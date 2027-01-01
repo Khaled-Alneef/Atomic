@@ -1703,6 +1703,10 @@ needs:
   the pieces (`_corner_boxes`), and a piece is shown before it is placed, because a
   show puts it back on Qt's rounding. 0 of 48 at 1, 1.25, 1.3333, 1.5 and 1.75. Try
   any player window at 1.3333 (`QT_SCREEN_SCALE_FACTORS`).
+  **A hidden window can keep its old size in Windows until it is shown** (1 January
+  2027, the episode list ending above its own corner after full screen), so the cut is
+  made again on the shown window (`_SmoothCorners.refresh`): cut 40px of 901 at the
+  first open before, whole after, at 1, 1.25 and 1.3333.
 - **Look for his own run before a build**: he runs `app\Atomic.exe` himself, and
   build.py ends by deleting `app\`. On 29 December 2026 a build was stopped 30s
   into it while he was watching; it was built into another folder instead.
