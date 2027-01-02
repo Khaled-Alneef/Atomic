@@ -2058,3 +2058,23 @@ MangaDex, AniList or TMDB answers for the manga or film of that name).
   held all six of its connections and left the Sites tab blank.
 - The link cards are the `comicsites` shelf (file `comics.json`); the catalogue's cache is
   `comics_cache.json`.
+
+## A Director's Cut's 12 is not episode 12 (2 January 2027)
+
+*"when I pressed next ep from ep 11 to 12 it played wrong source that spoiled on
+me!!!!"* Re:Zero season 1 was re-edited into 13 double episodes, and packs number
+them 01-13. 943dbbf0's "Re.Zero S1 (Director's Cut)/[Judas] Re Zero S1 Dc - 12.mkv"
+won the race for S01E12 (and for E11 half an hour before): 3010s, the end of the season.
+
+- `indexers.is_directors_cut` ("Shin Henshuu-ban", "DC 12" too) is asked of the
+  release and of the file's own folders, in the row filter, the engine's file choice
+  and the debrid one. **A pack often holds both versions**, so a name listing the cut
+  among several seasons says nothing; the path does. A row keeps them apart in
+  `named`, because `title` has the two lines run together.
+- Torrentio, S01E12: 18 of 100 rows dropped, all the cut; the six good files of
+  mixed packs kept. 26 other episodes of 25 shows: two rows lost, both Evangelion's,
+  whose cut keeps the broadcast numbers.
+- Not covered: a file of the cut that says so nowhere.
+
+The Arabic rows' numbers were out of order after a change of source (6, 7, 8, 4, 1, 5,
+2, 3): `_maybe_start_fit` dropped the last file's order and not its numbers.

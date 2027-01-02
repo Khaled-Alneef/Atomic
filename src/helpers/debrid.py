@@ -499,6 +499,12 @@ def pick_file(files, season=None, episode=None, title=None):
               if r[1].lower().endswith(_VIDEO_SUFFIXES)] or rows
 
     if season and episode:
+        # A Director's Cut beside the seasons has a "12" of its own.
+        if indexers is not None:
+            videos = [r for r in videos
+                      if not indexers.is_directors_cut("", r[1], title or "")]
+            if not videos:
+                return None
         chosen = _episode_row(videos, season, episode)
         if chosen is None:
             # A multi-file listing where no name states the episode is a

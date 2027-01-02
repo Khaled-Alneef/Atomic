@@ -3203,6 +3203,17 @@ def _folder_episode_index(rows, episode):
     return numbers.get(wanted), best_start
 
 
+def _of_directors_cut(info, path, title=None) -> bool:
+    """indexers.is_directors_cut for one file of a torrent: a pack can hold
+    the cut beside the seasons, and both have a "12"."""
+    try:
+        from . import indexers
+        return indexers.is_directors_cut(str(info.name() or ""),
+                                         str(path or ""), str(title or ""))
+    except Exception:
+        return False
+
+
 def _identify_episode_file(info, season, episode, title=None):
     """`(index, strength)` for the file that holds this episode.
 
@@ -3226,7 +3237,8 @@ def _identify_episode_file(info, season, episode, title=None):
         return None, None
     season = int(season)
     rows = [(index, name, _stem(name), _path_seasons(name))
-            for index, name, _size in _video_files(info)]
+            for index, name, _size in _video_files(info)
+            if not _of_directors_cut(info, name, title)]
 
     for index, _name, stem, _seasons in rows:
         match = _EPISODE_RE.search(stem)
@@ -3413,6 +3425,10 @@ def _pick_file_chosen(info, season=None, episode=None, file_index=None, title=No
             seasons = _path_seasons(path)
         except Exception:
             index, stem, seasons = None, "", set()
+        # Whatever pointed at it, a Director's Cut's 12 is not episode 12.
+        if (index is not None and season and episode
+                and _of_directors_cut(info, path, title)):
+            return named
         if index is not None:
             # **What we can see in the file tree beats what the addon
             # says about it.** Measured 25 August 2026: for tt2560140:1:1
@@ -3487,6 +3503,9 @@ def _pick_file_chosen(info, season=None, episode=None, file_index=None, title=No
         return named
     videos = _video_files(info)
     if season and episode and len(videos) > 1:
+        return None
+    if (season and episode and len(videos) == 1
+            and _of_directors_cut(info, videos[0][1], title)):
         return None
     if season and episode and len(videos) == 1:
         # **A single-video release still has to be shown to be the right

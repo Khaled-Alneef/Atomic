@@ -278,6 +278,44 @@ def is_recut(release_title: str) -> bool:
     return bool(_RECUT_RE.search(release_title or ""))
 
 
+# **A Director's Cut is numbered on its own, so its 12 is not episode 12**
+# (2 January 2027, "it played wrong source that spoiled on me!!!!"). Re:Zero's
+# first season was re-edited into 13 double-length episodes; Next from S01E11
+# raced 943dbbf0 and played "Re.Zero S1 (Director's Cut)/[Judas] Re Zero S1 Dc
+# - 12.mkv", 50 minutes of the end of the season. Of Torrentio's 100 rows for
+# that episode, 18 were this cut. Japanese releases call it "Shin Henshuu-ban".
+_DIRECTORS_CUT = (r"(?:director\W{0,2}s?[\s._-]*cut|shin[\s._-]*hens(?:h)?uu?"
+                  r"[\s._-]*ban|\u0440\u0435\u0436\u0438\u0441\u0441[\u0435\u0451]\u0440\u0441\u043a"
+                  r"\w*[\s._-]*\u0432\u0435\u0440\u0441\u0438\w*)")
+_DIRECTORS_CUT_RE = re.compile(_DIRECTORS_CUT, re.I)
+# "S1+S2+OVA+Shin Henshuu Ban": a pack that holds the cut beside the seasons.
+_CUT_IN_LIST_RE = re.compile(
+    rf"[+&]\s*{_DIRECTORS_CUT}|{_DIRECTORS_CUT}\s*[+&]", re.I)
+# The short form, on a file only and only against its number ("Dc - 12",
+# "S01E12 DC.mkv"): "DC" alone is a publisher.
+_DC_FILE_RE = re.compile(
+    r"(?<![a-z0-9])dc[\s._-]{1,3}\d{1,3}(?:v\d)?(?![\da-z])"
+    r"|e\d{1,3}(?:v\d)?[\s._-]+dc\s*(?:$|[\[(]|\.(?:mkv|mp4|avi)\b)", re.I)
+
+
+def is_directors_cut(release: str, path: str = "", title: str = "") -> bool:
+    """Whether the file at `path` in `release` is of a Director's Cut.
+
+    The folders and the file are asked as well as the release, because one
+    pack often holds both: fbc22eee has "Re Zero/... - 12.mkv" and "Re Zero
+    Director's Cut/... - 12.mkv", and the first is the right episode. So a
+    name that lists the cut among several seasons says nothing about any one
+    file. `title` is the entry's own: one named as the cut wants it."""
+    if _DIRECTORS_CUT_RE.search(title or ""):
+        return False
+    folders = [part for part in re.split(r"[\\/\n]", path or "") if part.strip()]
+    for name in [release or "", *folders]:
+        if (_DIRECTORS_CUT_RE.search(name) and not _CUT_IN_LIST_RE.search(name)
+                and len(stated_seasons(name)) < 2):
+            return True
+    return bool(_DC_FILE_RE.search((folders or [release or ""])[-1].strip()))
+
+
 def is_side_content(release_title: str) -> bool:
     """Whether this release is a franchise's extras rather than one of
     its seasons.

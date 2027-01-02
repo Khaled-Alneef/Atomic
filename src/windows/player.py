@@ -8042,8 +8042,16 @@ class PlayerPage(GlassPage):
             return
         self._fit_token += 1
         self._fit_media = media
-        self._sub_fit = {}
+        measured, self._sub_fit = bool(self._sub_fit), {}
         self._fit_done = False
+        # The last file's order went with its verdicts, and its numbers have
+        # to go too: after a source change the list read Arabic 4, 5, 6, 7, 3
+        # until the pass ended, 9-16s later (2 January 2027).
+        if measured:
+            self._renumber_arabic()
+            if self._panel is not None \
+                    and getattr(self._panel, "kind", "") == "subs":
+                self._open_subtitle_panel(rebuild=True)
         playing = str(getattr(self, "_playing_path", "") or "")
         finished = bool(playing) and "://" not in playing
         current = (self._sub_row or (None, None))[0]

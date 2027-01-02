@@ -1807,6 +1807,10 @@ def _stream_from_addon(item: dict, addon_name: str):
                 "headers": {},
                 "info_hash": str(info_hash).lower(),
                 "file_index": item.get("fileIdx"),
+                # The torrent's own name and the file's inside it, apart:
+                # `title` runs them into one line, and only the second says
+                # which of a pack's versions this is (is_directors_cut).
+                "named": _release_and_path(item),
                 # The trackers to find peers through. Without these the
                 # stream resolves to a URL that never returns anything.
                 "sources": item.get("sources") or [],
@@ -2052,6 +2056,14 @@ def _release_name(title: str) -> str:
     return (title[:match.start()] if match else (title or "")).strip()
 
 
+def _release_and_path(item) -> list:
+    """[the torrent's name, the file's path in it] of an add-on's row. The
+    path is on the lines under the name, or in behaviorHints.filename."""
+    release, _, path = _release_name(str(item.get("title") or "")).partition("\n")
+    return [release.strip(), path.strip() or str(
+        (item.get("behaviorHints") or {}).get("filename") or "")]
+
+
 _ENTRY_SEASON_RE = re.compile(r"s(\d{1,3})", re.I)
 
 
@@ -2226,7 +2238,7 @@ def _drop_wrong_season(rows, season, episode, entry=None, arc_map=None) -> list:
         bound = max(_max_known_season(entry), _contiguous_seasons(every),
                     season)
         parts = _season_parts(entry, season)
-        kept = []
+        kept, cuts = [], 0
         for name, seasons, arc_seasons, row in zip(names, stated, arced, rows):
             # Its other half, numbered from 1 again - indexers.other_part.
             if indexers.other_part(name, season, episode, parts):
@@ -2235,6 +2247,12 @@ def _drop_wrong_season(rows, season, episode, entry=None, arc_map=None) -> list:
                 continue
             # A re-cut of the show is no episode of it - indexers.is_recut.
             if indexers.is_recut(name):
+                continue
+            # Nor is a Director's Cut, whose numbers are its own.
+            release, path = row.get("named") or (name, "")
+            if indexers.is_directors_cut(release, path,
+                                         (entry or {}).get("title") or ""):
+                cuts += 1
                 continue
             # Only seasons inside this entry's own range are evidence
             # about *which* season; the rest are another numbering. Arc
@@ -2283,6 +2301,10 @@ def _drop_wrong_season(rows, season, episode, entry=None, arc_map=None) -> list:
                         name, season, absolute, compare_season=False)):
                     continue
             kept.append(row)
+        if cuts:
+            logs.info(f"streams: {cuts} of {len(rows)} rows for "
+                      f"S{season:02d}E{int(episode):02d} are a Director's Cut, "
+                      "numbered on its own - dropped")
         return kept
     except Exception:
         return rows
